@@ -1,5 +1,12 @@
 package app.swarm.desktop
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import app.swarm.core.CheckEmoji
+import app.swarm.core.DeviceCheck
+import app.swarm.ui.DeviceCheckDialog
+import org.junit.Assume.assumeTrue
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -136,6 +143,18 @@ class ScreensTest {
         draw("tools-wide", 1180, 900, dark = true, open = "work")
         draw("tools-phone", 400, 860, dark = false, open = "work")
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
+    }
+
+    @Test fun `draws comparing emoji`() {
+        val emoji = listOf("🐶" to "Dog", "☂️" to "Umbrella", "🔧" to "Spanner", "💡" to "Light Bulb", "👍" to "Thumbs Up", "🚲" to "Bicycle", "⚓" to "Anchor").map { CheckEmoji(it.first, it.second) }
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        draw("emoji-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { DeviceCheckDialog(DeviceCheck("1", DeviceCheck.Step.COMPARE, "Nectar on Pixel", emoji), null, swarm) } }
+    }
+
+    /** The Windows half of the Matrix library has to be in the app, and match the other half. */
+    @Test fun `can verify devices`() {
+        assumeTrue(System.getenv("SWARM_CRYPTO_DIR") != null)
+        assertTrue(org.matrix.rustcomponents.sdk.crypto.version().isNotBlank())
     }
 
     @Test fun `draws what a model made`() {

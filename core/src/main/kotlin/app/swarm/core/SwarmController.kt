@@ -68,6 +68,7 @@ data class SwarmState(
     /** How syncing settings through the Matrix account in [Settings.hive] is going. */
     val sync: SyncStatus = SyncStatus(),
     val serverChats: ServerChatsStatus = ServerChatsStatus(),
+    val trust: DeviceTrustStatus = DeviceTrustStatus(),
     /** Something to tell the person once. */
     val alert: String? = null,
 ) {
@@ -129,7 +130,8 @@ class SwarmController(
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp)
-    private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), second)
+    private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
+    private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()
     private val serverChats = ServerChats(mutable, sync, store, scope, baseHttp, now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }, second)
@@ -973,6 +975,19 @@ class SwarmController(
 
     /** Opens the encrypted settings with the account's recovery key. Throws a [KeyReplacedException] if that needs a fresh start. */
     suspend fun unlockSettings(recoveryKey: String, startOver: Boolean = false) = account.unlock(recoveryKey, startOver)
+
+    /** Asks the person's other Matrix devices to verify this one by comparing emoji. [SwarmState.trust] shows how it goes. */
+    suspend fun checkDevice() { trust.ask(account.signedInAccount()) }
+    suspend fun askAgain() = checking { checkDevice() }
+    suspend fun acceptCheck() = checking { trust.accept() }
+    suspend fun confirmCheck() = checking { trust.confirm() }
+
+    /** Stops the check. [different]: the emoji weren't the same. */
+    suspend fun leaveCheck(different: Boolean = false) = checking { trust.leave(different) }
+
+    private suspend fun checking(work: suspend () -> Unit) {
+        try { work() } catch (e: ChatException) { alert(e.message!!) }
+    }
 
     /** Stops syncing. The settings stay here as they are. */
     fun signOutOfMatrix() {

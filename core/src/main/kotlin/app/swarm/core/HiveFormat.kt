@@ -11,6 +11,9 @@ import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import kotlinx.serialization.json.intOrNull
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -105,6 +108,40 @@ internal class SettingsKey(val bytes: ByteArray) {
             null
         }
     }
+
+    companion object {
+        /** A name for a folder, the same each time for the same [parts]. */
+        fun name(vararg parts: String): String = sha256(parts.joinToString("\n").encodeToByteArray()).take(16).joinToString("") { "%02x".format(it) }
+    }
+}
+
+/**
+ * The settings key, closed with the key that vouches for the account's devices.
+ * Matrix apps share that one with each device once it's verified, and the
+ * recovery key opens it as well, so either way in gives the settings key.
+ */
+internal object SharedKey {
+    private fun cipher(mode: Int, signing: ByteArray, nonce: ByteArray, user: String) = Cipher.getInstance("AES/GCM/NoPadding").apply {
+        // HKDF, with no salt. Its own name, because the key is also used to sign.
+        val key = hmac(hmac(ByteArray(32), signing), "net.hive.settings.key".encodeToByteArray() + 1)
+        init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        updateAAD("net.hive.settings.key\n$user".encodeToByteArray())
+    }
+
+    fun close(key: SettingsKey, signing: ByteArray, user: String): JsonObject {
+        val nonce = randomBytes(12)
+        return buildJsonObject { put("version", 1); put("keyId", key.id); put("sealed", text64(nonce + cipher(Cipher.ENCRYPT_MODE, signing, nonce, user).doFinal(key.bytes))) }
+    }
+
+    /** Null if another signing key closed it, or it's been changed. */
+    fun open(stored: JsonObject, signing: ByteArray, user: String): SettingsKey? {
+        val sealed = stored.text("sealed")?.let(::bytes64)?.takeIf { it.size == 60 } ?: return null
+        return try {
+            SettingsKey(cipher(Cipher.DECRYPT_MODE, signing, sealed.copyOf(12), user).doFinal(sealed, 12, 48))
+        } catch (_: GeneralSecurityException) {
+            null
+        }
+    }
 }
 
 /** The key behind a Matrix account's recovery key. It opens the account's secret storage. */
@@ -151,6 +188,21 @@ internal class RecoveryKey private constructor(private val bytes: ByteArray) {
     companion object {
         const val ALGORITHM = "m.secret_storage.v1.aes-hmac-sha2"
         private const val DIGITS = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+        /** Whether the key [description] is about can also be made from a phrase the person chose, as Element offers. */
+        fun hasPhrase(description: JsonObject) = (description["passphrase"] as? JsonObject)?.text("algorithm") == "m.pbkdf2"
+
+        /** The key that [phrase] makes, or null if it isn't the right one. Slow on purpose, so that guessing is too. */
+        fun fromPhrase(phrase: String, description: JsonObject): RecoveryKey? {
+            if (!hasPhrase(description) || phrase.isEmpty()) return null
+            val how = description["passphrase"] as JsonObject
+            val salt = how.text("salt")?.encodeToByteArray()?.takeIf { it.isNotEmpty() } ?: return null
+            // The server says how many. More than this would only keep the phone busy.
+            val rounds = (how["iterations"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..5_000_000 } ?: return null
+            if (((how["bits"] as? JsonPrimitive)?.intOrNull ?: 256) != 256) return null
+            val made = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(PBEKeySpec(phrase.toCharArray(), salt, rounds, 256)).encoded
+            return RecoveryKey(made).takeIf { it.opens(description) }
+        }
 
         /** Null if [typed] isn't a recovery key, or has a mistake in it. */
         fun read(typed: String): RecoveryKey? {

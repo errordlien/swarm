@@ -153,6 +153,28 @@ class SettingsSyncTest {
         assertEquals(6L, HiveSection.at(HiveSection.entries(HiveSection.with(section, "x", 1) { _, _ -> HiveSection.EMPTY })["x"]!!))
     }
 
+    /** From the tests of the Matrix project's own library. */
+    private val phrased = Json.parseToJsonElement("""{"algorithm":"m.secret_storage.v1.aes-hmac-sha2","iv":"gH2iNpiETFhApvW6/FFEJQ","mac":"9Lw12m5SKDipNghdQXKjgpfdj1/K7HFI2brO+UWAGoM","passphrase":{"algorithm":"m.pbkdf2","salt":"IuLnH7S85YtZmkkBJKwNUKxWF42g9O1H","iterations":10}}""") as JsonObject
+
+    @Test fun `a security phrase opens it too`() {
+        assertTrue(RecoveryKey.fromPhrase("It's a secret to everybody", phrased)!!.opens(phrased))
+        assertNull(RecoveryKey.fromPhrase("it's a secret to everybody", phrased))
+        assertNull(RecoveryKey.fromPhrase("", phrased))
+        assertNull(RecoveryKey.fromPhrase("It's a secret to everybody", storage / "keyDescription"))
+    }
+
+    @Test fun `unlocks with a security phrase`() = runBlocking {
+        store("m.secret_storage.default_key", JsonObject(mapOf("key" to JsonPrimitive("phrased"))))
+        store("m.secret_storage.key.phrased", phrased)
+        val pc = Device("pc")
+        pc.signIn()
+        pc.until("locked") { it.sync.lock == SettingsLock.LOCKED }
+        val wrong = runCatching { runBlocking { pc.swarm.unlockSettings("nope") } }.exceptionOrNull()
+        assertTrue("$wrong", wrong!!.message!!.contains("security phrase"))
+        pc.swarm.unlockSettings("It's a secret to everybody ")
+        pc.until("open") { it.sync.lock == SettingsLock.OPEN }
+    }
+
     @Test fun `opens secret storage`() {
         val key = RecoveryKey.read(recovery)!!
         assertTrue(key.opens(storage / "keyDescription"))

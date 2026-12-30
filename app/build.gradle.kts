@@ -69,6 +69,8 @@ dependencies {
     implementation(project(":core"))
     // The encrypted line between linked devices.
     implementation(libs.iroh.android)
+    // Verifying devices with other Matrix apps.
+    implementation(libs.matrix.crypto.android)
     // Post-quantum key exchange for everything else.
     implementation(libs.conscrypt.android)
     implementation(libs.androidx.core.ktx)

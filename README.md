@@ -93,8 +93,8 @@ account, on your own homeserver, and the same on every device signed in to it.
 This is optional.
 
 - Providers with their API keys, tool servers and your instructions are encrypted
-  on the device first. Your homeserver can't read them or slip in its own. Your account's
-  recovery key, from Nectar or Element, opens them on a new device.
+  on the device first. Your homeserver can't read them or slip in its own. They
+  open on a new device once you verify it.
 - Light or dark, reading web pages and whether memory is on are stored as they
   are, because they're harmless. Light or dark is shared with the other Hive apps.
 - Anything at `localhost`, folders and linked devices don't go there. You sign in
@@ -103,6 +103,19 @@ This is optional.
 
 All Hive apps store settings [the same way](https://github.com/errordlien/Honeycomb/blob/main/docs/SETTINGS-SYNC.md).
 
+### Verifying a device
+
+After signing in, choose **Verify with another device** and compare emoji with
+Nectar, Element or another Swarm where you're signed in, as those apps do with each
+other. Or use your account's recovery key, or the security phrase if you chose one in Element. Either way your other devices trust this
+one, and it can open your encrypted settings and chats. A verified Swarm can also
+verify new devices: the request pops up in it.
+
+If your settings were saved before Swarm could do this, enter the recovery key once
+on one Swarm. After that emoji are enough.
+
+The cryptography is the Matrix project's own library, the one in Nectar and Element X.
+
 ### Chats on your own server
 
 If your homeserver runs a recent [Honeycomb](https://github.com/errordlien/Honeycomb),
@@ -110,7 +123,7 @@ If your homeserver runs a recent [Honeycomb](https://github.com/errordlien/Honey
 projects and memory there too. They come back after a reinstall, and stay the same
 on your devices without linking them or having both open.
 
-- Sign in and enter your recovery key. A new install with no chats of its own
+- Sign in and verify the device. A new install with no chats of its own
   then gets everything back by itself. On a device that already has chats you
   turn it on, because all of them are added to that account.
 - Everything is encrypted on the device first, with the same key as your settings.

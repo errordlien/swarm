@@ -12,7 +12,26 @@ kotlin { jvmToolchain(21) }
 // The screens, shared with Android.
 sourceSets.main { kotlin.srcDir(rootDir.resolve("../ui/src/main/kotlin")) }
 
+// The Matrix project's encryption library. It's only published for Android, but
+// the Kotlin half of it runs anywhere, so take that out of the package.
+val matrixCrypto by configurations.creating { isTransitive = false }
+val matrixCryptoClasses by tasks.registering(Copy::class) {
+    from({ matrixCrypto.map(::zipTree) }) { include("classes.jar"); rename { "matrix-crypto.jar" } }
+    into(layout.buildDirectory.dir("matrix-crypto"))
+}
+
+// The other half, built by desktop/scripts/build-crypto.sh. Without it Swarm works, but can't verify devices.
+val matrixCryptoLibrary by tasks.registering(Sync::class) {
+    System.getenv("SWARM_CRYPTO_DIR")?.let { from(it) { include("*.dll", "*.so", "*.dylib") } }
+    // Where JNA looks for it inside a jar.
+    into(layout.buildDirectory.dir("matrix-library/win32-x86-64"))
+}
+sourceSets.main { resources.srcDir(files(layout.buildDirectory.dir("matrix-library")).builtBy(matrixCryptoLibrary)) }
+
 dependencies {
+    matrixCrypto(variantOf(libs.matrix.crypto.android) { artifactType("aar") })
+    implementation(files(layout.buildDirectory.file("matrix-crypto/matrix-crypto.jar")).builtBy(matrixCryptoClasses))
+    implementation(libs.jna)
     implementation(project(":core"))
     implementation(compose.desktop.currentOs)
     implementation(libs.cmp.material3)
@@ -65,6 +84,12 @@ afterEvaluate {
     listOf("packageMsi", "packageExe").forEach { name ->
         tasks.named<AbstractJPackageTask>(name) { packageVersion.set("${shownVersion.substringBefore('-')}.$build") }
     }
+}
+
+// An installer without the Matrix library can't verify devices, and nothing else would notice.
+tasks.withType<AbstractJPackageTask>().configureEach {
+    val missing = System.getenv("CI") != null && System.getenv("SWARM_CRYPTO_DIR")?.let { File(it, "matrix_sdk_crypto_ffi.dll").isFile } != true
+    doFirst { check(!missing) { "Build matrix_sdk_crypto_ffi.dll with desktop/scripts/build-crypto.sh and set SWARM_CRYPTO_DIR." } }
 }
 
 // These run in CI, where the log is all there is to go by.

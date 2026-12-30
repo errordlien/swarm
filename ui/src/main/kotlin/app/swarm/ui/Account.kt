@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
 import app.swarm.core.Homeserver
@@ -47,6 +48,16 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
     var leaving by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val body = MaterialTheme.typography.bodyMedium
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf(false) }
+    var refused by remember { mutableStateOf<String?>(null) }
+    fun verify() {
+        asking = true
+        refused = null
+        scope.launch {
+            try { swarm.checkDevice() } catch (e: ChatException) { refused = e.message } finally { asking = false }
+        }
+    }
 
     Text("Settings on every device", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
     val hive = state.settings.hive
@@ -62,8 +73,11 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
                 SettingsLock.UNKNOWN -> if (problem == null) Text("Connecting…", style = body, color = quiet)
                 SettingsLock.OPEN -> Text("Providers with their keys, tool servers and instructions are encrypted before they leave this device, so your homeserver can't read them. Anything at localhost and your folders stay here, and you sign in to each tool server on each device.", style = body, color = quiet)
                 SettingsLock.LOCKED -> {
-                    Text("Providers, tool servers and instructions aren't syncing yet. They're encrypted, and your recovery key opens them.", style = body)
-                    FilledTonalButton({ unlocking = true }) { Text("Enter recovery key") }
+                    if (state.trust.verified) Text("This device is verified. It's waiting for another device to share the key to your settings. If they were saved before Swarm could verify devices, enter your recovery key once.", style = body)
+                    else if (state.trust.available) Text("Verify this device to sync providers, tool servers, instructions and chats. Compare emoji with Nectar, Element or another Swarm you're signed in to, or use your recovery key.", style = body)
+                    else Text("Providers, tool servers and instructions aren't syncing yet. They're encrypted, and your recovery key opens them.", style = body)
+                    if (state.trust.available && !state.trust.verified) FilledTonalButton(::verify, enabled = !asking) { Text("Verify with another device") }
+                    TextButton({ unlocking = true }) { Text("Use recovery key") }
                 }
                 SettingsLock.REPLACED -> {
                     Text("Your account has a new recovery key. Enter it here, so new devices can open your encrypted settings.", style = body)
@@ -71,6 +85,13 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
                 }
                 SettingsLock.NO_RECOVERY -> Text("Providers, tool servers and instructions need a recovery key before they can sync. Set up recovery in Nectar or Element, then come back.", style = body)
             }
+            if (state.trust.verified) Text("✓ Verified. Your other devices trust this one.", style = body, color = quiet)
+            else if (state.trust.available && state.sync.lock != SettingsLock.LOCKED && state.sync.lock != SettingsLock.UNKNOWN) {
+                Text("This device isn't verified yet, so it can't vouch for new ones.", style = body, color = quiet)
+                TextButton(::verify, enabled = !asking) { Text("Verify with another device") }
+                if (state.sync.lock == SettingsLock.OPEN) TextButton({ unlocking = true }) { Text("Verify with recovery key") }
+            }
+            state.trust.problem?.let { Text("Checking devices has a problem and will be tried again. $it", style = body, color = MaterialTheme.colorScheme.error) }
             val chats = state.serverChats
             when (chats.state) {
                 ServerChatsState.UNKNOWN -> if (chats.problem != null) Text("Couldn't check for chat storage. ${chats.problem}", style = body, color = MaterialTheme.colorScheme.error)
@@ -86,6 +107,7 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
                     else if (on && chats.limit > 0) Text("${chats.used / 1_000_000} MB of ${chats.limit / 1_000_000} MB used", style = MaterialTheme.typography.bodySmall, color = quiet)
                 }
             }
+            refused?.let { Text(it, style = body, color = MaterialTheme.colorScheme.error) }
             TextButton({ leaving = true }) { Text("Sign out") }
         }
     }
@@ -159,7 +181,7 @@ private fun SignInDialog(swarm: SwarmController, platform: Platform, onClose: ()
                         address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Matrix ID or homeserver") }, singleLine = true, enabled = !busy,
                         placeholder = { Text("@you:example.org") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     )
-                    Text("Swarm only uses your account for settings. It never reads your chats there.", style = body)
+                    Text("Swarm uses your account to sync itself. It never reads your chats there.", style = body)
                 } else {
                     if (home.browser) TextButton({ signIn(home, false) }, enabled = !busy) { Text("Sign in in your browser") }
                     OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
@@ -186,6 +208,7 @@ private fun UnlockDialog(swarm: SwarmController, onClose: () -> Unit) {
     var key by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     var replaced by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     val body = MaterialTheme.typography.bodyMedium
     fun unlock(startOver: Boolean) {
@@ -208,10 +231,12 @@ private fun UnlockDialog(swarm: SwarmController, onClose: () -> Unit) {
         title = { Text("Recovery key") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("The one you saved when you set up encryption in Nectar or Element. Swarm uses it once and doesn't keep it.", style = body)
+                Text("The 48 letters and numbers you saved when you set up encryption in Nectar or Element. If you chose a security phrase in Element, that works too. Swarm uses it once and doesn't keep it.", style = body)
                 OutlinedTextField(
-                    key, { key = it; replaced = false }, Modifier.fillMaxWidth(), label = { Text("Recovery key") }, enabled = !checking,
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    key, { key = it; replaced = false }, Modifier.fillMaxWidth(), label = { Text("Recovery key or phrase") }, enabled = !checking,
+                    visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = { TextButton({ shown = !shown }) { Text(if (shown) "Hide" else "Show") } },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 )
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
                 if (replaced) TextButton({ unlock(true) }, enabled = !checking) { Text("Start over", color = MaterialTheme.colorScheme.error) }

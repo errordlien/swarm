@@ -40,8 +40,8 @@ jobs:
           script: |
             // Numbered by date, so a new "major" is only a new year or month.
             const DATED = [/^androidx\.compose:compose-bom$/];
-            // Nothing in CI has today's Swarm link with one that has an older iroh.
-            const READ_FIRST = [/^computer\.iroh:/];
+            // Nothing in CI has today's Swarm link with one that has an older iroh, or verifies a device.
+            const READ_FIRST = [/^computer\.iroh:/, /^org\.matrix\.rustcomponents:/];
             const OWN_VERSION = (f) => f.filename === 'gradle/libs.versions.toml' && /^[+-]swarm = /m.test(f.patch ?? '');
 
             const { owner, repo } = context.repo;

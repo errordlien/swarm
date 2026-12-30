@@ -16,6 +16,9 @@ It doesn't merge, and comments to say so:
 - a new major version (the Compose BOM, numbered by date, doesn't count);
 - a new minor version of iroh, because no test links a new Swarm with an older
   one;
+- the Matrix encryption library, `crypto-android`. CI fails until
+  `desktop/scripts/build-crypto.sh` has the same version and its commit, because
+  Windows builds the other half from source;
 - anything that changes `.github/workflows`, which GitHub doesn't let a workflow
   merge;
 - anything that changes Swarm's own version.
