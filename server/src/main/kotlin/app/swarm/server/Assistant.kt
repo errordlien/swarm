@@ -45,6 +45,8 @@ data class Person(
     val room: String? = null,
     /** When the assistant last started a chat with them. */
     val roomMadeAt: Long = 0,
+    /** What to say when they join [room]. Said earlier, a device they get later couldn't open it. */
+    val greeting: String? = null,
     /** The one chat that carries on. */
     val chatId: String = newId(),
     val zone: String? = null,
@@ -165,8 +167,8 @@ class Assistant(
     /** Sends something to the Matrix chat, if there is one. */
     suspend fun say(markdown: String): String? {
         var id: String? = null
-        // Matrix takes 64 KB at once, and holds this twice.
-        parts(markdown).flatMap { if (it.encodeToByteArray().size + html(it).encodeToByteArray().size > 50_000) parts(it, 3_000) else listOf(it) }.forEach { id = post(it, html(it)) }
+        // Matrix takes 64 KB at once. It holds this twice, and encryption makes it a third bigger.
+        parts(markdown).flatMap { if (it.encodeToByteArray().size + html(it).encodeToByteArray().size > 36_000) parts(it, 3_000) else listOf(it) }.forEach { id = post(it, html(it)) }
         return id
     }
 

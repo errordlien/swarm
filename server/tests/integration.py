@@ -3,12 +3,17 @@
 
     server/tests/integration.py honeycomb-swarm:test [--keep]
 
-Needs Docker and nothing but Python's own library. --keep leaves it running to look at in a browser.
+Needs Docker, and matrix-nio[e2e] for a person's side of the encryption. --keep leaves it running to look at in a browser.
 """
-import http.client, http.cookiejar, http.server, json, os, re, secrets, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import asyncio, base64, http.client, http.cookiejar, http.server, json, os, re, secrets, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+
+import nio
+from nio.crypto import decrypt_attachment, encrypt_attachment
 
 IMAGE = sys.argv[1]
 KEEP = '--keep' in sys.argv
+# The last version whose chats weren't encrypted.
+BEFORE = 'ghcr.io/errordlien/swarm:0.1.1'
 SYNAPSE = 'matrixdotorg/synapse:v1.167.1'
 PUBLIC = 9080
 FAKES = 9081
@@ -162,14 +167,33 @@ class Http:
 
 
 class Matrix:
+    """Someone with an app that encrypts, as Nectar does. The encryption here isn't the assistant's own library."""
     def __init__(self, name):
+        self.name = name
         self.http = Http()
-        _, self.me = self.http('POST', f'{URL}/_matrix/client/v3/login', {'type': 'm.login.password', 'identifier': {'type': 'm.id.user', 'user': name}, 'password': 'pass-word'})
-        self.id = self.me['user_id']
-        self.http.headers['Authorization'] = f"Bearer {self.me['access_token']}"
-        self.since = None
+        self.loop = asyncio.new_event_loop()
+        self.app = nio.AsyncClient(URL, f'@{name}:hive.test', store_path=tempfile.mkdtemp(dir=tmp), config=nio.AsyncClientConfig(store_sync_tokens=True))
+        self.run(self.app.login('pass-word'))
+        self.id = self.app.user_id
+        self.http.headers['Authorization'] = f"Bearer {self.app.access_token}"
         self.invites = {}
         self.events = []
+        self.plain = []
+        self.unread = []
+        self.app.add_event_callback(self.got, (nio.RoomMessage, nio.MegolmEvent))
+        self.app.add_event_callback(lambda room, event: self.invites.update({room.room_id: event}), nio.InviteEvent)
+
+    def got(self, room, event):
+        if isinstance(event, nio.MegolmEvent):
+            return self.unread.append(event)
+        if event.sender == BOT and not event.decrypted:
+            self.plain.append(event.source)
+        self.events.append({**event.source, 'room': room.room_id})
+
+    def run(self, work):
+        answer = self.loop.run_until_complete(work)
+        assert not isinstance(answer, nio.ErrorResponse), answer
+        return answer
 
     def __call__(self, method, path, body=None):
         status, answer = self.http(method, f'{URL}/_matrix/client/v3/{path}', body)
@@ -177,12 +201,12 @@ class Matrix:
         return answer
 
     def sync(self):
-        got = self('GET', 'sync?timeout=300' + (f'&since={self.since}' if self.since else ''))
-        self.since = got['next_batch']
-        self.invites.update(got.get('rooms', {}).get('invite', {}))
-        for room, data in got.get('rooms', {}).get('join', {}).items():
-            for e in data['timeline']['events']:
-                self.events.append({**e, 'room': room})
+        self.run(self.app.sync(timeout=300))
+        if self.app.should_upload_keys:
+            self.run(self.app.keys_upload())
+        if self.app.should_query_keys:
+            self.run(self.app.keys_query())
+        self.run(self.app.send_to_device_messages())
 
     def hear(self, test, seconds=30):
         """The next message from the assistant that [test] fits. Those before it are dropped."""
@@ -190,23 +214,31 @@ class Matrix:
             self.sync()
             while self.events:
                 e = self.events.pop(0)
-                if e['sender'] == BOT and e['type'] == 'm.room.message' and (test in e['content']['body'] if isinstance(test, str) else test(e['content']['body'])):
+                if e['sender'] == BOT and (test in e['content']['body'] if isinstance(test, str) else test(e['content']['body'])):
                     return e
         return until(f'a message with {test!r}', look, seconds)
 
+    def send(self, room, content):
+        until('the room', lambda: self.sync() or room in self.app.rooms)
+        return self.run(self.app.room_send(room, 'm.room.message', content, ignore_unverified_devices=True)).event_id
+
     def say(self, room, text, **more):
-        return self('PUT', f'rooms/{room}/send/m.room.message/{secrets.token_hex(8)}', {'msgtype': 'm.text', 'body': text, **more})['event_id']
+        return self.send(room, {'msgtype': 'm.text', 'body': text, **more})
 
 
 BOT = '@swarm:hive.test'
 
 
-def start_swarm():
+def start_swarm(image=IMAGE):
     env = {'SWARM_SERVER_NAME': 'hive.test', 'SWARM_PUBLIC_URL': URL, 'SWARM_SYNAPSE_URL': 'http://synapse:8008', 'SWARM_HOME_NETWORK': '1', 'TZ': 'Australia/Brisbane',
            **{f'SWARM_{k}_TOKEN' if k != 'KEY' else 'SWARM_KEY': v for k, v in TOKENS.items()}}
     docker('run', '-d', '--name', 'swarmtest-swarm', '--network', 'swarmtest', '--network-alias', 'swarm', '-p', '127.0.0.1::8095', '-v', 'swarmtest-data:/data', '--memory', '700m',
            '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'SETUID', '--cap-add', 'SETGID', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges',
-           *[x for k, v in env.items() for x in ('-e', f'{k}={v}')], IMAGE)
+           *[x for k, v in env.items() for x in ('-e', f'{k}={v}')], image)
+    find_port()
+
+
+def find_port():
     ports['swarm'] = int(docker('port', 'swarmtest-swarm', '8095').split(':')[-1])
     plain = Http()
 
@@ -224,6 +256,25 @@ def clean():
     docker('network', 'rm', 'swarmtest', check=False)
 
 
+def registration(sender):
+    return {'id': 'swarm', 'url': 'http://swarm:8095', 'as_token': TOKENS['AS'], 'hs_token': TOKENS['HS'], 'sender_localpart': sender, 'io.element.msc4190': True, 'rate_limited': False,
+            'namespaces': {'users': [{'exclusive': True, 'regex': '@swarm:hive\\.test'}], 'aliases': [], 'rooms': []}}
+
+
+def register(sender):
+    """Tells a Synapse that's running about it differently."""
+    subprocess.run(['docker', 'exec', '-i', 'swarmtest-synapse', 'sh', '-c', 'cat > /data/swarm.yaml'], input=json.dumps(registration(sender)), text=True, check=True)
+    docker('restart', 'swarmtest-synapse')
+    ports['synapse'] = int(docker('port', 'swarmtest-synapse', '8008').split(':')[-1])
+
+    def up():
+        try:
+            return Http()('GET', f'{URL}/_matrix/client/versions')[0] == 200
+        except OSError:
+            return False
+    until('Synapse to start', up, 90)
+
+
 def main():
     global gateway
     clean()
@@ -235,20 +286,18 @@ def main():
     step('Synapse, with Swarm registered')
     docker('volume', 'create', 'swarmtest-synapse')
     docker('run', '--rm', '-v', 'swarmtest-synapse:/data', '-e', 'SYNAPSE_SERVER_NAME=hive.test', '-e', 'SYNAPSE_REPORT_STATS=no', SYNAPSE, 'generate')
-    registration = {'id': 'swarm', 'url': 'http://swarm:8095', 'as_token': TOKENS['AS'], 'hs_token': TOKENS['HS'], 'sender_localpart': 'swarm', 'rate_limited': False,
-                    'namespaces': {'users': [{'exclusive': True, 'regex': '@swarm:hive\\.test'}], 'aliases': [], 'rooms': []}}
     extra = {'app_service_config_files': ['/data/swarm.yaml'], 'public_baseurl': URL + '/', 'cas_config': {'enabled': True, 'server_url': f'http://{gateway}:{FAKES}/cas', 'service_url': URL},
              'registration_shared_secret': 'shared', 'rc_login': {k: {'per_second': 99, 'burst_count': 99} for k in ('address', 'account', 'failed_attempts')}, 'rc_message': {'per_second': 99, 'burst_count': 99},
              'suppress_key_server_warning': True,
              'listeners': [{'port': 8008, 'type': 'http', 'tls': False, 'x_forwarded': True, 'bind_addresses': ['0.0.0.0'], 'resources': [{'names': ['client'], 'compress': False}]}], 'trusted_key_servers': [], 'ip_range_whitelist': [f'{gateway}/32']}
-    put = f"import json,sys; d=json.load(sys.stdin); json.dump(d['r'],open('/data/swarm.yaml','w')); f=open('/data/homeserver.yaml'); t=f.read(); import yaml; c=yaml.safe_load(t); c.update(d['e']); yaml.safe_dump(c,open('/data/homeserver.yaml','w'))"
-    subprocess.run(['docker', 'run', '--rm', '-i', '-v', 'swarmtest-synapse:/data', '--entrypoint', 'python', SYNAPSE, '-c', put], input=json.dumps({'r': registration, 'e': extra}), text=True, check=True)
+    put = "import json,sys; d=json.load(sys.stdin); json.dump(d['r'],open('/data/swarm.yaml','w')); f=open('/data/homeserver.yaml'); t=f.read(); import yaml; c=yaml.safe_load(t); c.update(d['e']); yaml.safe_dump(c,open('/data/homeserver.yaml','w'))"
+    subprocess.run(['docker', 'run', '--rm', '-i', '-v', 'swarmtest-synapse:/data', '--entrypoint', 'python', SYNAPSE, '-c', put], input=json.dumps({'r': registration('swarm-service'), 'e': extra}), text=True, check=True)
     docker('run', '-d', '--name', 'swarmtest-synapse', '--network', 'swarmtest', '--network-alias', 'synapse', '-p', '127.0.0.1::8008', '-v', 'swarmtest-synapse:/data', SYNAPSE)
     ports['synapse'] = int(docker('port', 'swarmtest-synapse', '8008').split(':')[-1])
     # Before Synapse is up, as after a power cut.
     start_swarm()
     until('Synapse to start', lambda: 'healthy' in docker('inspect', '-f', '{{.State.Health.Status}}', 'swarmtest-synapse').replace('unhealthy', '') or None, 90)
-    for name in ('errol', 'sam'):
+    for name in ('errol', 'sam', 'pat'):
         docker('exec', 'swarmtest-synapse', 'register_new_matrix_user', '-k', 'shared', '-u', name, '-p', 'pass-word', '--no-admin', 'http://localhost:8008')
     errol, sam = Matrix('errol'), Matrix('sam')
     until('the assistant to sign in', lambda: 'Signed in' in docker('logs', 'swarmtest-swarm'), 90)
@@ -270,6 +319,12 @@ def main():
     step('Starting from the chat')
     room = errol('POST', 'createRoom', {'preset': 'trusted_private_chat', 'is_direct': True, 'invite': [BOT]})['room_id']
     errol.hear("I'm Swarm")
+    assert errol('GET', f'rooms/{room}/state/m.room.encryption')['algorithm'] == 'm.megolm.v1.aes-sha2'
+    # Apps warn about devices that the account doesn't vouch for.
+    keys = errol('POST', 'keys/query', {'device_keys': {BOT: []}})
+    (device, about), = keys['device_keys'][BOT].items()
+    self_signing = next(iter(keys['self_signing_keys'][BOT]['keys']))
+    assert self_signing in about['signatures'][BOT] and keys['master_keys'][BOT], keys
     errol.say(room, 'hello')
     errol.hear('I need a model')
     errol.say(room, 'settings')
@@ -318,12 +373,15 @@ def main():
     errol.hear('Bob has it.')
     assert mail == [{'to': 'bob', 'subject': 'Lunch'}]
     png = bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f0005000201a0f5b7c80000000049454e44ae426082')
-    upload = urllib.request.Request(f'{URL}/_matrix/media/v3/upload?filename=a.png', png, {'Content-Type': 'image/png', 'Authorization': errol.http.headers['Authorization']})
+    locked, about = encrypt_attachment(png)
+    upload = urllib.request.Request(f'{URL}/_matrix/media/v3/upload', locked, {'Content-Type': 'image/png', 'Authorization': errol.http.headers['Authorization']})
     mxc = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(upload))['content_uri']
     script.append({'content': 'One tiny dot.'})
-    errol('PUT', f'rooms/{room}/send/m.room.message/{secrets.token_hex(8)}', {'msgtype': 'm.image', 'body': "What's this?", 'filename': 'a.png', 'url': mxc, 'info': {'mimetype': 'image/png'}})
+    errol.send(room, {'msgtype': 'm.image', 'body': "What's this?", 'filename': 'a.png', 'file': {**about, 'url': mxc}, 'info': {'mimetype': 'image/png'}})
     errol.hear('One tiny dot.')
-    assert 'data:image/png;base64' in json.dumps(said[-1])
+    assert base64.b64encode(png).decode() in json.dumps(said[-1])
+    errol.send(room, {'msgtype': 'm.image', 'body': 'b.png', 'filename': 'b.png', 'file': {**about, 'url': mxc, 'hashes': {'sha256': 'A' * 43}}, 'info': {'mimetype': 'image/png'}})
+    errol.hear("couldn't get")
 
     step('Doing something later, by itself')
     script.extend([{'name': 'schedule_task', 'arguments': {'title': 'Morning brief', 'instructions': 'Say what is on today', 'start': '2030-01-01T07:00', 'repeat': 'daily'}}, {'content': 'Every morning, then.'}])
@@ -378,7 +436,11 @@ def main():
     script.append({'content': 'Here is the plan'})
     errol.say(room, 'Make me a PDF')
     errol.hear('Here is the plan')
-    errol.hear('Plan.pdf')
+    gift = errol.hear('Plan.pdf')['content']
+    assert 'url' not in gift
+    media = urllib.request.Request(f"{URL}/_matrix/client/v1/media/download/{gift['file']['url'][6:]}", headers={'Authorization': errol.http.headers['Authorization']})
+    stored = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(media).read()
+    assert not stored.startswith(b'%PDF') and decrypt_attachment(stored, gift['file']['key']['k'], gift['file']['hashes']['sha256'], gift['file']['iv']).startswith(b'%PDF')
     made = [f for m in state()['chat']['messages'] for f in m.get('made', [])]
     assert [f['name'] for f in made] == ['Plan.pdf'], made
     assert page('GET', PAGE + 'api/file?id=' + made[0]['id'])[0] == 200
@@ -399,12 +461,20 @@ def main():
     step('Rooms it stays out of')
     group = errol('POST', 'createRoom', {'invite': [BOT, sam.id]})['room_id']
     errol.hear('between the two of us')
-    shut = errol('POST', 'createRoom', {'is_direct': True, 'invite': [BOT], 'initial_state': [{'type': 'm.room.encryption', 'state_key': '', 'content': {'algorithm': 'm.megolm.v1.aes-sha2'}}]})['room_id']
-    errol.hear("can't read encrypted chats")
-    for r in (group, shut):
-        until('it to have left', lambda: BOT not in errol('GET', f'rooms/{r}/joined_members')['joined'])
+    until('it to have left', lambda: BOT not in errol('GET', f'rooms/{group}/joined_members')['joined'])
+    # Someone else's chat that it may not encrypt.
+    plain = errol('POST', 'createRoom', {'preset': 'private_chat', 'is_direct': True, 'invite': [BOT]})['room_id']
+    until('it to have left', lambda: any(e['type'] == 'm.room.member' and e.get('state_key') == BOT and e['content']['membership'] == 'leave' for e in errol('GET', f'rooms/{plain}/messages?dir=b&limit=20')['chunk']))
+    errol.hear("can't turn on encryption")
+    assert [e['content']['body'][:14] for e in errol.plain] == ['I only work in', "I can't turn o"], errol.plain
+    errol.plain.clear()
     # Two people's rooms don't mix.
     assert state()['room'] == room
+    # One they encrypted from the start takes over from the last.
+    old, room = room, errol('POST', 'createRoom', {'preset': 'private_chat', 'is_direct': True, 'invite': [BOT], 'initial_state': [{'type': 'm.room.encryption', 'state_key': '', 'content': {'algorithm': 'm.megolm.v1.aes-sha2'}}]})['room_id']
+    errol.hear("I'm Swarm")
+    assert state()['room'] == room
+    until('it to have left the old one', lambda: BOT not in errol('GET', f'rooms/{old}/joined_members')['joined'])
 
     step('After a restart')
     docker('kill', 'swarmtest-swarm')
@@ -416,6 +486,37 @@ def main():
     assert after['tasks'][0]['title'] == 'Morning brief' and after['providers'][0]['key'] and after['grants'], after
     found = docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', 'grep -rlE "sk-very-secret|Morning brief|Said while" /data || true; stat -c %u /data/people')
     assert found == '10095', found
+    devices = lambda: list(errol('POST', 'keys/query', {'device_keys': {BOT: []}})['device_keys'][BOT])
+    assert devices() == [device]
+
+    step('After a backup, which has no chat keys')
+    docker('rm', '-f', 'swarmtest-swarm')
+    docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', 'mv /data/matrix /data/old-matrix')
+    start_swarm()
+    until('a new device', lambda: len(devices()) == 1 and devices() != [device], 60)
+    after = errol('POST', 'keys/query', {'device_keys': {BOT: []}})
+    assert after['master_keys'] == keys['master_keys'] and len(devices()) == 1
+    assert self_signing in after['device_keys'][BOT][devices()[0]]['signatures'][BOT]
+    errol.say(room, 'With new keys')
+    errol.hear('You said: With new keys')
+
+    step('After old chat keys are put back')
+    inside_data = lambda what: docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', what)
+    docker('stop', '-t', '15', 'swarmtest-swarm')
+    inside_data('rm -r /data/old-matrix; cp -a /data/matrix /data/old-matrix')
+    docker('start', 'swarmtest-swarm')
+    find_port()
+    sam2 = Matrix('sam')
+    sam2.say(invited, 'From a new device')
+    sam2.hear('I need a model', 60)
+    replaced = devices()
+    docker('stop', '-t', '15', 'swarmtest-swarm')
+    inside_data('rm -r /data/matrix && mv /data/old-matrix /data/matrix')
+    docker('start', 'swarmtest-swarm')
+    find_port()
+    until('another device', lambda: len(devices()) == 1 and devices() != replaced, 90)
+    errol.say(room, 'With old keys')
+    errol.hear('You said: With old keys', 60)
 
     if KEEP:
         _, answer = anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/ticket", {'user': errol.id}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})
@@ -431,6 +532,27 @@ def main():
     step('Leaving')
     errol('POST', f'rooms/{room}/leave', {})
     until('the page to close', lambda: page('GET', PAGE + 'api/state?since=')[0] == 401)
+    assert 'went wrong' not in docker('logs', 'swarmtest-swarm')
+
+    step('A chat from before they were encrypted')
+    docker('rm', '-f', 'swarmtest-swarm')
+    docker('volume', 'rm', 'swarmtest-data')
+    register('swarm')
+    start_swarm(BEFORE)
+    until('the assistant to sign in', lambda: 'Signed in' in docker('logs', 'swarmtest-swarm'), 90)
+    pat = Matrix('pat')
+    room = pat('POST', 'createRoom', {'preset': 'trusted_private_chat', 'is_direct': True, 'invite': [BOT]})['room_id']
+    pat.hear("I'm Swarm")
+    pat.plain.clear()
+    docker('rm', '-f', 'swarmtest-swarm')
+    pat.say(room, 'Said without encryption')
+    register('swarm-service')
+    time.sleep(61)
+    start_swarm()
+    pat.hear('turned on encryption', 90)
+    pat.say(room, 'hello')
+    pat.hear('I need a model')
+    assert not pat.plain, pat.plain
     assert 'went wrong' not in docker('logs', 'swarmtest-swarm')
     print('All good.')
 
