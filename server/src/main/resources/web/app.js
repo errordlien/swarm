@@ -103,6 +103,7 @@ function messageView(m) {
   return h('.message', {},
     (m.steps || []).map(s => [s.html && h('.said', { html: s.html }), s.calls.map(c => h('p.quiet', {}, `${c.title} ${STEP[c.state]}`))]),
     m.html && h('.said', { html: m.html }),
+    (m.made || []).map(f => h('p', {}, h('a', { href: `api/file?id=${encodeURIComponent(f.id)}`, download: f.name }, `📎 ${f.name}`))),
     m.thinking && h('p.quiet', {}, 'Thinking…'),
     m.notice && h('p', { className: m.state === 'DONE' ? 'quiet' : 'bad' }, m.notice))
 }

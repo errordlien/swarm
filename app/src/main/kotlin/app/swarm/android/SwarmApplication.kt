@@ -14,11 +14,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.concurrent.thread
 
 /** Holds the controller, so a reply outlives the screen. [ReplyService] keeps it going in the background. */
 class SwarmApplication : Application() {
     val swarm: SwarmController by lazy {
-        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL)
+        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, pdf = PdfBoxAndroid(this))
     }
 
     override fun onCreate() {
@@ -28,6 +30,8 @@ class SwarmApplication : Application() {
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = swarm.networkChanged()
         })
+        // Copies that were made for other apps to show. Swarm's own are encrypted, so these shouldn't stay around.
+        thread { File(cacheDir, "opened").deleteRecursively() }
         MainScope().launch {
             swarm.state.map { it.hosting > 0 || it.signingIn > 0 || it.working }
                 .distinctUntilChanged()

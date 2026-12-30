@@ -41,6 +41,7 @@ class AssistantTest {
     private val ids = AtomicInteger()
     private val mouth = object : Mouth {
         override suspend fun send(room: String, body: String, html: String): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); return id }
+        override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to "$mime $name ${bytes.size > 100}"); return id }
         override suspend fun typing(room: String, on: Boolean) = Unit
         override fun link(userId: String) = "https://page/#t=1"
     }
@@ -105,6 +106,15 @@ class AssistantTest {
         assertTrue(asked.isEmpty())
         // Nothing readable is left on the disk.
         folder.root.walk().filter { it.isFile }.forEach { file -> val text = file.readBytes().decodeToString(); assertFalse(file.name, "there" in text || "key-123" in text || "!r:x" in text) }
+    }
+
+    @Test fun `sends the files it makes`() = runBlocking {
+        answers += calls("make_document", """{"file_name":"Plan.pdf","markdown":"# Old"}""")
+        answers += calls("make_document", """{"file_name":"Plan.pdf","markdown":"# Plan\n\nGo."}"""); answers += says("Done")
+        say("Write it down")
+        assertEquals("Done", heard().second)
+        assertEquals("application/pdf Plan.pdf true", heard().second)
+        quiet()
     }
 
     @Test fun `asks before using a tool, and takes yes only for that`() = runBlocking {

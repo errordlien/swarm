@@ -73,6 +73,8 @@ dependencies {
     implementation(libs.matrix.crypto.android)
     // Post-quantum key exchange for everything else.
     implementation(libs.conscrypt.android)
+    // Reads and makes PDFs.
+    implementation(libs.pdfbox.android)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)

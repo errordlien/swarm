@@ -37,7 +37,11 @@ enum class MessageState {
 }
 
 @Serializable
-enum class AttachmentKind { IMAGE, TEXT }
+enum class AttachmentKind {
+    IMAGE, TEXT,
+    /** Anything else, like a PDF or a Word document. Models get the words in it, if there are any. */
+    FILE,
+}
 
 /** A file sent with a message. The bytes live in [ChatStore] under [id], their SHA-256. */
 @Serializable
@@ -67,6 +71,8 @@ data class ToolCall(
     /** What the arguments don't show, like the note an id stands for. */
     val about: String? = null,
     val result: String? = null,
+    /** What it made for the person. */
+    val files: List<Attachment> = emptyList(),
     /** Google's own marks on a call, which it wants back unchanged. */
     val extra: JsonObject? = null,
 )
@@ -107,6 +113,9 @@ data class Message(
 ) {
     /** Everything the reply said, including between tools. */
     val fullText: String get() = (steps.map { it.text } + text).filter { it.isNotBlank() }.joinToString("\n\n")
+
+    /** Everything that came with it or that its tools made, in order. */
+    val files: List<Attachment> get() = if (steps.isEmpty()) attachments else attachments + steps.flatMap { it.calls }.flatMap { it.files }
 
     /** This reply, cut off where it was. */
     fun stopped(why: String): Message = copy(

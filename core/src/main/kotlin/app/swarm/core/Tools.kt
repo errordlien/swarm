@@ -10,7 +10,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** What a tool sends back to the model. */
-data class ToolResult(val text: String, val failed: Boolean = false)
+data class ToolResult(val text: String, val failed: Boolean = false, val files: List<MadeFile> = emptyList())
+
+/** Something a tool made for the person to keep. */
+class MadeFile(val name: String, val mime: String, val bytes: ByteArray)
 
 /** Something a model can do besides talk. */
 class Tool(
@@ -23,6 +26,8 @@ class Tool(
     val schema: JsonObject,
     /** Ask the person before each use. */
     val asks: Boolean = true,
+    /** Comes with Swarm, so nobody needs telling when a model can't use it. */
+    val extra: Boolean = false,
     /** Ask once the chat has something in it the person may not have written, which could be what's behind it. */
     val wary: Boolean = false,
     /** What "always in this chat" covers. Calls with the same answer here are allowed together. */
@@ -55,13 +60,27 @@ fun toolArguments(json: String): List<Pair<String, String>> {
 /** Look like nothing, though Unicode doesn't call them invisible. */
 private val BLANKS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
 
+/**
+ * Whether [c] picks how the character [before] it looks, as in emoji and some
+ * Chinese characters. False if it's one that can't, so it only hides something.
+ * Null if it isn't that kind of character.
+ */
+private fun varies(c: Int, before: Int): Boolean? = when (c) {
+    in 0xFE00..0xFE0F -> (before > 0x7F && varies(before, 0) == null) || before in KEYCAPS
+    in 0xE0100..0xE01EF -> Character.isIdeographic(before)
+    in 0x180B..0x180D, 0x180F -> before in 0x1800..0x18AF && varies(before, 0) == null
+    else -> null
+}
+
+private val KEYCAPS = "0123456789#*".map { it.code }.toSet()
+
 /** Shows characters that hide, or that change the order others appear in, so what the person reads is what will be used. */
 fun visible(text: String): String = buildString {
     var before = 0
     text.replace("\r\n", "\n").codePoints().forEach { c ->
         // Joins emoji, and letters in some languages.
         val joins = (c == 0x200C || c == 0x200D) && before > 0x7F
-        val hides = c in BLANKS || when (Character.getType(c).toByte()) {
+        val hides = c in BLANKS || varies(c, before) == false || when (Character.getType(c).toByte()) {
             Character.CONTROL -> c != '\n'.code && c != '\t'.code
             Character.FORMAT, Character.SURROGATE, Character.PRIVATE_USE, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> !joins
             else -> false
@@ -86,6 +105,7 @@ internal fun webPageTool(http: OkHttpClient): Tool {
         title = "Read a web page",
         description = "Fetches one web page and returns its text. Needs a full address. It can't search the web or sign in.",
         schema = schema(Triple("url", "string", "Full address, starting with https://")),
+        extra = true,
         covers = { args -> args.text("url")?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty() },
     ) { args ->
         val url = args.text("url")?.toHttpUrlOrNull() ?: return@Tool ToolResult("That isn't a full web address.", failed = true)

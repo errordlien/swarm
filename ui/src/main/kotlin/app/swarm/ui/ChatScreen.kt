@@ -254,6 +254,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
             step.calls.forEachIndexed { i, call ->
                 val thread = if (chat.isCoordinator && call.name == "start_thread") call.thread()?.let(state.chats::get) else null
                 if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call) { swarm.answer(message, at, i, it) }
+                call.files.forEach { MadeFile(it, swarm, platform, state.arrived) }
             }
         }
         // While a tool runs or waits for an answer, that's what's being waited for.
@@ -340,7 +341,7 @@ private fun Files(files: List<Attachment>, swarm: SwarmController, platform: Pla
                     }
                     picture?.let { Image(it, file.name, Modifier.size(if (onRemove == null) 120.dp else 48.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop) }
                 }
-                if (file.kind == AttachmentKind.TEXT || onRemove != null) {
+                if (file.kind != AttachmentKind.IMAGE || onRemove != null) {
                     Text(file.name, Modifier.widthIn(max = 180.dp).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (onRemove != null) Action(Icons.Outlined.Close, "Remove ${file.name}") { onRemove(file) }

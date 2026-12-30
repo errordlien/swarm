@@ -67,6 +67,8 @@ internal sealed interface Ask {
     @Serializable data class Compare(val chats: Map<String, String>, val projects: String = "", val notes: String = "") : Ask
     /** The end of a comparison: these were deleted here. The projects and notes are all of them, or none if they already match. */
     @Serializable data class Buried(val chats: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList()) : Ask
+    /** A file that a tool made for this reply, over there. */
+    @Serializable data class Made(val messageId: String, val id: String) : Ask
     /** A file attached to a chat both have. */
     @Serializable data class File(val id: String) : Ask
 }

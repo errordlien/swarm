@@ -152,7 +152,7 @@ class Http:
             answer = self.opener.open(request, timeout=90)
         except urllib.error.HTTPError as e:
             answer = e
-        text = answer.read().decode()
+        text = answer.read().decode(errors='replace')
         try:
             parsed = json.loads(text) if text else {}
         except ValueError:
@@ -372,6 +372,17 @@ def main():
     do('link')
     assert until('a code', lambda: state().get('code')).startswith('swarm://link')
     do('link/end')
+
+    step('A file it makes')
+    script.append({'name': 'make_document', 'arguments': {'file_name': 'Plan.pdf', 'markdown': '# Plan\n\nGo.'}})
+    script.append({'content': 'Here is the plan'})
+    errol.say(room, 'Make me a PDF')
+    errol.hear('Here is the plan')
+    errol.hear('Plan.pdf')
+    made = [f for m in state()['chat']['messages'] for f in m.get('made', [])]
+    assert [f['name'] for f in made] == ['Plan.pdf'], made
+    assert page('GET', PAGE + 'api/file?id=' + made[0]['id'])[0] == 200
+    assert anyone('GET', PAGE + 'api/file?id=' + made[0]['id'])[0] == 401
 
     step('Everyone has their own')
     status, answer = anyone('POST', inside + '/internal/ticket', {'user': sam.id}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})

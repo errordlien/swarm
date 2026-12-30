@@ -15,7 +15,8 @@ Swarm without a screen: an always-on assistant for each person on a Matrix serve
 ## Limits it keeps to
 
 - Tasks may use 500,000 tokens a day for each person until they change it. After that they wait until tomorrow. A task that fails three times in a row is paused.
-- It has no commands and no files to work with.
+- It has no commands, and no files to work with but the ones it's sent and the ones it makes.
+- Files it makes (Word, Excel, PowerPoint, PDF) are sent in the chat, and can be saved from the page.
 - It can't reach its own container's network or anything on the server itself. It reaches the home network only with `SWARM_HOME_NETWORK=1`. See `Rules.kt`.
 - If it's stopped in the middle of a task, it says so and doesn't start again by itself, in case part of it was done.
 

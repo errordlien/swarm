@@ -48,6 +48,7 @@ private fun message(m: Message) = buildJsonObject {
     if (m.attachments.isNotEmpty()) put("files", texts(m.attachments.map { visible(it.name) }))
     put("state", m.state.name)
     m.notice?.let { put("notice", it) }
+    putAll("made", Assistant.made(m).map { buildJsonObject { put("id", it.id); put("name", visible(it.name)) } })
     if (m.steps.isNotEmpty()) putAll("steps", m.steps.map { step ->
         buildJsonObject {
             if (step.text.isNotBlank()) put("html", html(step.text))

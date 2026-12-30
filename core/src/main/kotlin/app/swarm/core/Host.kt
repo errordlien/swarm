@@ -3,12 +3,14 @@ package app.swarm.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
@@ -42,6 +44,12 @@ internal class Host(
             is Ask.Follow -> mine(device, ask.messageId)?.let { follow(it, wire) } ?: wire.send(GONE)
             is Ask.Reply -> mine(device, ask.messageId)?.let { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Stop -> { stopped += device to ask.messageId; mine(device, ask.messageId)?.job?.cancel(); wire.send(Told.Ok) }
+            is Ask.Made -> {
+                val file = mine(device, ask.messageId)?.now?.value?.files?.firstOrNull { it.id == ask.id }
+                val bytes = file?.let { withContext(Dispatchers.IO) { store.readFile(it.id) } } ?: return wire.send(GONE)
+                wire.send(Told.Ok)
+                wire.send(bytes)
+            }
             is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File -> Unit
         }
     }
@@ -59,7 +67,7 @@ internal class Host(
         if (ask.folder != null && ask.folder !in settings.sharedFolders) {
             return wire.send(Told.No("Linked devices aren't allowed to work in ${ask.folder}."))
         }
-        val files = ask.history.flatMap { it.attachments }.distinctBy { it.id }
+        val files = ask.history.flatMap { it.files }.distinctBy { it.id }
         val missing = files.filter { store.readFile(it.id) == null }
         wire.send(Told.Need(missing.map { it.id }))
         missing.forEach { file ->

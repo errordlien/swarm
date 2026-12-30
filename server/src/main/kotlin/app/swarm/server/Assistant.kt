@@ -9,6 +9,7 @@ import app.swarm.core.Conversation
 import app.swarm.core.Door
 import app.swarm.core.Message
 import app.swarm.core.MessageState
+import app.swarm.core.PdfBox
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.ToolCall
@@ -65,6 +66,8 @@ data class Person(
 interface Mouth {
     /** Returns the message's id. */
     suspend fun send(room: String, body: String, html: String): String?
+    /** Sends a file, and returns the message's id. */
+    suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String?
     suspend fun typing(room: String, on: Boolean)
     /** A one-time link to this person's page. */
     fun link(userId: String): String
@@ -112,7 +115,7 @@ class Assistant(
     val doors = Doors(returnTo)
     val swarm = SwarmController(
         ChatStore(folder, sealed::file), sealed.file("keys"), scope, now = now, usualName = "My server",
-        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false,
+        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, pdf = PdfBox,
     )
 
     val zone: ZoneId get() = person.value.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: usualZone
@@ -226,6 +229,20 @@ class Assistant(
 
     private fun chat(): Conversation? = swarm.state.value.chats[person.value.chatId]
 
+    /** Sends the files made while writing [reply] to the Matrix chat. */
+    private suspend fun give(reply: Message) {
+        val room = person.value.room ?: return
+        made(reply).forEach { file ->
+            try {
+                val bytes = swarm.file(file.id) ?: throw java.io.IOException("It's gone.")
+                last = mouth.give(room, file.name, file.mime, bytes)
+            } catch (e: java.io.IOException) {
+                log("Couldn't send a file to ${person.value.userId}: ${e.message}")
+                say("I made \"${plain(file.name)}\", but couldn't send it here" + if ((e as? RefusedException)?.code == "M_TOO_LARGE") ". It's bigger than this server allows." else ".")
+            }
+        }
+    }
+
     private suspend fun idle() { while (true) { val id = person.value.chatId; swarm.state.first { it.chats[id]?.busy != true }; if (id == person.value.chatId) return } }
 
     private suspend fun talk() {
@@ -272,7 +289,8 @@ class Assistant(
         }
         if (!here || reply == null) return
         quietly { mouth.typing(it, false) }
-        say(listOfNotNull(reply.text.ifBlank { reply.fullText }.ifBlank { null }, reply.notice?.let { if (reply.state == MessageState.DONE) "_${it}_" else it }).joinToString("\n\n").ifEmpty { "I have nothing to say to that." })
+        say(listOfNotNull(reply.text.ifBlank { reply.fullText }.ifBlank { null }, reply.notice?.let { if (reply.state == MessageState.DONE) "_${it}_" else it }).joinToString("\n\n").ifEmpty { if (made(reply).isEmpty()) "I have nothing to say to that." else "Here it is." })
+        give(reply)
     }
 
     private suspend fun quietly(work: suspend (String) -> Unit) { person.value.room?.let { try { work(it) } catch (_: java.io.IOException) { } } }
@@ -451,6 +469,7 @@ class Assistant(
             Run.Outcome.NOTHING -> return
             Run.Outcome.DONE -> {
                 say("$title\n\n$text")
+                give(done)
                 queue.send(Result("$RAN \"${task.title}\" ran on ${moment(began, zone)}, and this was sent:]", text))
             }
             // Once is enough to know, unless it gives up.
@@ -495,6 +514,9 @@ class Assistant(
         )
 
         /** Text that goes in the middle of Markdown as it is. */
+        /** The files a reply made. One made again under the same name replaces the one before. */
+        fun made(reply: Message): List<Attachment> = reply.steps.flatMap { it.calls }.flatMap { it.files }.associateBy { it.name }.values.toList()
+
         fun plain(text: String) = visible(text).replace(Regex("([\\\\`*_\\[\\]~])"), "\\\\$1")
     }
 }
