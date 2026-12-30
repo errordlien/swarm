@@ -16,7 +16,9 @@ import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.EncodedImageFormat
@@ -26,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.Executors
 
 /** Draws the real screens off screen, so a crash or a blank window fails the build. Pictures go in build/screens. */
 class ScreensTest {
@@ -41,20 +44,26 @@ class ScreensTest {
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
         swarm.open(open)
-        val scene = ImageComposeScene(width * 2, height * 2, Density(2f)) { SwarmTheme(dark) { SwarmApp(swarm, DesktopPlatform()) } }
-        try {
-            lateinit var image: Image
-            // A few frames, for scrolling to the end and loading to finish.
-            repeat(12) { frame ->
-                image = scene.render(frame * 100_000_000L)
-                Thread.sleep(20)
+        // Everything on screen runs on one thread, as in the app. Left to itself the scene lets
+        // updates arrive on background threads, and Compose sometimes catches it and throws.
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { ui ->
+            runBlocking(ui) {
+                val scene = ImageComposeScene(width * 2, height * 2, Density(2f), ui) { SwarmTheme(dark) { SwarmApp(swarm, DesktopPlatform()) } }
+                try {
+                    lateinit var image: Image
+                    // A few frames, for scrolling to the end and loading to finish.
+                    repeat(12) { frame ->
+                        image = scene.render(frame * 100_000_000L)
+                        delay(20)
+                    }
+                    val png = image.encodeToData(EncodedImageFormat.PNG)!!.bytes
+                    File("build/screens").apply { mkdirs() }.resolve("$name.png").writeBytes(png)
+                    assertTrue("$name looks blank", png.size > 15_000)
+                } finally {
+                    scene.close()
+                    scope.cancel()
+                }
             }
-            val png = image.encodeToData(EncodedImageFormat.PNG)!!.bytes
-            File("build/screens").apply { mkdirs() }.resolve("$name.png").writeBytes(png)
-            assertTrue("$name looks blank", png.size > 15_000)
-        } finally {
-            scene.close()
-            scope.cancel()
         }
     }
 
