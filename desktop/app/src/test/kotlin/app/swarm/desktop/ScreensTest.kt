@@ -16,6 +16,15 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
 import app.swarm.core.CallState
 import app.swarm.core.ChatStore
+import app.swarm.core.FolderKind
+import app.swarm.core.FolderPlaces
+import app.swarm.core.HeldFolder
+import app.swarm.core.LocalFiles
+import app.swarm.core.ProjectFolder
+import app.swarm.core.SwarmState
+import app.swarm.ui.CloudFolderDialog
+import app.swarm.ui.NetworkFolderDialog
+import app.swarm.ui.ProjectDialog
 import app.swarm.core.Conversation
 import app.swarm.core.Device
 import app.swarm.core.Mail
@@ -152,6 +161,19 @@ class ScreensTest {
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
     }
 
+    @Test fun `draws a project's folders`() {
+        val pc = Device("0".repeat(64), "Home PC", "")
+        val here = ProjectFolder("h", "Plans", FolderKind.DEVICE, "C:\\Users\\me\\Plans", on = mapOf("me" to "Laptop"))
+        val project = Project("p", "Garden", "Keep it short.", folders = listOf(here, ProjectFolder("f", "Receipts", FolderKind.SMB, "smb://tower/receipts", readOnly = true, on = mapOf(pc.id to pc.name))))
+        val settings = Settings(devices = listOf(pc), projects = listOf(project), held = mapOf("h" to HeldFolder(FolderKind.DEVICE, "x")))
+        ChatStore(folder.root).saveSettings(settings)
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default), places = FolderPlaces({ LocalFiles(File(it)) }, network = true))
+        val state = SwarmState(loaded = true, settings = settings, reached = mapOf(pc.id to false))
+        draw("project-phone", 400, 900, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(project, state, swarm, DesktopPlatform()) {} } }
+        draw("network-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NetworkFolderDialog(FolderKind.SFTP, null, swarm, {}) {} } }
+        draw("cloud-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { CloudFolderDialog(FolderKind.GOOGLE_DRIVE, null, swarm, DesktopPlatform(), {}) {} } }
+    }
+
     @Test fun `draws projects`() {
         val garden = Project(id = "garden", name = "Garden", icon = "🌱", color = "green", group = "Personal")
         val projects = listOf(
@@ -165,7 +187,7 @@ class ScreensTest {
         val scope = CoroutineScope(Dispatchers.Default)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
-        draw("project-dialog", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(garden, swarm, DesktopPlatform()) {} } }
+        draw("project-dialog", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(garden, SwarmState(loaded = true), swarm, DesktopPlatform()) {} } }
         draw("project-icons", 400, 560, dark = false, open = null) { IconPicker(garden) {} }
         scope.cancel()
     }

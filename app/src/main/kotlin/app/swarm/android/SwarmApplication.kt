@@ -3,8 +3,10 @@ package app.swarm.android
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import app.swarm.core.ChatStore
+import app.swarm.core.FolderPlaces
 import app.swarm.core.SwarmController
 import computer.iroh.IrohAndroid
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +22,7 @@ import kotlin.concurrent.thread
 /** Holds the controller, so a reply outlives the screen. [ReplyService] keeps it going in the background. */
 class SwarmApplication : Application() {
     val swarm: SwarmController by lazy {
-        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, pdf = PdfBoxAndroid(this))
+        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, places = FolderPlaces({ TreeFiles(contentResolver, Uri.parse(it)) }, network = true), pdf = PdfBoxAndroid(this))
     }
 
     override fun onCreate() {

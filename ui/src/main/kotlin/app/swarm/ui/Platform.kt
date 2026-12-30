@@ -4,6 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 
+/** A folder to link to a project. [address] is for opening it on this device, [where] for the person to read. */
+class PickedFolder(val address: String, val name: String, val where: String)
+
 class PickedFile(val name: String, val mime: String?, val bytes: ByteArray)
 
 /** The few things Android and Windows do differently. */
@@ -18,6 +21,9 @@ interface Platform {
 
     /** Lets the person pick a folder for the AI to work in. Null if they change their mind. Only asked for on a computer. */
     suspend fun pickFolder(): String?
+
+    /** Lets the person pick a folder to link to a project, and keeps access to it. Null if they change their mind. */
+    suspend fun pickProjectFolder(): PickedFolder?
 
     /** False if there's nothing to open it with. */
     fun openUrl(url: String): Boolean

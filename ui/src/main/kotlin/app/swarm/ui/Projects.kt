@@ -42,6 +42,7 @@ import app.swarm.core.ChatException
 import app.swarm.core.Conversation
 import app.swarm.core.Project
 import app.swarm.core.SwarmController
+import app.swarm.core.SwarmState
 import kotlinx.coroutines.launch
 
 /** Gives a group in the sidebar another name. */
@@ -60,7 +61,9 @@ fun GroupDialog(group: String, swarm: SwarmController, onClose: () -> Unit) {
 /** Makes a project, or changes [shown], starting from it as it was when this opened. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProjectDialog(shown: Project?, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
+fun ProjectDialog(shown: Project?, state: SwarmState, swarm: SwarmController, platform: Platform, onClosed: () -> Unit) {
+    // Folders are set up as they're picked, so the ones that weren't saved have to go.
+    fun onClose() { swarm.dropLooseFolders(); onClosed() }
     val existing = remember { shown }
     val scope = rememberCoroutineScope()
     var project by remember { mutableStateOf(existing ?: Project(name = "")) }
@@ -83,7 +86,7 @@ fun ProjectDialog(shown: Project?, swarm: SwarmController, platform: Platform, o
         return
     }
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = ::onClose,
         title = { Text(if (existing == null) "New project" else "Edit project") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -133,12 +136,13 @@ fun ProjectDialog(shown: Project?, swarm: SwarmController, platform: Platform, o
                         }
                     }
                 }) { Text("Add files") }
+                FolderLinks(project.links, state, swarm, platform, onBusy = { adding = it }, onAdd = { project = project.linking(it) }, onRemove = { project = project.unlinking(it.id) })
                 ThreadSettings(state, swarm, models, atOnce) { picked, n -> models = picked; atOnce = n }
                 if (existing != null) TextButton({ deleting = true }) { Text("Delete project", color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = { TextButton({ swarm.saveProject(project, existing); swarm.setThreads(project.id, models, atOnce); onClose() }, enabled = !adding && project.name.isNotBlank()) { Text("Save") } },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
+        dismissButton = { TextButton(::onClose) { Text("Cancel") } },
     )
 }
 

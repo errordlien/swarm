@@ -57,7 +57,7 @@ android {
     }
 
     // iroh's desktop builds come along in its jar. The Android ones are separate.
-    packaging { resources { excludes += listOf("win32-*/**", "linux-*/**", "darwin-*/**") } }
+    packaging { resources { excludes += listOf("win32-*/**", "linux-*/**", "darwin-*/**", "META-INF/versions/*/OSGI-INF/MANIFEST.MF") } }
 
     buildFeatures {
         compose = true
@@ -74,7 +74,10 @@ dependencies {
     // Post-quantum key exchange for everything else.
     implementation(libs.conscrypt.android)
     // Reads and makes PDFs.
-    implementation(libs.pdfbox.android)
+    implementation(libs.pdfbox.android) {
+        // An older copy of the Bouncy Castle that :core brings, under another name.
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)

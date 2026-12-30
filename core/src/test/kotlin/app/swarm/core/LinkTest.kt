@@ -34,7 +34,7 @@ class LinkTest {
 
     private inner class Node(val name: String, val dir: File = folder.newFolder(name), val secrets: SecretStore = Secrets()) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val swarm = SwarmController(ChatStore(dir), secrets, scope, computer = ::computerTools, usualName = name, network = Network(::presetMinimal, relayed = false))
+        val swarm = SwarmController(ChatStore(dir), secrets, scope, computer = ::computerTools, usualName = name, network = Network(::presetMinimal, relayed = false), places = FolderPlaces({ LocalFiles(File(it)) }, paths = true))
         init { made += this; runBlocking { until { it.loaded } } }
         suspend fun until(test: (SwarmState) -> Boolean): SwarmState = withTimeout(40_000) { swarm.state.first(test) }
         suspend fun settled() = until { it.open != null && !it.replying }.open!!.path().last()
@@ -430,5 +430,75 @@ class LinkTest {
         pc.swarm.deleteNotes(pc.swarm.state.value.notes.map { it.id })
         phone.until { it.notes.isEmpty() }
         Unit
+    }
+
+    private fun calls(vararg tools: Pair<String, String>) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[" + tools.withIndex().joinToString(",") { (i, tool) ->
+        "{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"${tool.first}\",\"arguments\":${kotlinx.serialization.json.JsonPrimitive(tool.second)}}}"
+    } + "]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+
+    private suspend fun Node.link(name: String, dir: File, readOnly: Boolean = false) = swarm.holdFolder(name, HeldFolder(FolderKind.DEVICE, dir.path, readOnly), dir.path)
+
+    @Test fun `a project's folders are used wherever they are`() = runBlocking {
+        val (phone, pc) = pair()
+        // Linked to the phone only, so the PC has to go through that.
+        val laptop = Node("laptop")
+        assertTrue(phone.swarm.offered(code(laptop)))
+        phone.swarm.acceptInvitation()
+        laptop.until { it.settings.devices.singleOrNull()?.name == "phone" }
+        phone.until { it.settings.devices.size == 2 }
+
+        val work = folder.newFolder("work").also { File(it, "plan.md").writeText("dig on Monday") }
+        val photos = folder.newFolder("photos").also { File(it, "list.txt").writeText("dig photo") }
+        val taxes = folder.newFolder("taxes").also { File(it, "2026.txt").writeText("dig receipts") }
+        val project = Project(name = "Garden").linking(phone.link("Photos", photos))
+        phone.swarm.saveProject(project)
+        listOf(pc to (work to "Work"), laptop to (taxes to "Taxes")).forEach { (node, which) ->
+            val before = node.until { s -> s.projects.isNotEmpty() }.projects.single()
+            node.swarm.saveProject(before.linking(node.link(which.second, which.first, readOnly = node == laptop)), before)
+        }
+        val links = phone.until { it.projects.single().links.size == 3 }.projects.single().links.associateBy { it.name }
+        assertEquals(listOf("pc"), links["Work"]!!.on.values.toList())
+        assertFalse("A path to a folder isn't enough to open it elsewhere", links["Work"]!!.id in phone.swarm.state.value.settings.held)
+
+        phone.swarm.openProject(project.id)
+        model.enqueue(calls("search_files" to """{"text":"dig"}""", "write_file" to """{"path":"Photos/new/a.txt","content":"hi"}""", "write_file" to """{"path":"Taxes/a.txt","content":"hi"}"""))
+        model.enqueue(sse("done"))
+        assertTrue(phone.swarm.send("Look"))
+        for (at in 1..2) {
+            val asked = phone.until { it.open!!.path().last().steps.firstOrNull()?.calls?.get(at)?.asking == true }.open!!.path().last()
+            assertFalse(File(photos, "new/a.txt").exists() && at == 1)
+            assertTrue("on ${if (at == 1) "phone" else "laptop"}" in asked.steps[0].calls[at].about!!)
+            phone.swarm.answer(asked, 0, at, Answer.ALWAYS)
+        }
+        val done = phone.settled()
+        assertEquals(done.notice, MessageState.DONE, done.state)
+        val results = done.steps.single().calls.map { it.result!! }
+        assertEquals(setOf("Photos/list.txt:1: dig photo", "Taxes/2026.txt:1: dig receipts", "Work/plan.md:1: dig on Monday"), results[0].lines().toSet())
+        assertEquals("Created Photos/new/a.txt.", results[1])
+        assertEquals("hi", File(photos, "new/a.txt").readText())
+        assertTrue(results[2], "reading only" in results[2])
+        assertFalse(File(taxes, "a.txt").exists())
+        assertTrue("Taxes/: ${taxes.path.replace("\\", "\\\\")} on laptop (read only)" in model.takeRequest().body!!.utf8())
+        model.takeRequest()
+
+        // One that's away is said to be, and doesn't hide the others.
+        laptop.quit()
+        model.enqueue(calls("search_files" to """{"text":"dig"}"""))
+        model.enqueue(sse("done"))
+        assertTrue(phone.swarm.send("Again"))
+        val again = phone.settled().steps.single().calls.single().result!!
+        assertTrue(again, "Work/plan.md" in again && "Taxes couldn't be searched" in again && "isn't answering" in again)
+
+        // Taken out of the project, it can't be reached, though the PC still knows the way.
+        val before = phone.swarm.state.value.projects.single()
+        phone.swarm.saveProject(before.unlinking(links["Work"]!!.id), before)
+        pc.until { it.projects.single().links.size == 2 }
+        assertTrue(links["Work"]!!.id in pc.swarm.state.value.settings.held)
+        model.enqueue(calls("read_file" to """{"path":"Work/plan.md"}"""))
+        model.enqueue(sse("done"))
+        assertTrue(phone.swarm.send("Read it"))
+        assertTrue("doesn't start with a linked folder" in phone.settled().steps.single().calls.single().result!!)
+        pc.swarm.dropLooseFolders()
+        assertTrue(pc.swarm.state.value.settings.held.isEmpty())
     }
 }

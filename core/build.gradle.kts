@@ -35,6 +35,10 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.zxing)
+    // Folders on other computers. Bouncy Castle has the newer kinds of key that Android's own library lacks.
+    implementation(libs.smbj)
+    implementation(libs.jsch)
+    implementation(libs.bouncycastle)
     // Each app brings its own build of this, with the native code it needs.
     compileOnly(libs.iroh)
     testImplementation(libs.iroh)

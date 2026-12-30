@@ -200,6 +200,8 @@ data class Project(
     val filesAt: Map<String, Long> = emptyMap(),
     /** Only kept so that linked devices delete it too. */
     val deleted: Boolean = false,
+    /** Linked folders, and what's left of ones taken out. Use [links]. */
+    val folders: List<ProjectFolder> = emptyList(),
     /** An emoji, or the name of one of Swarm's own symbols. */
     val icon: String = "",
     /** The name of one of Swarm's colours. */
@@ -210,6 +212,13 @@ data class Project(
     val group: String = "",
     val groupAt: Long = 0,
 ) {
+    /** Folders its chats can work in, wherever they are. */
+    val links: List<ProjectFolder> get() = if (deleted) emptyList() else folders.filter { !it.gone }
+
+    /** Links [folder], or changes the link that has its id. */
+    fun linking(folder: ProjectFolder) = copy(folders = folders.filter { it.id != folder.id } + folder)
+    fun unlinking(id: String) = copy(folders = folders.filter { it.id != id })
+
     /** This project with only what the person changed between [before] and [after]. */
     fun changed(before: Project?, after: Project, now: Long): Project {
         val old = before?.files.orEmpty()
@@ -217,7 +226,14 @@ data class Project(
         val removed = old - after.files.toSet()
         val gone = removed.map { it.id }.toSet()
         fun later(than: Long) = maxOf(now, than + 1)
+        val oldLinks = before?.links.orEmpty()
+        val linked = after.links.filter { it !in oldLinks }.associateBy { it.id }
+        val unlinked = oldLinks.map { it.id }.toSet() - after.links.map { it.id }.toSet()
+        val here = folders.associateBy { it.id }
+        val links = here + linked.mapValues { (id, folder) -> folder.copy(at = later(here[id]?.at ?: 0)) } +
+            unlinked.mapNotNull { here[it] }.associate { it.id to ProjectFolder(it.id, "", it.kind, at = later(it.at), gone = true) }
         return copy(
+            folders = links.values.sortedBy { it.id },
             name = if (after.name != before?.name) after.name.trim() else name,
             namedAt = if (after.name != before?.name) later(namedAt) else namedAt,
             instructions = if (after.instructions != before?.instructions) after.instructions else instructions,
@@ -251,7 +267,8 @@ data class Project(
             (here >= there && this.files.any { it.id == file.id }) || (there >= here && other.files.any { it.id == file.id })
         }
         val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
-        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt)
+        val folders = (folders + other.folders).groupBy { it.id }.toSortedMap().values.map { copies -> copies.maxWith(compareBy({ it.at }, { it.toString() })) }
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt)
     }
 
     companion object {
@@ -271,6 +288,45 @@ fun emojiIn(text: String): String? {
     // Letters and digits are left out, but not a digit in a box, or a flag.
     return first.takeIf { it.length <= 32 && it.codePoints().anyMatch { c -> c >= 0x2190 && !Character.isLetter(c) } }
 }
+
+/** What kind of place a linked folder is in. */
+@Serializable
+enum class FolderKind {
+    DEVICE, SMB, SFTP, WEBDAV,
+    ONEDRIVE, GOOGLE_DRIVE, DROPBOX,
+}
+
+/** A folder linked to a [Project], as every device knows it. The devices in [on] know how to reach it, and do so for the others. */
+@Serializable
+data class ProjectFolder(
+    val id: String = newId(),
+    val name: String,
+    val kind: FolderKind,
+    /** Where it is, for the person to read. */
+    val where: String = "",
+    /** The AI can't change anything in it. */
+    val readOnly: Boolean = false,
+    /** Devices that hold it, with their names. */
+    val on: Map<String, String> = emptyMap(),
+    /** When this last changed. */
+    val at: Long = 0,
+    /** Only kept so that linked devices take it out too. */
+    val gone: Boolean = false,
+)
+
+/** How this device reaches a [ProjectFolder]. Never leaves it, and any password is kept with the API keys. */
+@Serializable
+data class HeldFolder(
+    val kind: FolderKind,
+    val address: String,
+    val readOnly: Boolean = false,
+    /** Who to sign in as, for a network folder. */
+    val user: String? = null,
+    /** The key an SFTP server has to show, once the person has said it's the right one. */
+    val hostKey: String? = null,
+    /** The sign-in for a cloud drive. */
+    val account: CloudAccount? = null,
+)
 
 @Serializable
 data class Settings(
@@ -303,6 +359,8 @@ data class Settings(
     val notes: List<Note> = emptyList(),
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
+    /** How this device reaches the linked folders it holds, by [ProjectFolder.id]. */
+    val held: Map<String, HeldFolder> = emptyMap(),
     /** Project groups that are closed in this device's sidebar, in lower case. */
     val foldedGroups: Set<String> = emptySet(),
     /** On its way to a thread or a coordinator from this device. */
