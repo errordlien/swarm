@@ -44,6 +44,8 @@ class Tickets(private val now: () -> Long = System::currentTimeMillis) {
         return randomText().also { open[sha256(it)] = userId to now() + 10 * 60_000 }
     }
 
+    fun endAll(userId: String) { open.values.removeIf { it.first == userId } }
+
     fun use(ticket: String): String? = open.remove(sha256(ticket))?.takeIf { it.second >= now() }?.first
 }
 
@@ -174,7 +176,14 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         val user = body(10_000).text("user")?.takeIf(bot::belongs) ?: throw Stop(400, "\"user\" has to be someone on this server.")
         when (path) {
             "/internal/ticket" -> answer(200, buildJsonObject { put("url", bot.link(user)) })
+            // They signed out everywhere, or got a new password. Their tasks carry on.
+            "/internal/signout" -> {
+                sessions.endAll(user)
+                tickets.endAll(user)
+                answer(200, JsonObject(emptyMap()))
+            }
             "/internal/end" -> {
+                tickets.endAll(user)
                 sessions.endAll(user)
                 bot.find(user)?.let { a -> a.change { it.copy(room = null) }; a.stop() }
                 answer(200, JsonObject(emptyMap()))

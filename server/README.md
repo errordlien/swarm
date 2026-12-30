@@ -33,7 +33,7 @@ Signing in with Matrix on the page is optional. It brings the settings and keys 
 | `SWARM_PUBLIC_URL` | The homeserver's public address |
 | `SWARM_SYNAPSE_URL`, `SWARM_MAS_URL`, `SWARM_HONEYCOMB_URL` | Where those are from inside. The last two are optional |
 | `SWARM_AS_TOKEN`, `SWARM_HS_TOKEN` | As in the registration given to Synapse |
-| `SWARM_ADMIN_TOKEN` | For `POST /internal/ticket` and `/internal/end`, which take `{"user": "@you:example.org"}` |
+| `SWARM_ADMIN_TOKEN` | For `POST /internal/ticket`, `/internal/signout` (ends their page sessions) and `/internal/end` (also stops their tasks), which take `{"user": "@you:example.org"}` |
 | `SWARM_KEY` | What everything saved is encrypted with. Losing it loses all of it |
 | `SWARM_BOT` | The account's name, `swarm` if left out |
 | `SWARM_HOME_NETWORK` | `1` lets assistants reach the home network |

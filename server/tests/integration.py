@@ -411,6 +411,12 @@ def main():
         print(answer['url'], flush=True)
         threading.Event().wait()
 
+    step('Signing out everywhere')
+    assert anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/signout", {'user': sam.id})[0] == 403
+    assert anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/signout", {'user': sam.id}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})[0] == 200
+    assert other('GET', PAGE + 'api/state?since=')[0] == 401
+    assert page('GET', PAGE + 'api/state?since=')[0] == 200
+
     step('Leaving')
     errol('POST', f'rooms/{room}/leave', {})
     until('the page to close', lambda: page('GET', PAGE + 'api/state?since=')[0] == 401)
