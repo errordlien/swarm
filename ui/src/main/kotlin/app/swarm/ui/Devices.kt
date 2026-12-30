@@ -72,7 +72,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
                 Modifier.fillMaxWidth().toggleable(device.chats, role = Role.Switch) { swarm.syncChats(device.id, it) }.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Same chats on both", Modifier.weight(1f))
+                Text("Same chats, projects and memory on both", Modifier.weight(1f))
                 Switch(device.chats, null)
             }
         }

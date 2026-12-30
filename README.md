@@ -42,6 +42,14 @@ going online except to load libraries from cdnjs. Browsers have no airtight way
 to do that last part, so treat a page's own contents as you would on any web
 page. On Windows they open in your browser.
 
+## Memory
+
+Swarm can keep short notes about you and use them in every chat. Ask it to
+remember something, or add notes yourself in Settings, where you can also change
+or delete them. Notes go to whichever model you're using, cloud ones included,
+so there's a switch to turn memory off. Once a chat has files, web pages or
+other tool results in it, Swarm asks you before a model changes a note.
+
 ## Linking devices
 
 In Settings, **Link a device** shows a code to scan with your phone's camera.

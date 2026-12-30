@@ -333,4 +333,25 @@ class LinkTest {
         assertNull(pc.swarm.state.value.project)
         assertEquals(1, pc.swarm.state.value.list.size)
     }
+
+    @Test fun `shares memory, kept by the device with the chat`() = runBlocking {
+        val (phone, pc) = pair()
+        phone.swarm.saveNote("Prefers metric")
+        pc.until { it.notes.singleOrNull()?.text == "Prefers metric" }
+        phone.swarm.syncChats(phone.swarm.state.value.settings.devices.single().id, false)
+        val args = kotlinx.serialization.json.JsonPrimitive("{\"text\":\"Has a dog\"}")
+        model.enqueue(MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"remember\",\"arguments\":$args}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+        model.enqueue(sse("ok"))
+        phone.swarm.send("I got a dog")
+        assertEquals("ok", phone.settled().text)
+        assertTrue("Prefers metric" in model.takeRequest().body!!.utf8())
+        assertEquals(listOf("Prefers metric", "Has a dog"), phone.swarm.state.value.notes.map { it.text })
+        // The PC wrote the reply, but wasn't told to share.
+        assertEquals(1, pc.swarm.state.value.notes.size)
+        phone.swarm.syncChats(phone.swarm.state.value.settings.devices.single().id, true)
+        pc.until { it.notes.size == 2 }
+        pc.swarm.deleteNotes(pc.swarm.state.value.notes.map { it.id })
+        phone.until { it.notes.isEmpty() }
+        Unit
+    }
 }

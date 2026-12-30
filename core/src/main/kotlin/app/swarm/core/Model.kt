@@ -64,6 +64,8 @@ data class ToolCall(
     val state: CallState = CallState.RUNNING,
     /** The person has to say yes before it goes ahead. */
     val asking: Boolean = false,
+    /** What the arguments don't show, like the note an id stands for. */
+    val about: String? = null,
     val result: String? = null,
     /** Google's own marks on a call, which it wants back unchanged. */
     val extra: JsonObject? = null,
@@ -250,6 +252,9 @@ data class Settings(
      */
     val deleted: Map<String, Set<String>> = emptyMap(),
     val projects: List<Project> = emptyList(),
+    /** Let models use and add to [notes]. */
+    val memory: Boolean = true,
+    val notes: List<Note> = emptyList(),
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
 )
