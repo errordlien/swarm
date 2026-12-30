@@ -424,7 +424,7 @@ internal class DeviceTrust(
         }
     }
 
-    private fun name(open: Open): String? = request?.otherDeviceId()?.let { id -> open.machine.getDevice(open.account.userId, id, 0u)?.displayName?.takeIf { it.isNotBlank() }?.take(80) ?: id }
+    private fun name(open: Open): String? = request?.otherDeviceId()?.let { id -> open.machine.getDevice(open.account.userId, id, 0u)?.displayName?.let(::visible)?.takeIf { it.isNotBlank() }?.take(80) ?: id }
 
     private fun learn() {
         val open = open ?: return
