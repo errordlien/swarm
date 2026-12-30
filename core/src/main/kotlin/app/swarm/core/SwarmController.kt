@@ -132,7 +132,7 @@ class SwarmController(
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()
-    private val serverChats = ServerChats(mutable, sync, store, scope, OkHttpClient(), now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }, second)
+    private val serverChats = ServerChats(mutable, sync, store, scope, baseHttp, now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }, second)
     @Volatile private var closing = false
     @Volatile private var keysUnreadable = false
 
