@@ -38,6 +38,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="swarm" android:host="link" />
             </intent-filter>
+            <!-- The way back from signing in to a tool server. It only brings Swarm to the front. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="swarm" android:host="signed-in" />
+            </intent-filter>
         </activity>
         <service
             android:name=".android.ReplyService"

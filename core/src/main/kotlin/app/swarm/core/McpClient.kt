@@ -31,6 +31,10 @@ data class ToolServer(
     val asks: Boolean = true,
     /** What it offered last time. */
     val tools: List<ServerTool> = emptyList(),
+    /** Which of [serverPresets] it came from, if any. */
+    val preset: String? = null,
+    /** For services that only let in apps they know. */
+    val client: OwnClient? = null,
 )
 
 /** How to talk to one server, once that's been worked out. */
@@ -141,9 +145,8 @@ internal class McpClient(private val http: OkHttpClient) {
     }
 
     private suspend fun send(request: Request, id: Long?): Answer = http.fetch(request, "The tool server") { response ->
-        if (response.code == 401 || response.code == 403) {
-            throw ChatException("The tool server refused access. It may need a key, or a different one. Servers that need you to sign in on a web page don't work yet.")
-        }
+        if (response.code == 401) throw SignInNeeded(response.headers("WWW-Authenticate").firstOrNull { it.startsWith("Bearer", ignoreCase = true) })
+        if (response.code == 403) throw ChatException("The tool server refused access. Your key or account may not be allowed to do this.")
         val message = when {
             id == null -> null
             response.body.contentType()?.subtype == "event-stream" -> readStream(response, id)

@@ -93,7 +93,7 @@ class MainActivity : ComponentActivity(), Platform {
     private fun takeCode(intent: Intent) {
         // Opening Swarm from recent apps brings the old one back.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { (application as SwarmApplication).swarm.offered(it) }
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.takeIf { it.host == "link" }?.toString()?.let { (application as SwarmApplication).swarm.offered(it) }
     }
 
     override suspend fun pickFiles(each: suspend (PickedFile) -> Unit) {

@@ -53,6 +53,8 @@ data class SwarmState(
     val draftFolder: String? = null,
     /** The project being looked at. New chats go in it. */
     val projectId: String? = null,
+    /** How many tool servers the person is signing in to in their browser. */
+    val signingIn: Int = 0,
     /** Linked devices that answered, or didn't, last time they were tried. */
     val reached: Map<String, Boolean> = emptyMap(),
     /** This device's code to link another, while one is being shown. */
@@ -110,7 +112,8 @@ class SwarmController(
     private val unsaved: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val disk = Mutex()
 
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get)
+    private val signIn = SignIn(OkHttpClient(), { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()
@@ -824,11 +827,39 @@ class SwarmController(
         saveSettings()
     }
 
-    /** Checks a tool server answers, then saves it. A null [key] keeps the saved one, while the address stays the same. */
-    suspend fun saveServer(server: ToolServer, key: String?) {
+    private suspend fun keepTokens(serverId: String, tokens: Tokens?) {
+        if (tokens == null) keys.remove(serverId + SIGN_IN) else keys[serverId + SIGN_IN] = Json.encodeToString(Tokens.serializer(), tokens)
+        mutable.update { it.copy(withKey = keys.keys.toSet()) }
+        // A service may already have thrown the old one away, so this can't be lost.
+        withContext(NonCancellable) { saveKeys() }
+    }
+
+    /**
+     * Checks a tool server answers, then saves it. A null [key] keeps the saved
+     * one, while the address stays the same. If it wants the person to sign in,
+     * [open] shows them the page.
+     */
+    suspend fun saveServer(server: ToolServer, key: String?, open: ((String) -> Unit)? = null) {
         val before = state.value.settings.servers.firstOrNull { it.id == server.id }
         val use = key?.trim() ?: keys[server.id]?.takeIf { before?.url == server.url }
-        val tools = engine.open(server, use)
+        var tokens: Tokens? = null
+        val access = if (use.isNullOrEmpty() && before?.client == server.client) signIn.access(server) else null
+        val tools = try {
+            engine.open(server, use?.ifEmpty { null } ?: access)
+        } catch (e: SignInNeeded) {
+            if (!use.isNullOrEmpty()) throw ChatException("${server.name} didn't accept that key.", e)
+            if (open == null) throw e
+            mutable.update { it.copy(signingIn = it.signingIn + 1) }
+            try {
+                tokens = signIn.start(server, e, open)
+            } finally {
+                mutable.update { it.copy(signingIn = it.signingIn - 1) }
+            }
+            try { engine.open(server, tokens.access) } catch (again: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", again) }
+        }
+        // The old sign-in is no use to anyone now.
+        if (tokens != null || (access == null && keys.containsKey(server.id + SIGN_IN))) signIn.end(server.id)
+        if (tokens != null) keepTokens(server.id, tokens)
         if (use.isNullOrEmpty()) keys.remove(server.id) else keys[server.id] = use
         val saved = server.copy(tools = tools)
         mutable.update { s ->
@@ -847,6 +878,7 @@ class SwarmController(
     fun removeServer(id: String) {
         keys.remove(id)
         engine.forget(id)
+        scope.launch { signIn.end(id) }
         mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.filter { it.id != id }), withKey = keys.keys.toSet()) }
         scope.launch { saveKeys() }
         saveSettings()
@@ -919,6 +951,8 @@ class SwarmController(
 
         /** Where this device keeps its own secret, among the API keys. */
         private const val DEVICE_KEY = "#device"
+        /** After a tool server's id: what signing in to it gave. */
+        const val SIGN_IN = "#sign-in"
         private const val STRANGER = "That device doesn't know this one. Link them again."
         private const val SAVE_MS = 3_000L
         private const val SYNC_PAUSE_MS = 500L

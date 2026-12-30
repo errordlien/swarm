@@ -30,7 +30,7 @@ class SwarmApplication : Application() {
             override fun onAvailable(network: Network) = swarm.networkChanged()
         })
         MainScope().launch {
-            swarm.state.map { it.hosting > 0 || it.chats.values.any { chat -> chat.messages.any { m -> m.state == MessageState.STREAMING } } }
+            swarm.state.map { it.hosting > 0 || it.signingIn > 0 || it.chats.values.any { chat -> chat.messages.any { m -> m.state == MessageState.STREAMING } } }
                 .distinctUntilChanged()
                 .collect { replying -> ReplyService.set(this@SwarmApplication, replying) }
         }

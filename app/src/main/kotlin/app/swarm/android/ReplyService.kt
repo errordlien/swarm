@@ -16,7 +16,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import app.swarm.R
 
-/** Runs only while a reply is arriving, so Android doesn't freeze Swarm when the person switches apps. */
+/** Runs only while a reply is arriving or the person is signing in to something in their browser, so Android doesn't freeze Swarm when the person switches apps. */
 class ReplyService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -37,7 +37,7 @@ class ReplyService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Waiting for a reply")
+            .setContentTitle("Swarm is working")
             .setContentIntent(open)
             .setOngoing(true)
             .build()
