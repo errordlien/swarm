@@ -136,7 +136,7 @@ class SwarmController(
     }
 
     fun delete(id: String) {
-        replies.remove(id)?.cancel()
+        halt(id)
         mutable.update { it.copy(chats = it.chats - id, openId = it.openId.takeIf { open -> open != id }) }
         scope.launch { guarded { store.deleteChat(id) } }
     }
@@ -201,7 +201,19 @@ class SwarmController(
     }
 
     fun stop() {
-        state.value.openId?.let(replies::get)?.cancel()
+        state.value.openId?.let(::halt)
+    }
+
+    /** Settles it on the spot, so closing Swarm right after can't leave a linked device working. */
+    private fun halt(chatId: String) {
+        val job = replies[chatId]
+        state.value.chats[chatId]?.messages?.firstOrNull { it.state == MessageState.STREAMING }?.let { reply ->
+            reply.model?.device?.let { device ->
+                show(chatId, reply.stopped("Stopped."))
+                links.stop(device, reply.id)
+            }
+        }
+        job?.cancel()
     }
 
     private fun ask(chat: Conversation, message: Message?, model: ModelRef): Boolean {
@@ -369,14 +381,16 @@ class SwarmController(
             }
         }
 
-        private suspend fun stop(device: String, message: String) {
+        fun stop(device: String, message: String) {
             mutable.update { it.copy(settings = it.settings.copy(unsentStops = it.settings.unsentStops + (message to device))) }
             saveSettings()
             // After that, whenever the two next talk.
-            repeat(6) { n ->
-                sendStops()
-                if (message !in state.value.settings.unsentStops) return
-                delay(2_000L shl n)
+            scope.launch {
+                repeat(6) { n ->
+                    sendStops()
+                    if (message !in state.value.settings.unsentStops) return@launch
+                    delay(2_000L shl n)
+                }
             }
         }
 
@@ -489,9 +503,8 @@ class SwarmController(
                     }
                 }
             } catch (e: CancellationException) {
-                if (closing) throw e
+                if (closing && blank.id !in state.value.settings.unsentStops) throw e
                 put(last.stopped("Stopped."))
-                scope.launch { stop(id, blank.id) }
                 throw e
             } catch (e: Exception) {
                 put(last.stopped("").copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Something went wrong: ${e.message ?: e::class.simpleName}"))
