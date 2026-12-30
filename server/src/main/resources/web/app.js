@@ -1,0 +1,415 @@
+'use strict'
+
+// Everything on screen comes from one object the server sends whenever it changes.
+let state = null
+let version = ''
+const $ = id => document.getElementById(id)
+const dialog = $('dialog')
+const TABS = { chat: 'Chat', tasks: 'Tasks', connections: 'Connections', settings: 'Settings' }
+let tab = 'chat'
+
+/** Makes an element. Text is always put in as text. */
+function h(tag, props, ...children) {
+  const [name, ...classes] = tag.split('.')
+  const e = document.createElement(name || 'div')
+  if (classes.length) e.className = classes.join(' ')
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value == null || value === false) continue
+    if (key.startsWith('on')) e.addEventListener(key.slice(2), value)
+    else if (key === 'html') e.innerHTML = value // Only ever from html() on the server, which escapes everything.
+    else if (key in e && key !== 'list') e[key] = value
+    else e.setAttribute(key, value)
+  }
+  e.append(...children.flat(9).filter(c => c != null && c !== false && c !== ''))
+  return e
+}
+
+async function send(what, body = {}) {
+  const answer = await fetch(`api/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .catch(() => { throw new Error("Couldn't reach your server. Check your connection.") })
+  const json = await answer.json().catch(() => ({}))
+  if (answer.status === 401) signedOut()
+  if (!answer.ok) throw Object.assign(new Error(json.problem || 'Something went wrong. Try again.'), json)
+  return json
+}
+
+/** For buttons outside dialogs, where a problem has nowhere else to go. */
+const act = (what, body) => async event => {
+  const button = event?.currentTarget
+  if (button) button.disabled = true
+  try { await send(what, body) } catch (e) { tell(e.message) } finally { if (button) button.disabled = false }
+}
+
+// Dialogs
+
+/** [work] gets the form's values. It returns true to keep the dialog open. */
+function ask({ title, body = [], yes = 'Save', danger, work }) {
+  const problem = h('p.bad', { role: 'alert' })
+  const go = h(danger ? 'button.danger' : 'button.main', { type: 'submit' }, yes)
+  const form = h('form', {
+    async onsubmit(event) {
+      event.preventDefault()
+      go.disabled = true
+      go.textContent = 'Working…'
+      problem.textContent = ''
+      try {
+        if (!await work(new FormData(form), form)) dialog.close()
+      } catch (e) {
+        problem.textContent = e.message
+        form.failed?.(e)
+      } finally {
+        go.disabled = false
+        go.textContent = yes
+      }
+    },
+  }, h('h2', {}, title), body, problem, h('.end', {}, h('button.text', { type: 'button', onclick: () => dialog.close() }, 'Cancel'), go))
+  dialog.replaceChildren(form)
+  dialog.showModal()
+  return form
+}
+
+const confirm = (title, text, yes, what, body) => () => ask({ title, body: h('p', {}, text), yes, danger: true, work: async () => { await send(what, body) } })
+const tell = text => { dialog.replaceChildren(h('form', { method: 'dialog' }, h('p', {}, text), h('.end', {}, h('button.main', {}, 'OK')))); if (!dialog.open) dialog.showModal() }
+const field = (label, name, props = {}, hint) => h('label', {}, label, h(props.rows ? 'textarea' : 'input', { name, autocomplete: 'off', ...props }), hint && h('span.quiet', {}, hint))
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
+const toggle = (label, checked, onchange) => h('label.switch', {}, h('input', { type: 'checkbox', checked, onchange: e => onchange(e.target.checked).catch(problem => tell(problem.message)) }), label)
+
+/** For things that may need a sign-in on someone else's page. */
+async function connect(what, body) {
+  const answer = await send(what, body)
+  if (!answer.open) return
+  dialog.replaceChildren(h('form', { method: 'dialog' }, h('h2', {}, 'Sign in to carry on'),
+    h('p', {}, 'You need to sign in at ', h('b', {}, new URL(answer.open).host), '. It brings you back here when you\'re done.'),
+    h('.end', {}, h('button.text', { type: 'button', onclick: () => { send('connect/cancel').catch(() => {}); dialog.close() } }, 'Cancel'), h('a.button.main', { href: answer.open }, 'Go there'))))
+  return true
+}
+
+// Chat
+
+function questionCard(q) {
+  const say = answer => act('answer', { key: q.key, answer })
+  return h('.card', {},
+    h('p.quiet', {}, q.task ? `For your task "${q.task}", I'd like to use:` : "I'd like to use:"),
+    h('h3', {}, q.title),
+    q.arguments.length > 0 && h('dl.arguments', {}, q.arguments.map(([name, value]) => [h('dt', {}, name), h('dd', {}, value)])),
+    h('.row', {}, h('button.main', { onclick: say('yes') }, 'Yes, once'), h('button', { onclick: say('no') }, 'No'), h('button.text', { onclick: say('always') }, q.task ? 'Always for this task' : 'Always in our chat')))
+}
+
+const STEP = { WAITING: '…', RUNNING: '…', DONE: '✓', FAILED: 'failed', REFUSED: 'you said no', STOPPED: 'stopped' }
+
+function messageView(m) {
+  if (m.task) return h('p.quiet', {}, m.text.replace(/^\[|:?\]$/g, ''))
+  if (m.mine) return h('.message.mine', {}, (m.files || []).map(f => `📎 ${f}\n`), m.text)
+  return h('.message', {},
+    (m.steps || []).map(s => [s.html && h('.said', { html: s.html }), s.calls.map(c => h('p.quiet', {}, `${c.title} ${STEP[c.state]}`))]),
+    m.html && h('.said', { html: m.html }),
+    m.thinking && h('p.quiet', {}, 'Thinking…'),
+    m.notice && h('p', { className: m.state === 'DONE' ? 'quiet' : 'bad' }, m.notice))
+}
+
+function chatView() {
+  const text = h('textarea', { rows: 1, placeholder: 'Message Swarm', 'aria-label': 'Message',
+    oninput() { this.style.height = 'auto'; this.style.height = `${this.scrollHeight + 2}px` },
+    onkeydown(e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go() } } })
+  const go = async () => {
+    const said = text.value.trim()
+    if (!said) return
+    text.value = ''
+    text.oninput?.()
+    try { await send('chat', { text: said }) } catch (e) { text.value = said; tell(e.message) }
+  }
+  const list = h('div', { id: 'chat', 'aria-live': 'polite' })
+  const button = h('button.main', { onclick: () => state.chat.busy ? act('stop')() : go() }, 'Send')
+  return [[list, h('div', { id: 'composer' }, text, button)], () => {
+    const low = innerHeight + scrollY > document.body.scrollHeight - 80
+    button.textContent = state.chat.busy ? 'Stop' : 'Send'
+    const messages = state.chat.messages
+    list.replaceChildren(...(messages.length ? messages.map(messageView) : [state.model
+      ? h('.empty', {}, h('p', {}, `Ask me anything here, or message ${state.bot} in Nectar. It's the same chat.`))
+      : h('.empty', {}, h('h2', {}, 'First, pick a model'), h('p', {}, 'I need an AI model to think with. Connect one you pay for, or one that runs on a computer at home.'), h('button.main', { onclick: () => provider() }, 'Add a model provider'))]),
+    ...state.questions.filter(q => !q.task).map(questionCard))
+    if (messages.length && !state.chat.busy) list.append(h('.row', {}, h('button.text', { onclick: act('fresh') }, 'Start a new chat')))
+    if (low) scrollTo(0, document.body.scrollHeight)
+  }]
+}
+
+// Tasks
+
+const DAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
+const REPEAT = { ONCE: 'Once', DAILY: 'Every day', WEEKLY: 'Every week', MONTHLY: 'Every month', MINUTES: 'Every so many minutes' }
+const EVERY = { DAILY: 'days', WEEKLY: 'weeks', MONTHLY: 'months', MINUTES: 'minutes' }
+const IDEAS = [
+  { title: 'Morning brief', at: '07:00', repeat: 'DAILY', instructions: "Give me a short brief for today. Look at the calendar, mail and other tools you have. Start with what I need to do or decide, then what's worth knowing. Leave out what can wait." },
+  { title: 'Weekly review', at: '16:00', repeat: 'WEEKLY', days: ['FRI'], instructions: 'Look back over this week with the tools you have. Tell me what moved, what got stuck, and the three things that matter most next week.' },
+  { title: 'Keep an eye on something', at: '09:00', repeat: 'DAILY', instructions: 'Check [what to check, and where]. Tell me only if [what you want to know about].' },
+]
+
+/** The next time the clock says [at], as the form wants it. */
+function nextTime(at) {
+  const day = new Date()
+  const [hour, minute] = at.split(':').map(Number)
+  if (day.getHours() * 60 + day.getMinutes() >= hour * 60 + minute) day.setDate(day.getDate() + 1)
+  const two = n => String(n).padStart(2, '0')
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}T${at}`
+}
+
+function editTask(t = {}) {
+  const every = h('span', {})
+  const days = h('.days', {}, DAYS.map(d => h('label', {}, h('input', { type: 'checkbox', name: 'days', value: d, checked: (t.days || []).includes(d) }), d[0] + d.slice(1).toLowerCase())))
+  const number = h('label', {}, every, h('input', { name: 'every', type: 'number', min: 1, value: t.every || 1 }))
+  const repeat = h('select', { name: 'repeat', onchange: show }, Object.entries(REPEAT).map(([value, name]) => h('option', { value, selected: value === (t.repeat || 'ONCE') }, name)))
+  function show(event) {
+    const r = repeat.value
+    if (event) number.lastChild.value = r === 'MINUTES' ? 60 : 1
+    number.hidden = r === 'ONCE'
+    number.style.display = days.style.display = ''
+    if (r === 'ONCE') number.style.display = 'none'
+    if (r !== 'WEEKLY') days.style.display = 'none'
+    every.textContent = `Every how many ${EVERY[r]}?`
+  }
+  show()
+  ask({
+    title: t.id ? 'Change task' : 'New task', yes: t.id ? 'Save' : 'Add task',
+    body: [field('Name', 'title', { value: t.title || '', required: true, maxLength: 100 }),
+      field('What should I do, and what do you want to hear?', 'instructions', { rows: 5, value: t.instructions || '', required: true, maxLength: 8000 }),
+      field(`First time (${state.zone})`, 'start', { type: 'datetime-local', value: t.start || nextTime('09:00'), required: true }),
+      h('label', {}, 'How often', repeat), number, days],
+    async work(f) { await send('task', { id: t.id, title: f.get('title'), instructions: f.get('instructions'), start: f.get('start'), repeat: f.get('repeat'), every: Number(f.get('every')) || 1, days: f.getAll('days') }) },
+  })
+}
+
+function taskCard(t) {
+  const open = opened.has(t.id)
+  return h('.card', {},
+    h('.row', {}, h('h3.grow', {}, t.title), h('span.quiet', {}, t.running ? 'Running now' : t.paused ? 'Paused' : t.over ? 'Finished' : `Next: ${t.next}`)),
+    h('p.quiet', {}, t.when), h('p', {}, t.instructions.length > 240 ? `${t.instructions.slice(0, 240)}…` : t.instructions),
+    state.questions.filter(q => q.task === t.title).map(questionCard),
+    t.runs.length > 0 && h('details', { open, ontoggle() { this.open ? opened.add(t.id) : opened.delete(t.id) } }, h('summary', {}, 'What it did'),
+      t.runs.map(r => h('.card', {}, h('p.quiet', {}, `${r.at}${r.outcome === 'NOTHING' ? ' · Nothing to tell you' : r.outcome === 'FAILED' ? " · Didn't finish" : ''} · ${r.tokens.toLocaleString()} tokens`), r.outcome !== 'NOTHING' && h('.said', { html: r.html })))),
+    h('.row', {}, h('button', { onclick: act('task/run', { id: t.id }), disabled: t.running }, 'Run now'), h('button', { onclick: () => editTask(t) }, 'Change'),
+      !t.over && h('button', { onclick: act('task/pause', { id: t.id, on: !t.paused }) }, t.paused ? 'Resume' : 'Pause'),
+      h('button.danger', { onclick: confirm('Delete this task?', `"${t.title}" won't run again.`, 'Delete', 'task/delete', { id: t.id }) }, 'Delete')))
+}
+const opened = new Set()
+
+const tasksView = () => [
+  h('.row', {}, h('p.quiet.grow', {}, "Things I do by myself, then message you about. I ask before I use a tool, unless you've said always. You can also just tell me in our chat."), h('button.main', { onclick: () => editTask() }, 'New task')),
+  !state.room && h('.card', {}, h('p', {}, "We don't have a Matrix chat, so I've nowhere to send results and tasks are waiting."), h('.row', {}, h('button.main', { onclick: act('room') }, 'Start a chat with me'))),
+  state.tasks.map(taskCard),
+  state.tasks.length === 0 && [h('h2', {}, 'Ideas'), IDEAS.map(i => h('.card', {}, h('.row', {}, h('h3.grow', {}, i.title), h('button', { onclick: () => editTask({ ...i, start: nextTime(i.at) }) }, 'Set up')), h('p.quiet', {}, i.instructions)))],
+  h('p.quiet', {}, `Tasks have used ${state.spent.toLocaleString()} of today's ${state.limit.toLocaleString()} tokens. `, h('button.text', { onclick: limit }, 'Change limit')),
+]
+
+const limit = () => ask({ title: 'Daily limit for tasks', body: field('Tokens a day', 'limit', { type: 'number', min: 0, value: state.limit }, 'When tasks reach this, they wait until tomorrow. Chatting isn\'t counted. Some providers don\'t say how much was used, and then this is an estimate.'), async work(f) { await send('settings', { limit: Number(f.get('limit')) }) } })
+
+// Connections
+
+function provider(p) {
+  const presets = state.presets.providers
+  const url = h('input', { name: 'url', value: p?.url || '', required: true, autocomplete: 'off', inputMode: 'url' })
+  const name = h('input', { name: 'name', value: p?.name || '', required: true, autocomplete: 'off', maxLength: 60 })
+  const hint = h('p.quiet', {})
+  const pick = !p && h('label', {}, 'Which one', h('select', { onchange() { const x = presets[this.value]; url.value = x?.url || ''; name.value = x?.name || ''; hint.textContent = x?.hint || '' } }, h('option', { value: '' }, 'Another OpenAI-compatible one'), presets.map((x, i) => h('option', { value: i }, x.name))))
+  let unlisted = false
+  const form = ask({
+    title: p ? 'Change provider' : 'Add a model provider', yes: 'Check and save',
+    body: [pick, hint, h('label', {}, 'Name', name), h('label', {}, 'Address', url),
+      field('API key', 'key', { type: 'password', autocomplete: 'new-password', placeholder: p?.key ? 'Saved. Leave empty to keep it.' : 'If it needs one' }),
+      !state.homeNetwork && h('p.quiet', {}, 'Whoever runs this server hasn\'t allowed assistants to reach the home network. To use a model on your own computer, link it below instead.')],
+    async work(f) { await send('provider', { id: p?.id, name: f.get('name'), url: f.get('url'), key: f.get('key') || (p ? undefined : ''), unlisted }) },
+  })
+  form.failed = e => { unlisted = !!e.unlisted }
+}
+
+function server(s, preset) {
+  const id = preset?.id || s?.preset
+  const x = state.presets.servers.find(p => p.id === id)
+  const form = ask({
+    title: s ? `Change ${s.name}` : x ? `Connect ${x.name}` : 'Add a tool server', yes: 'Connect',
+    body: [x && h('p.quiet', {}, x.setup || x.about, x.help && [' ', h('a', { href: x.help, target: '_blank', rel: 'noreferrer' }, 'How to')]),
+      field('Name', 'name', { value: s?.name || x?.name || '', required: true, maxLength: 60 }),
+      field('Address', 'url', { value: s?.url || x?.url || '', required: true, placeholder: x?.example || 'https://example.com/mcp', inputMode: 'url' }),
+      x?.access !== 'OPEN' && x?.access !== 'SIGN_IN' && field('Key or token', 'key', { type: 'password', autocomplete: 'new-password', placeholder: s?.key ? 'Saved. Leave empty to keep it.' : x ? '' : 'If it needs one' }),
+      h('label.switch', {}, h('input', { type: 'checkbox', name: 'asks', checked: s ? s.asks : true }), 'Ask me before each use in our chat'),
+      h('p.quiet', {}, 'Scheduled tasks always ask, unless you\'ve said always for that task.')],
+    work: f => connect('server', { id: s?.id, preset: preset?.id, name: f.get('name'), url: f.get('url'), key: f.get('key') || undefined, asks: f.get('asks') === 'on' }),
+  })
+  return form
+}
+
+const matrixIntro = () => ask({
+  title: 'Use your Swarm settings here?', yes: 'Sign in with Matrix',
+  body: [h('p', {}, 'If you use the Swarm app with your Matrix account, your model providers, their keys and your tool servers can come from there.'),
+    h('p', {}, h('b', {}, 'This lets your server open them. '), 'They\'re normally encrypted so that it can\'t. After you sign in and compare emoji on another device, this server holds the key to your synced Swarm settings, and whoever runs it could get at them. It isn\'t given your messages.'),
+    h('p.quiet', {}, 'If you\'d rather not, add only what the assistant needs by hand.')],
+  work: () => connect('matrix', {}),
+})
+
+const LOCK = {
+  UNKNOWN: 'Connecting…', OPEN: 'Your settings are open here and stay in sync.',
+  LOCKED: 'Your settings are still locked. Compare emoji with Nectar, Element or a Swarm app to open them.',
+  REPLACED: 'Your account has a new recovery key. Enter it in a Swarm app, so new devices can open your settings.',
+  NO_RECOVERY: 'Your account has no recovery key yet. Set one up in Nectar or Element first.',
+}
+
+function matrixCard() {
+  if (!state.matrix) return h('.card', {}, h('h3', {}, 'Your settings from the Swarm app'), h('p.quiet', {}, 'Optional. Brings your providers, keys and tool servers from your Matrix account, so you don\'t set them up twice.'), h('.row', {}, h('button', { onclick: matrixIntro }, 'Sign in with Matrix')))
+  const { check, verified, available, problem } = state.trust
+  const button = (label, what, body, kind = 'button') => h(kind, { onclick: act(what, body) }, label)
+  return h('.card', {}, h('h3', {}, state.matrix), h('p.quiet', {}, state.syncProblem || LOCK[state.lock]), problem && h('p.bad', {}, problem),
+    verified && h('p.quiet', {}, '✓ Verified'),
+    check && [
+      check.step === 'WAITING' && h('p', {}, 'Open Nectar, Element or another Swarm where you\'re signed in, and accept the check there.'),
+      check.step === 'ASKED' && [h('p', {}, `${check.device || 'Another device'} wants to check this one.`), h('.row', {}, button('Start', 'check/accept', {}, 'button.main'))],
+      check.step === 'CONNECTING' && h('p.quiet', {}, 'Connecting to the other device…'),
+      check.step === 'COMPARE' && [h('p', {}, `Does ${check.device || 'the other device'} show the same emoji, in the same order?`), h('.emoji', {}, check.emoji.map(e => h('span', {}, h('b', {}, e.symbol), e.name))),
+        h('.row', {}, button('They match', 'check/confirm', {}, 'button.main'), button("They don't", 'check/leave', { different: true }, 'button.danger'))],
+      check.step === 'CONFIRMING' && h('p.quiet', {}, 'Now confirm on the other device.'),
+      check.step === 'FAILED' && h('p.bad', {}, check.problem || 'The check didn\'t work.'),
+      check.step !== 'DONE' && h('.row', {}, button(check.step === 'FAILED' ? 'Close' : 'Cancel', 'check/leave', {}, 'button.text')),
+    ],
+    h('.row', {}, available && !verified && (!check || check.step === 'FAILED') && button('Compare emoji', 'check', {}, 'button.main'),
+      h('button.danger', { onclick: confirm('Stop using your Matrix settings here?', 'What\'s set up here now stays. Changes you make in the Swarm app won\'t arrive any more.', 'Sign out', 'matrix/leave') }, 'Sign out')))
+}
+
+function qr(rows) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', `0 0 ${rows.length} ${rows.length}`)
+  svg.setAttribute('class', 'qr')
+  svg.setAttribute('role', 'img')
+  svg.setAttribute('aria-label', 'Code to scan in the Swarm app')
+  const path = document.createElementNS(ns, 'path')
+  path.setAttribute('d', rows.flatMap((row, y) => [...row].map((c, x) => c === '1' ? `M${x} ${y}h1v1h-1z` : '')).join(''))
+  svg.append(path)
+  return svg
+}
+
+function connectionsView() {
+  const model = state.model
+  const other = h('button.text', { onclick: () => ask({ title: 'Type a model\'s name', body: [h('label', {}, 'Provider', h('select', { name: 'provider' }, state.providers.map(p => h('option', { value: p.id }, p.name)))), field('Model', 'model', { required: true })], yes: 'Use it', async work(f) { await send('model', { provider: f.get('provider'), model: f.get('model') }) } }) }, 'Type a name instead')
+  const same = (a, b) => a && b && a.provider === b.provider && a.model === b.model && (a.device || null) === (b.device || null)
+  const listed = state.models.some(m => same(m, model))
+  return [
+    h('h2', {}, 'Model'),
+    state.providers.length || state.devices.length ? h('.card', {}, h('label', {}, 'I think with', h('select', { onchange(e) { const m = state.models[e.target.value]; if (m) act('model', m)() } },
+      !listed && h('option', { value: '', selected: true }, model ? model.model : 'Pick a model'), state.models.map((m, i) => h('option', { value: i, selected: same(m, model) }, `${m.model} (${m.from})`)))), h('.row', {}, other)) : h('p.quiet', {}, 'Add a provider and I can start.'),
+    state.providers.map(p => h('.card', {}, h('.row', {}, h('h3.grow', {}, p.name), h('span.quiet', {}, count(p.models.length, 'model'))), h('p.quiet', {}, p.url),
+      h('.row', {}, h('button', { onclick: () => provider(p) }, 'Change'), h('button', { onclick: act('provider/refresh', { id: p.id }) }, 'Refresh models'), h('button.danger', { onclick: confirm(`Remove ${p.name}?`, 'Its key is deleted from this server.', 'Remove', 'provider/remove', { id: p.id }) }, 'Remove')))),
+    h('.row', {}, h('button', { onclick: () => provider() }, 'Add a model provider')),
+
+    h('h2', {}, 'Tools'),
+    h('p.quiet', {}, 'Services I can look things up in or do things with, through MCP.'),
+    state.servers.map(s => h('.card', {}, h('.row', {}, h('h3.grow', {}, s.name), toggle('On', s.on, on => send('server/switch', { id: s.id, on }))), h('p.quiet', {}, `${s.url} · ${count(s.tools, 'tool')}`),
+      h('.row', {}, h('button', { onclick: () => server(s) }, 'Change'), s.signedIn && h('button', { onclick: async () => { try { await connect('server', { ...s, key: undefined, again: true }) && dialog.showModal() } catch (e) { tell(e.message) } } }, 'Sign in again'),
+        h('button.danger', { onclick: confirm(`Disconnect ${s.name}?`, 'Its key or sign-in is deleted from this server.', 'Disconnect', 'server/remove', { id: s.id }) }, 'Disconnect')))),
+    h('details', { open: state.servers.length === 0 || opened.has('presets'), ontoggle() { this.open ? opened.add('presets') : opened.delete('presets') } }, h('summary', {}, 'Connect a service'),
+      state.presets.servers.filter(x => !state.servers.some(s => s.preset === x.id)).map(x => h('.row', { style: 'padding:.5rem 0' }, h('.grow', {}, h('h3', {}, x.name), h('p.quiet', {}, x.about)), h('button', { onclick: () => server(null, x) }, 'Connect'))),
+      h('.row', {}, h('button', { onclick: () => server() }, 'Add another MCP server'))),
+
+    h('h2', {}, 'Swarm app'),
+    h('p.quiet', {}, 'Link the Swarm app on your phone or PC. Our chat then shows up there too, your chats there can use what\'s connected here, and I can use models on your PC while it\'s on.'),
+    state.devices.map(d => h('.card', {}, h('.row', {}, h('h3.grow', {}, d.name), h('span.quiet', {}, d.reached === true ? 'Online' : d.reached === false ? "Can't reach it" : '')), toggle('Keep the same chats on both', d.chats, on => send('device/chats', { id: d.id, on })),
+      h('.row', {}, h('button.danger', { onclick: confirm(`Unlink ${d.name}?`, 'It can\'t use this assistant any more, and I can\'t use its models.', 'Unlink', 'device/remove', { id: d.id }) }, 'Unlink')))),
+    state.code ? h('.card', {}, h('p', {}, 'In the Swarm app, go to Settings, Link a device, and scan this or paste the code. It works once, for ten minutes. Only link devices that are yours: a linked device can do everything you can here.'), qr(state.qr), h('input', { value: state.code, readOnly: true, 'aria-label': 'Code', onfocus() { this.select() } }), h('.row', {}, h('button', { onclick: act('link/end') }, 'Cancel')))
+      : h('.row', {}, h('button', { onclick: act('link') }, 'Link a device')),
+    matrixCard(),
+  ]
+}
+
+// Settings
+
+const settingsView = () => [
+  h('.card', {}, h('h3', {}, 'About you'), h('p', {}, state.instructions || h('span.quiet', {}, 'Nothing yet. Tell me what to know or how to answer, like "Answer in Australian English".')),
+    h('.row', {}, h('button', { onclick: () => ask({ title: 'About you', body: field('What should I know, and how should I answer?', 'instructions', { rows: 8, value: state.instructions }), async work(f) { await send('settings', { instructions: f.get('instructions') }) } }) }, 'Change'))),
+  h('.card', {}, h('h3', {}, 'Time zone'), h('p', {}, state.zone), h('.row', {}, h('button', { onclick: () => ask({ title: 'Time zone', body: h('label', {}, 'Where you are', h('select', { name: 'zone' }, Intl.supportedValuesOf('timeZone').map(z => h('option', { selected: z === state.zone }, z)))), async work(f) { await send('settings', { zone: f.get('zone') }) } }) }, 'Change'))),
+  h('.card', {}, toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages })), toggle('Remember things about you between chats', state.memory, memory => send('settings', { memory }))),
+  state.notes.length > 0 && h('.card', {}, h('h3', {}, 'What I remember'), state.notes.map(n => h('.row', {}, h('p.grow', {}, n.text), h('button.danger', { onclick: act('note/remove', { id: n.id }) }, 'Forget')))),
+  h('.card', {}, h('h3', {}, 'What I may do without asking'), state.grants.length ? state.grants.map(g => h('.row', {}, h('p.grow', {}, g.title, h('br'), h('span.quiet', {}, [g.where, g.what].filter(Boolean).join(' · '))), h('button.danger', { onclick: act('grant/remove', { grant: g.grant }) }, 'Ask again'))) : h('p.quiet', {}, 'Nothing. When I ask to use a tool and you say always, it\'s listed here.')),
+  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} isn't end-to-end encrypted. It, your keys and your tasks are on this server, encrypted on its disk, but whoever runs the server could get at them. The AI provider you pick sees what I send it.`)),
+  h('.row', {}, h('button', { onclick: async () => { await send('leave').catch(() => {}); signedOut() } }, 'Sign out of this page')),
+]
+
+// Drawing
+
+const VIEWS = { tasks: tasksView, connections: connectionsView, settings: settingsView }
+let update = null
+
+function show(name) {
+  tab = name in TABS ? name : 'chat'
+  history.replaceState(null, '', `#${tab}`)
+  const main = $('main')
+  if (tab === 'chat') {
+    const [parts, draw] = chatView()
+    main.replaceChildren(...parts)
+    update = draw
+  } else {
+    update = () => {
+      // Drawing over an open list would close it.
+      if (main.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return
+      const at = scrollY
+      main.replaceChildren(...VIEWS[tab]().flat(9).filter(Boolean))
+      scrollTo(0, at)
+    }
+  }
+  draw()
+  if (tab === 'chat') scrollTo(0, document.body.scrollHeight); else scrollTo(0, 0)
+}
+
+function draw() {
+  if (!state) return
+  $('who').textContent = state.user
+  $('tabs').replaceChildren(...Object.entries(TABS).map(([id, name]) => h('button', { 'aria-current': id === tab ? 'page' : null, onclick: () => show(id) }, name)))
+  const waiting = state.questions.filter(q => q.task)
+  $('notices').replaceChildren(...[
+    state.problem && h('.notice', {}, h('p', {}, state.problem), h('button.text', { onclick: act('dismiss') }, 'OK')),
+    state.signingIn && h('.notice', {}, h('p', {}, 'Waiting for you to finish signing in.'), h('button.text', { onclick: act('connect/cancel') }, 'Cancel')),
+    waiting.length > 0 && tab !== 'tasks' && h('.notice', {}, h('p', {}, `${waiting.length === 1 ? 'A task is' : `${waiting.length} tasks are`} waiting for your answer.`), h('button.text', { onclick: () => show('tasks') }, 'See')),
+  ].filter(Boolean))
+  update?.()
+}
+
+let out = false
+function signedOut() {
+  out = true
+  dialog.close()
+  $('tabs').replaceChildren()
+  $('notices').replaceChildren()
+  $('who').textContent = ''
+  $('main').replaceChildren(h('.empty', {}, h('h2', {}, 'You need a link to get in'), h('p', {}, 'Send your assistant the word "settings" in your Matrix chat with it, and open the link it answers with. Or open Swarm from your account page in Honeycomb.')))
+}
+
+async function follow() {
+  let wait = 1000
+  while (!out) {
+    try {
+      const answer = await fetch(`api/state?since=${version}`)
+      if (answer.status === 401) return signedOut()
+      if (answer.status === 200) {
+        state = await answer.json()
+        version = state.version
+        if (state.zoneGuessed) send('settings', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, guess: true }).catch(() => {})
+        update ? draw() : show(tab)
+      } else if (answer.status !== 204) throw new Error()
+      wait = 1000
+    } catch {
+      await new Promise(done => setTimeout(done, wait))
+      wait = Math.min(wait * 2, 30000)
+    }
+  }
+}
+
+async function start() {
+  const at = location.hash.slice(1)
+  if (at.startsWith('t=')) {
+    // Gone from the address bar and history before anything else can see it.
+    history.replaceState(null, '', location.pathname)
+    try { await send('enter', { ticket: at.slice(2) }) } catch (e) {
+      const known = await fetch('api/state?since=').catch(() => null)
+      if (!known?.ok) { signedOut(); $('main').firstChild.prepend(h('p.bad', {}, e.message)); return }
+    }
+  } else if (at in TABS) tab = at
+  follow()
+}
+addEventListener('hashchange', () => { if (location.hash.startsWith('#t=')) location.reload(); else if (state) show(location.hash.slice(1)) })
+start()

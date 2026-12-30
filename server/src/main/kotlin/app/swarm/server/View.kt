@@ -1,0 +1,134 @@
+package app.swarm.server
+
+import app.swarm.core.CallState
+import app.swarm.core.Message
+import app.swarm.core.MessageState
+import app.swarm.core.ModelRef
+import app.swarm.core.Role
+import app.swarm.core.ServerAccess
+import app.swarm.core.SwarmController
+import app.swarm.core.providerPresets
+import app.swarm.core.qrCode
+import app.swarm.core.serverPresets
+import app.swarm.core.visible
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+private fun JsonObjectBuilder.putAll(name: String, all: Iterable<JsonElement>) { put(name, JsonArray(all.toList())) }
+private fun texts(all: Iterable<String>) = JsonArray(all.map(::JsonPrimitive))
+
+private val presets: JsonObject = buildJsonObject {
+    // A provider at localhost would be on the server itself.
+    putAll("providers", providerPresets.map { p ->
+        val here = "localhost" in p.baseUrl
+        buildJsonObject {
+            put("name", p.name); put("needsKey", p.needsKey)
+            put("url", if (here) p.baseUrl.replace("localhost", "") else p.baseUrl)
+            put("hint", if (here) "Runs on one of your computers. Put its address in front of the port, like http://192.168.1.20:11434/v1." else p.hint)
+        }
+    })
+    // An app of the person's own can't send them back to a server.
+    putAll("servers", serverPresets.filter { it.access != ServerAccess.OWN_APP }.map { p ->
+        buildJsonObject { put("id", p.id); put("name", p.name); put("url", p.url); put("access", p.access.name); put("about", p.about); put("setup", p.setup); put("help", p.help); put("example", p.example) }
+    })
+}
+
+private fun message(m: Message) = buildJsonObject {
+    put("id", m.id)
+    put("mine", m.role == Role.USER)
+    val task = m.role == Role.USER && m.text.startsWith(Assistant.RAN)
+    if (task) put("task", true)
+    if (m.role == Role.USER) put("text", m.text) else put("html", html(m.text))
+    if (m.attachments.isNotEmpty()) put("files", texts(m.attachments.map { visible(it.name) }))
+    put("state", m.state.name)
+    m.notice?.let { put("notice", it) }
+    if (m.steps.isNotEmpty()) putAll("steps", m.steps.map { step ->
+        buildJsonObject {
+            if (step.text.isNotBlank()) put("html", html(step.text))
+            putAll("calls", step.calls.map { c -> buildJsonObject { put("title", visible(c.title)); put("state", c.state.name) } })
+        }
+    })
+    if (m.state == MessageState.STREAMING && m.text.isEmpty() && m.steps.flatMap { it.calls }.none { it.state == CallState.WAITING }) put("thinking", true)
+}
+
+/** Everything the page shows. Keys never leave the server. */
+internal fun view(a: Assistant, config: Config): JsonObject = buildJsonObject {
+    val s = a.swarm.state.value
+    val p = a.person.value
+    put("user", p.userId)
+    put("bot", config.botId)
+    put("loaded", s.loaded)
+    put("room", p.room)
+    put("zone", a.zone.id)
+    put("zoneGuessed", p.zone == null)
+    put("homeNetwork", config.homeNetwork)
+    (a.problems.value ?: s.alert)?.let { put("problem", it) }
+    put("presets", presets)
+
+    val chat = s.chats[p.chatId]
+    putJsonObject("chat") {
+        put("busy", chat?.busy == true)
+        putAll("messages", chat?.path().orEmpty().takeLast(60).map(::message))
+    }
+    putAll("questions", a.questions.value.map { q ->
+        buildJsonObject {
+            put("key", q.key); put("title", visible(q.what.title)); put("task", q.task?.title)
+            putAll("arguments", q.arguments.map { texts(listOf(it.first, it.second)) })
+        }
+    })
+    putAll("tasks", p.tasks.sortedBy { it.nextAt ?: Long.MAX_VALUE }.map { t ->
+        buildJsonObject {
+            put("id", t.id); put("title", t.title); put("instructions", t.instructions); put("when", t.plan.words())
+            put("start", t.plan.start); put("repeat", t.plan.repeat.name); put("every", t.plan.every); put("days", texts(t.plan.days.sorted().map { it.name.take(3) }))
+            put("paused", t.paused); put("running", t.running); put("over", t.over)
+            t.nextAt?.let { put("next", moment(it, a.zone)) }
+            putAll("runs", t.runs.map { r -> buildJsonObject { put("at", moment(r.at, a.zone)); put("outcome", r.outcome.name); put("html", html(r.text)); put("tokens", r.tokens) } })
+        }
+    })
+    put("limit", p.limit)
+    put("spent", a.spentToday())
+
+    val set = s.settings
+    putAll("providers", set.providers.map { x -> buildJsonObject { put("id", x.id); put("name", x.name); put("url", x.baseUrl); put("key", x.id in s.withKey); put("models", texts(set.models[x.id].orEmpty())) } })
+    fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("from", from) }
+    putAll("models", set.providers.flatMap { x -> set.models[x.id].orEmpty().map { ref(ModelRef(x.id, it), x.name) } } +
+        set.devices.flatMap { d -> d.offers.flatMap { o -> o.models.map { ref(ModelRef(o.providerId, it, d.id), "${o.name} on ${visible(d.name)}") } } })
+    s.model?.let { put("model", ref(it, "")) }
+    putAll("servers", set.servers.map { x ->
+        buildJsonObject {
+            put("id", x.id); put("name", x.name); put("url", x.url); put("on", x.on); put("asks", x.asks); put("tools", x.tools.size); put("preset", x.preset)
+            put("key", x.id in s.withKey); put("signedIn", x.id + SwarmController.SIGN_IN in s.withKey)
+        }
+    })
+    put("signingIn", s.signingIn > 0)
+    put("instructions", set.instructions)
+    put("webPages", set.webPages)
+    put("memory", set.memory)
+    putAll("notes", s.notes.map { buildJsonObject { put("id", it.id); put("text", it.text) } })
+    putAll("grants", p.allowed.map { g ->
+        val where = when { g[0] == Assistant.MAIN -> "In our chat"; g[0].startsWith(Assistant.TASK) -> p.tasks.firstOrNull { it.id == g[0].removePrefix(Assistant.TASK) }?.let { "Task: ${it.title}" } ?: "A deleted task"; else -> "A chat in the Swarm app" }
+        // For a web page that's the site. For a tool server it repeats the name.
+        buildJsonObject { put("grant", texts(g)); put("where", where); put("title", visible(g[3])); put("what", g[4].takeIf { it.startsWith("http") }) }
+    })
+
+    set.hive?.let { put("matrix", it.userId) }
+    put("lock", s.sync.lock.name)
+    put("syncProblem", s.sync.problem)
+    putJsonObject("trust") {
+        put("available", s.trust.available); put("verified", s.trust.verified); put("problem", s.trust.problem)
+        s.trust.check?.let { c ->
+            putJsonObject("check") {
+                put("step", c.step.name); put("device", c.device?.let(::visible)); put("problem", c.problem)
+                putAll("emoji", c.emoji.map { buildJsonObject { put("symbol", it.picture); put("name", it.name) } })
+            }
+        }
+    }
+    putAll("devices", set.devices.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)); put("chats", d.chats); put("reached", s.reached[d.id]) } })
+    s.code?.let { code -> put("code", code); put("qr", texts(qrCode(code).map { row -> row.joinToString("") { if (it) "1" else "0" } })) }
+}

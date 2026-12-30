@@ -142,6 +142,14 @@ on your devices without linking them or having both open.
   chat uses any more go a week later, or an hour later if the server is full.
 - Turning it off, or signing out, leaves what's on the server there.
 
+## An assistant that's always on
+
+[Honeycomb](https://github.com/errordlien/Honeycomb) can run Swarm on your server.
+You message it in Nectar like anyone else, and it can do things on a schedule and
+message you what it found, even with your phone and PC off. It asks in the chat
+before it uses a tool. Link it with this app and the same chat shows up in both.
+What it can and can't do is in [server/README.md](server/README.md).
+
 ## Your data
 
 Chats, attached files, settings and API keys are encrypted on the device, with keys
@@ -177,6 +185,7 @@ New versions of libraries are tested and merged by themselves: see
 | `core/` | Models, chats, settings. Plain Kotlin, used by both apps |
 | `ui/` | The screens, compiled into both apps |
 | `app/` | Android |
+| `server/` | An always-on assistant for a home server. Part of the `desktop/` build. [More](server/README.md) |
 | `desktop/` | Windows, a separate Gradle build that needs no Android SDK |
 
 ```sh

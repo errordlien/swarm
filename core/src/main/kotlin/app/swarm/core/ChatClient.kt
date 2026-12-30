@@ -35,6 +35,8 @@ sealed interface ChatEvent {
     data class Reasoning(val text: String, val field: String? = null) : ChatEvent
     /** Tools the model wants used before it goes on. Comes once, just before [Finished]. */
     data class Calls(val calls: List<ToolCall>) : ChatEvent
+    /** How much was used, if the provider says. */
+    data class Used(val tokens: Long) : ChatEvent
     /** The reply is complete. [reason] is the server's, like `stop` or `length`. */
     data class Finished(val reason: String?) : ChatEvent
 }
@@ -114,6 +116,8 @@ class ChatClient(
     private fun readChunk(root: JsonElement, think: ThinkSplitter, calls: CallCollector, emit: (ChatEvent) -> Unit): String? {
         val chunk = root as? JsonObject ?: return null
         errorMessage(chunk)?.let { throw ChatException(it) }
+        // Often in a last chunk of its own.
+        (chunk["usage"] as? JsonObject)?.text("total_tokens")?.toLongOrNull()?.let { emit(ChatEvent.Used(it)) }
         val choice = (chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
         val delta = choice["delta"] as? JsonObject ?: choice["message"] as? JsonObject
         if (delta != null) {

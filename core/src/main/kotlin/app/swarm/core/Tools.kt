@@ -38,7 +38,7 @@ class Tool(
 }
 
 /** A schema for flat arguments: name, type and description. Names ending in `?` are optional. */
-internal fun schema(vararg fields: Triple<String, String, String>): JsonObject = buildJsonObject {
+fun schema(vararg fields: Triple<String, String, String>): JsonObject = buildJsonObject {
     put("type", "object")
     put("properties", JsonObject(fields.associate { (name, type, about) ->
         name.removeSuffix("?") to buildJsonObject { put("type", type); put("description", about) }
@@ -56,7 +56,7 @@ fun toolArguments(json: String): List<Pair<String, String>> {
 private val BLANKS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
 
 /** Shows characters that hide, or that change the order others appear in, so what the person reads is what will be used. */
-internal fun visible(text: String): String = buildString {
+fun visible(text: String): String = buildString {
     var before = 0
     text.replace("\r\n", "\n").codePoints().forEach { c ->
         // Joins emoji, and letters in some languages.
