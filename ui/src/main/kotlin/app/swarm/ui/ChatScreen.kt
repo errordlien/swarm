@@ -102,6 +102,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role as ButtonRole
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -148,6 +150,9 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
         onOpen(OpenArtifact(spot, newest))
     }
     val change = { how: (Draft) -> Draft -> drafts[place] = how(drafts[place] ?: Draft()) }
+    // Goes up when a starter is pressed, which means they want to write next.
+    var starts by remember { mutableStateOf(0) }
+    val start = { how: (Draft) -> Draft -> change(how); starts++; Unit }
     // Nothing said yet, so the message box can be the middle of the screen where there's room.
     val fresh = chat == null && !state.meeting
     val connected = state.settings.providers.isNotEmpty() || state.settings.devices.isNotEmpty()
@@ -167,19 +172,19 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                             state.meeting && state.project != null -> MeetCoordinator()
                             else -> {
                                 Greeting(state)
-                                if (!centred && draft == Draft()) Box(Modifier.align(Alignment.BottomCenter)) { Starters(state, swarm, platform, change) }
+                                if (!centred && draft == Draft()) Box(Modifier.align(Alignment.BottomCenter)) { Starters(state, swarm, platform, start) }
                             }
                         }
                     }
                     // Always at this place in the code, so it keeps the cursor when the first message moves it down.
                     Composer(
-                        draft, state, swarm, platform, { onSettings(SettingsPage.MODELS) }, change,
+                        draft, state, swarm, platform, starts, { onSettings(SettingsPage.MODELS) }, change,
                         onSend = {
                             val now = drafts[place] ?: Draft()
                             if (swarm.send(now.text, now.files, now.research && state.searches, now.review)) drafts.remove(place)
                         },
                     )
-                    if (centred) Box(Modifier.weight(1f)) { if (draft == Draft()) Starters(state, swarm, platform, change) }
+                    if (centred) Box(Modifier.weight(1f)) { if (draft == Draft()) Starters(state, swarm, platform, start) }
                 }
             }
             if (beside && made != null) {
@@ -473,6 +478,7 @@ private fun Composer(
     state: SwarmState,
     swarm: SwarmController,
     platform: Platform,
+    starts: Int,
     onSettings: () -> Unit,
     onChange: ((Draft) -> Draft) -> Unit,
     onSend: () -> Unit,
@@ -485,8 +491,13 @@ private fun Composer(
     var problem by remember { mutableStateOf<String?>(null) }
     val shape = RoundedCornerShape(24.dp)
     val cursor = remember { FocusRequester() }
+    var typed by remember { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
+    // Put there by something else, like a starter or another chat's draft: carry on from its end.
+    if (typed.text != draft.text) typed = TextFieldValue(draft.text, TextRange(draft.text.length))
     // On a phone this would bring the keyboard up over what they came to read.
     LaunchedEffect(state.openId, state.meeting) { if (platform.isDesktop) cursor.requestFocus() }
+    val before = remember { starts }
+    LaunchedEffect(starts) { if (starts != before) cursor.requestFocus() }
     val ready = draft.text.isNotBlank() || draft.files.isNotEmpty()
     Column(
         Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(12.dp).clip(shape)
@@ -511,7 +522,7 @@ private fun Composer(
         }
         problem?.let { Text(it, Modifier.padding(horizontal = 8.dp).clickable { problem = null }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         BasicTextField(
-            draft.text, { text -> onChange { it.copy(text = text) } },
+            typed, { now -> typed = now; onChange { it.copy(text = now.text) } },
             Modifier.fillMaxWidth().focusRequester(cursor).heightIn(min = 44.dp, max = 220.dp).padding(horizontal = 10.dp, vertical = 8.dp).onPreviewKeyEvent {
                 if (platform.isDesktop && it.key == Key.Enter && !it.isShiftPressed) {
                     if (it.type == KeyEventType.KeyDown && !state.replying) onSend()
