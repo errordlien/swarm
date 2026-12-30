@@ -14,13 +14,13 @@ import javax.net.ssl.X509TrustManager
 /** What every connection in Swarm starts from, except the link between devices, which does its own encryption. */
 internal val baseHttp: OkHttpClient by lazy {
     try {
-        OkHttpClient.Builder().postQuantum().build()
+        OkHttpClient.Builder().postQuantum()
     } catch (e: Exception) {
-        OkHttpClient()
+        OkHttpClient.Builder()
     } catch (e: LinkageError) {
         // No native library for this device.
-        OkHttpClient()
-    }
+        OkHttpClient.Builder()
+    }.addInterceptor(Outbound.reroute).addNetworkInterceptor(Outbound.guard).build()
 }
 
 /**

@@ -70,8 +70,10 @@ class SettingsSyncTest {
                         val since = request.url.queryParameter("since")?.toInt()
                         val until = System.currentTimeMillis() + if (since == null) 0 else 300
                         while (log.size <= (since ?: 0) && System.currentTimeMillis() < until) Thread.sleep(10)
-                        val end = log.size
-                        ok("{\"next_batch\":\"$end\",\"account_data\":{\"events\":[${log.subList(since ?: 0, end).joinToString(",") { "{\"type\":\"$it\",\"content\":{}}" }}]}}")
+                        // A copy, since a device can store something meanwhile. This would then throw, and leave the other one waiting for an answer.
+                        val all = log.toList()
+                        val end = all.size
+                        ok("{\"next_batch\":\"$end\",\"account_data\":{\"events\":[${all.subList(since ?: 0, end).joinToString(",") { "{\"type\":\"$it\",\"content\":{}}" }}]}}")
                     }
                     path[path.size - 2] == "account_data" -> {
                         assertEquals("@$user:example.org", path[path.size - 3])

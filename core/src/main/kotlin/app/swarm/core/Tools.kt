@@ -43,7 +43,7 @@ class Tool(
 }
 
 /** A schema for flat arguments: name, type and description. Names ending in `?` are optional. */
-internal fun schema(vararg fields: Triple<String, String, String>): JsonObject = buildJsonObject {
+fun schema(vararg fields: Triple<String, String, String>): JsonObject = buildJsonObject {
     put("type", "object")
     put("properties", JsonObject(fields.associate { (name, type, about) ->
         name.removeSuffix("?") to buildJsonObject { put("type", type); put("description", about) }
@@ -75,7 +75,7 @@ private fun varies(c: Int, before: Int): Boolean? = when (c) {
 private val KEYCAPS = "0123456789#*".map { it.code }.toSet()
 
 /** Shows characters that hide, or that change the order others appear in, so what the person reads is what will be used. */
-internal fun visible(text: String): String = buildString {
+fun visible(text: String): String = buildString {
     var before = 0
     text.replace("\r\n", "\n").codePoints().forEach { c ->
         // Joins emoji, and letters in some languages.
