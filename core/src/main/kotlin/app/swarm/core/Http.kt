@@ -14,6 +14,10 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okio.BufferedSource
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -61,6 +65,40 @@ internal fun explain(e: Exception, who: String): Exception = when (e) {
  * Whether [e] only means the person stopped this. Stopping cuts the connection, and that failure can arrive first.
  */
 internal suspend fun stopped(e: Exception): Boolean = e is CancellationException || !currentCoroutineContext().isActive
+
+/**
+ * Only follows a redirect to the same place, or to its https side. Chats, keys
+ * and what tools are given were meant for the address the person entered, and
+ * a redirect could also reach into their own network.
+ */
+internal fun OkHttpClient.Builder.stayPut(): OkHttpClient.Builder = followRedirects(false).followSslRedirects(false).addInterceptor { chain ->
+    var request = chain.request()
+    var response = chain.proceed(request)
+    var moves = 0
+    while (response.code in REDIRECTS) {
+        val from = request.url
+        val to = response.header("Location")?.let(from::resolve) ?: break
+        val near = to.host == from.host && ((to.scheme == from.scheme && to.port == from.port) || (to.isHttps && !from.isHttps))
+        // The others would turn a question into a plain visit.
+        val whole = request.method == "GET" || response.code in setOf(307, 308)
+        response.close()
+        if (!near || !whole || ++moves > 5) throw ChatException("That address has moved to ${to.newBuilder().query(null).fragment(null).build()}. If you trust it, enter that one instead.")
+        request = request.newBuilder().url(to).build()
+        response = chain.proceed(request)
+    }
+    response
+}
+
+private val REDIRECTS = setOf(301, 302, 303, 307, 308)
+
+/** The answer, giving up after [limit] bytes rather than running out of memory. */
+internal fun Response.source(limit: Long): BufferedSource = object : ForwardingSource(body.source()) {
+    private var left = limit
+    override fun read(sink: Buffer, byteCount: Long): Long = super.read(sink, byteCount).also {
+        if (it > 0) left -= it
+        if (left < 0) throw ChatException("The answer was far too long, so Swarm stopped reading it.")
+    }
+}.buffer()
 
 /** One request, read off the main thread. Cancelling drops the connection straight away. */
 internal suspend fun <T> OkHttpClient.fetch(request: Request, who: String, read: (Response) -> T): T = suspendCancellableCoroutine { waiting ->

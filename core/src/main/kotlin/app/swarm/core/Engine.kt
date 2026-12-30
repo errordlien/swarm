@@ -15,7 +15,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.OkHttpClient
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
@@ -51,7 +50,7 @@ internal class Engine(
     private val key: (String) -> String?,
     private val signIn: SignIn,
 ) {
-    private val web = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
+    private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
@@ -216,7 +215,7 @@ internal class Engine(
                 val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first(names::add)
                 // OpenAI turns down a schema with no "properties" at all.
                 val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-                tools += Tool(name, "${server.name}: ${offered.title ?: offered.name}", offered.description, schema, server.asks, covers = { "${server.id} ${server.url}" }) { callServer(server, key, offered, it) }
+                tools += Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.asks, covers = { "${server.id} ${server.url}" }) { callServer(server, key, offered, it) }
             }
         }
         return tools.take(MAX_TOOLS)

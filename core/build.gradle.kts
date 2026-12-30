@@ -25,6 +25,8 @@ dependencies {
     // Each app brings its own build of this, with the native code it needs.
     compileOnly(libs.iroh)
     testImplementation(libs.iroh)
+    compileOnly(libs.conscrypt.openjdk)
+    testImplementation(libs.conscrypt.openjdk)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
 }

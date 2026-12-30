@@ -33,7 +33,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -119,10 +118,10 @@ class SwarmController(
     private val unsaved: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val disk = Mutex()
 
-    private val signIn = SignIn(OkHttpClient(), { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
+    private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
-    private val matrix = Matrix(OkHttpClient())
+    private val matrix = Matrix(baseHttp)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()

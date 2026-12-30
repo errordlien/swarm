@@ -106,8 +106,10 @@ private fun Status(call: ToolCall) {
 
 @Composable
 private fun Block(label: String, text: String) {
+    val lines = remember(text) { text.count { it == '\n' } + 1 }
     Column {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Otherwise it isn't clear there's more below.
+        Text(if (lines > 12) "$label ($lines lines, scroll to see them all)" else label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SelectionContainer {
             Text(
                 text,
