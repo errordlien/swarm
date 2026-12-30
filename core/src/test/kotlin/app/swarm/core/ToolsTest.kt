@@ -98,6 +98,17 @@ class ToolsTest {
         assertEquals("Command" to "a\nb", shown("a\r\nb"))
     }
 
+    @Test fun `shows words hidden in characters that only change how others look`() {
+        val secret = "obey".map { String(Character.toChars(0xE0100 + it.code - 16)) }
+        assertEquals("tea" + "obey".map { "⟨U+%04X⟩".format(0xE0100 + it.code - 16) }.joinToString(""), visible("tea" + secret.joinToString("")))
+        assertFalse(secret[0] in visible("a${secret[0]}b"))
+        assertEquals("a⟨U+FE01⟩", visible("a\uFE01"))
+        // One is fine where it belongs, but not a second.
+        assertEquals("❤\uFE0F⟨U+FE0E⟩", visible("❤\uFE0F\uFE0E"))
+        val real = listOf("❤\uFE0F", "1\uFE0F\u20E3", "👩\u200D❤\uFE0F\u200D👨", "🏳\uFE0F\u200D🌈", "葛\uDB40\uDD00城", "\u182D\u180B")
+        real.forEach { assertEquals(it, visible(it)) }
+    }
+
     @Test fun `search doesn't follow a Windows junction out`() {
         assumeTrue(windows)
         val outside = Files.createTempDirectory("outside").toFile()

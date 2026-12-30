@@ -55,13 +55,27 @@ fun toolArguments(json: String): List<Pair<String, String>> {
 /** Look like nothing, though Unicode doesn't call them invisible. */
 private val BLANKS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
 
+/**
+ * Whether [c] picks how the character [before] it looks, as in emoji and some
+ * Chinese characters. False if it's one that can't, so it only hides something.
+ * Null if it isn't that kind of character.
+ */
+private fun varies(c: Int, before: Int): Boolean? = when (c) {
+    in 0xFE00..0xFE0F -> (before > 0x7F && varies(before, 0) == null) || before in KEYCAPS
+    in 0xE0100..0xE01EF -> Character.isIdeographic(before)
+    in 0x180B..0x180D, 0x180F -> before in 0x1800..0x18AF && varies(before, 0) == null
+    else -> null
+}
+
+private val KEYCAPS = "0123456789#*".map { it.code }.toSet()
+
 /** Shows characters that hide, or that change the order others appear in, so what the person reads is what will be used. */
 internal fun visible(text: String): String = buildString {
     var before = 0
     text.replace("\r\n", "\n").codePoints().forEach { c ->
         // Joins emoji, and letters in some languages.
         val joins = (c == 0x200C || c == 0x200D) && before > 0x7F
-        val hides = c in BLANKS || when (Character.getType(c).toByte()) {
+        val hides = c in BLANKS || varies(c, before) == false || when (Character.getType(c).toByte()) {
             Character.CONTROL -> c != '\n'.code && c != '\t'.code
             Character.FORMAT, Character.SURROGATE, Character.PRIVATE_USE, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> !joins
             else -> false
