@@ -102,6 +102,8 @@ data class Message(
     val state: MessageState = MessageState.DONE,
     /** Why it failed or stopped, in words for the person. */
     val notice: String? = null,
+    /** Roughly how much the model read and wrote for a reply. Each step reads the chat again. */
+    val tokens: Long = 0,
 ) {
     /** Everything the reply said, including between tools. */
     val fullText: String get() = (steps.map { it.text } + text).filter { it.isNotBlank() }.joinToString("\n\n")
@@ -294,6 +296,14 @@ data class Settings(
     val pickedFolders: Set<String>? = null,
     /** Project groups that are closed in this device's sidebar, in lower case. */
     val foldedGroups: Set<String> = emptySet(),
+    /** On its way to a thread or a coordinator from this device. */
+    val mail: List<Mail> = emptyList(),
+    /** Replies that a coordinator is waiting for, with the thread each is in. */
+    val awaited: Map<String, String> = emptyMap(),
+    /** How many threads may work at once on this device. The others wait their turn. */
+    val threadsAtOnce: Int = 3,
+    /** What each project's threads may run on, going by this device. The first is the usual one. None means whatever the coordinator runs on. */
+    val threadModels: Map<String, List<ModelRef>> = emptyMap(),
     /** "light" or "dark", or null to go by the device. */
     val theme: String? = null,
     /** This device's copy of the settings in the person's Matrix account, while signed in to one. */

@@ -48,6 +48,8 @@ data class Device(
     val folders: List<String> = emptyList(),
     /** Keep the same chats on both. Off for links from before this existed, as nobody agreed to it then. */
     val chats: Boolean = false,
+    /** Its Swarm is new enough to work for a coordinator and its threads. */
+    val threads: Boolean = false,
 )
 
 /** What one device asks another. Each goes on its own stream. */
@@ -57,7 +59,7 @@ internal sealed interface Ask {
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
     @Serializable data class Hello(val name: String, val ticket: String) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
-    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false) : Ask
+    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
@@ -71,7 +73,7 @@ internal sealed interface Ask {
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */

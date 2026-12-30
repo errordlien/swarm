@@ -1,0 +1,167 @@
+package app.swarm.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.PanTool
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.swarm.core.Conversation
+import app.swarm.core.ModelRef
+import app.swarm.core.SwarmController
+import app.swarm.core.SwarmState
+import app.swarm.core.ThreadState
+
+private val ThreadState.words: String
+    get() = when (this) {
+        ThreadState.QUEUED -> "Waiting its turn"
+        ThreadState.WORKING -> "Working"
+        ThreadState.NEEDS_YOU -> "Needs you"
+        ThreadState.DONE -> "Done"
+        ThreadState.FAILED -> "Didn't work"
+        ThreadState.STOPPED -> "Stopped"
+    }
+
+@Composable
+fun ThreadMark(state: ThreadState) {
+    val size = Modifier.size(18.dp)
+    val colors = MaterialTheme.colorScheme
+    when (state) {
+        ThreadState.WORKING -> Box(size, contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) }
+        ThreadState.NEEDS_YOU -> Icon(Icons.Outlined.PanTool, state.words, size, tint = colors.error)
+        ThreadState.QUEUED -> Icon(Icons.Outlined.Schedule, state.words, size, tint = colors.onSurfaceVariant)
+        ThreadState.DONE -> Icon(Icons.Outlined.Check, state.words, size, tint = colors.primary)
+        ThreadState.FAILED -> Icon(Icons.Outlined.ErrorOutline, state.words, size, tint = colors.error)
+        ThreadState.STOPPED -> Icon(Icons.Outlined.Close, state.words, size, tint = colors.onSurfaceVariant)
+    }
+}
+
+/** A thread the coordinator started, to tap where it did. */
+@Composable
+fun ThreadCard(thread: Conversation, state: SwarmState, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    val now = state.threadState(thread)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, if (now == ThreadState.NEEDS_YOU) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(onClickLabel = "Open this thread", onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ThreadMark(now)
+        Text(thread.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+        Text(now.words, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** A message from the coordinator or a thread. It never looks like the person's own. */
+@Composable
+fun TeamMessage(label: String, text: String) {
+    var opened by remember { mutableStateOf(false) }
+    val long = text.length > 400 || text.count { it == '\n' } > 5
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(top = 4.dp).clip(shape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        SelectionContainer {
+            Text(text, maxLines = if (long && !opened) 5 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (long) TextButton({ opened = !opened }) { Text(if (opened) "Show less" else "Show all") }
+    }
+}
+
+/** Above the message box in a coordinator's chat: how its threads are going, and what's held up. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TeamStrip(chat: Conversation, state: SwarmState, swarm: SwarmController) {
+    val projectId = chat.projectId ?: return
+    val threads = state.threads(projectId)
+    val states = threads.groupingBy(state::threadState).eachCount()
+    val waiting = if (state.waitsForPerson(chat)) state.mailFor(chat.id).size else 0
+    val going = listOf(ThreadState.NEEDS_YOU, ThreadState.WORKING, ThreadState.QUEUED).filter { it in states }
+    if (going.isEmpty() && waiting == 0) return
+    FlowRow(Modifier.padding(start = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        if (going.isNotEmpty()) {
+            Text("Threads: " + going.joinToString { "${states[it]} ${it.words.lowercase()}" }, style = MaterialTheme.typography.bodySmall, color = if (ThreadState.NEEDS_YOU in states) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            // The first one that's asking, as that's the one to deal with.
+            threads.lastOrNull { state.threadState(it) == ThreadState.NEEDS_YOU }?.let { asking -> TextButton({ swarm.open(asking.id) }) { Text("Open it") } }
+            TextButton({ swarm.stopTeam(projectId) }) { Text("Stop all") }
+        }
+        if (waiting > 0) {
+            Text(if (waiting == 1) "A thread has news" else "$waiting updates from threads", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            TextButton({ swarm.carryOn(chat.id) }) { Text("Carry on") }
+        }
+    }
+}
+
+/** What an empty coordinator chat says. */
+@Composable
+fun MeetCoordinator() {
+    Column(Modifier.widthIn(max = 460.dp).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("What should get done?", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "The coordinator can split work into threads that run side by side, and tells you how they went. Open any thread to watch it or join in.\n\n" +
+                "It needs a model that's good with tools. Large ones do well. Small ones on your own PC often lose track, so give those a normal chat or a single thread. Every thread uses the model too, so this costs more than one chat.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** In a project's dialog: what its threads run on, and how many work at once. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ThreadSettings(state: SwarmState, swarm: SwarmController, models: List<ModelRef>, atOnce: Int, onChange: (List<ModelRef>, Int) -> Unit) {
+    var picking by remember { mutableStateOf(false) }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Text("Threads", style = MaterialTheme.typography.titleSmall)
+    Text(
+        if (models.isEmpty()) "The coordinator's threads run on the same model as it does. Add one here to use another, on this or a linked device."
+        else "Threads run on the first of these, unless the coordinator picks another for the job.",
+        color = quiet, style = MaterialTheme.typography.bodySmall,
+    )
+    models.forEach { ref ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(ref.model + ref.device?.let { id -> " on " + (state.settings.devices.firstOrNull { it.id == id }?.name ?: "a device that isn't linked") }.orEmpty(), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            IconButton({ onChange(models - ref, atOnce) }) { Icon(Icons.Outlined.Close, "Remove ${ref.model}") }
+        }
+    }
+    TextButton({ picking = true }) { Text("Add a model") }
+    Text("How many work at once, in all projects on this device. Many home servers do one thing at a time, so there 1 is often as fast.", color = quiet, style = MaterialTheme.typography.bodySmall)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        (1..SwarmController.MOST_THREADS).filter { it <= 5 || it == SwarmController.MOST_THREADS }.forEach { n -> FilterChip(n == atOnce, { onChange(models, n) }, { Text("$n") }) }
+    }
+    if (picking) ModelPicker(state, swarm, null, { onChange((models + it).distinct(), atOnce) }) { picking = false }
+}

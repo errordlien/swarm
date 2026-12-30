@@ -1,0 +1,242 @@
+package app.swarm.core
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/** A coordinator and its threads, with a made-up model that answers by what it was just told. */
+class TeamTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val server = MockWebServer()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val secrets = object : SecretStore {
+        @Volatile var text: String? = null
+        override fun read() = text
+        override fun write(text: String) { this.text = text }
+    }
+    private lateinit var swarm: SwarmController
+    private val provider = lazy { Provider(name = "Home", baseUrl = server.url("/v1").toString()) }
+    private val project = Project(name = "Garden", instructions = "Plants only.")
+
+    /** The first of these that's in the last thing said decides the answer. */
+    private val script = ConcurrentHashMap<String, () -> MockResponse>()
+    private val asked = ConcurrentLinkedQueue<String>()
+    private val now = AtomicInteger()
+    private val most = AtomicInteger()
+
+    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, computer = ::computerTools)
+    private fun says(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":${JsonPrimitive(text)}},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+    private fun uses(vararg calls: Pair<String, String>) = MockResponse(
+        body = calls.mapIndexed { i, (name, args) -> "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"$name\",\"arguments\":${JsonPrimitive(args)}}}]}}]}\n\n" }.joinToString("") +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"total_tokens\":100}}\n\ndata: [DONE]\n\n",
+    )
+    private fun start(title: String, task: String) = "start_thread" to "{\"title\":\"$title\",\"task\":\"$task\"}"
+    private suspend fun until(test: (SwarmState) -> Boolean) = withTimeout(15_000) { swarm.state.first(test) }
+    private fun lead() = swarm.state.value.coordinator(project.id)!!
+    private fun threads() = swarm.state.value.threads(project.id)
+    /** Everything done and reported. */
+    private suspend fun quiet() = until { s -> s.coordinator(project.id) != null && !s.working && s.settings.awaited.isEmpty() }
+
+    @Before fun begin() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.url.encodedPath.endsWith("/models")) return MockResponse(body = """{"data":[{"id":"m1"},{"id":"m2"}]}""")
+                val body = request.body!!.utf8()
+                asked += body
+                most.accumulateAndGet(now.incrementAndGet(), ::maxOf)
+                try {
+                    val last = ((parse(body) as JsonObject)["messages"] as JsonArray).last() as JsonObject
+                    val said = last.text("content").orEmpty()
+                    // The longest, so a report about a task isn't taken for the task.
+                    return script.entries.filter { it.key in said }.maxByOrNull { it.key.length }?.value?.invoke() ?: says("ok")
+                } finally {
+                    now.decrementAndGet()
+                }
+            }
+        }
+        server.start()
+        swarm = create()
+        until { it.loaded }
+        swarm.saveProvider(provider.value, "secret")
+        swarm.pickModel(ModelRef(provider.value.id, "m1"))
+        swarm.saveProject(project)
+        swarm.openCoordinator(project.id)
+    }
+
+    @After fun end() {
+        scope.cancel()
+        server.close()
+    }
+
+    @Test fun `starts threads, hears back and tells the person`() = runBlocking {
+        script["Plan it"] = { uses(start("Beds", "Measure the beds"), start("Soil", "Test the soil")) }
+        script["Started as"] = { says("Two threads are on it.") }
+        script["Measure the beds"] = { says("Three metres each.") }
+        script["Test the soil"] = { says("Acidic.") }
+        script["finished"] = { says("Noted.") }
+        assertTrue(swarm.send("Plan it"))
+        quiet()
+        assertEquals(setOf("Beds", "Soil"), threads().map { it.title }.toSet())
+        assertTrue(threads().all { it.isThread && swarm.state.value.threadState(it) == ThreadState.DONE })
+        val path = lead().path()
+        assertEquals("Plan it" to "Two threads are on it.", path[0].text to path[1].text)
+        assertFalse(path[0].fromTeam)
+        // Both reports arrived, together or one by one, as messages that aren't the person's.
+        val reports = path.drop(2).filter { it.role == Role.USER }
+        assertTrue(reports.all { it.fromTeam })
+        assertEquals(1, reports.count { "Three metres each." in it.text && "\"Beds\"" in it.text })
+        assertEquals(1, reports.count { "Acidic." in it.text })
+        assertEquals("Noted.", path.last().text)
+        assertTrue(path[1].tokens >= 100)
+        // It stayed on the coordinator all along.
+        assertEquals(lead().id, swarm.state.value.openId)
+
+        val bodies = asked.toList()
+        assertTrue("You coordinate this project" in bodies.first() && "Plants only." in bodies.first())
+        val thread = bodies.first { "Measure the beds" in it && "This chat is a thread" in it }
+        // A thread can't start more of them, and knows who's talking.
+        assertFalse("start_thread" in thread)
+        assertTrue(NOT_THE_PERSON in thread && "Plants only." in thread)
+        // The link from the call to its thread.
+        assertEquals(threads().map { it.id }.toSet(), path[1].steps[0].calls.map { it.thread() }.toSet())
+    }
+
+    @Test fun `runs only so many at once`() = runBlocking {
+        swarm.setThreads(project.id, listOf(ModelRef(provider.value.id, "m2")), 2)
+        script["Go"] = { uses(*(1..5).map { start("T$it", "Work $it") }.toTypedArray()) }
+        val running = AtomicInteger()
+        val peak = AtomicInteger()
+        (1..5).forEach { n -> script["Work $n"] = { peak.accumulateAndGet(running.incrementAndGet(), ::maxOf); Thread.sleep(150); running.decrementAndGet(); says("done $n") } }
+        swarm.send("Go")
+        until { s -> s.threads(project.id).any { s.threadState(it) == ThreadState.QUEUED } }
+        quiet()
+        assertEquals(5, threads().size)
+        assertTrue(threads().all { it.path().last().state == MessageState.DONE && it.model?.model == "m2" })
+        assertEquals(2, peak.get())
+        assertEquals("m1", lead().model?.model)
+    }
+
+    @Test fun `has the person approve what a thread does`() = runBlocking {
+        val work = folder.newFolder("work")
+        swarm.workIn(work.path)
+        script["Write it"] = { uses(start("Writer", "Make the file")) }
+        script["Make the file"] = { uses("write_file" to "{\"path\":\"a.txt\",\"content\":\"hi\"}") }
+        swarm.send("Write it")
+        val s = until { s -> s.threads(project.id).any { s.threadState(it) == ThreadState.NEEDS_YOU } }
+        assertFalse(work.resolve("a.txt").exists())
+        val asking = s.threads(project.id).single().path().last()
+        swarm.answer(asking, 0, 0, Answer.ONCE)
+        quiet()
+        assertEquals("hi", work.resolve("a.txt").readText())
+    }
+
+    @Test fun `talks to a thread again, and stops one`() = runBlocking {
+        script["Begin"] = { uses(start("Soil", "Test the soil")) }
+        script["Test the soil"] = { says("Acidic.") }
+        swarm.send("Begin")
+        quiet()
+        val id = threads().single().id
+        script["Add lime"] = { uses("message_thread" to "{\"thread\":\"$id\",\"message\":\"Say how much lime\"}", "message_thread" to "{\"thread\":\"thread-000000000000\",\"message\":\"x\"}") }
+        script["Say how much lime"] = { says("Two kilos.") }
+        swarm.send("Add lime")
+        quiet()
+        assertEquals(listOf("Test the soil", "Acidic.", "Say how much lime", "Two kilos."), threads().single().path().map { it.text })
+        assertTrue(lead().path().any { it.fromTeam && "Two kilos." in it.text })
+        val calls = lead().path().flatMap { it.steps }.flatMap { it.calls }.filter { it.name == MESSAGE_THREAD }
+        assertEquals(listOf(CallState.DONE, CallState.FAILED), calls.map { it.state })
+
+        val hold = CountDownLatch(1)
+        script["Dig"] = { uses(start("Digger", "Dig for hours")) }
+        script["Dig for hours"] = { hold.await(10, TimeUnit.SECONDS); says("dug") }
+        swarm.send("Dig")
+        until { s -> s.threads(project.id).any { it.title == "Digger" && it.busy } && s.coordinator(project.id)?.busy == false }
+        val digger = threads().first { it.title == "Digger" }.id
+        script["Enough"] = { uses("stop_thread" to "{\"thread\":\"$digger\"}") }
+        swarm.send("Enough")
+        quiet()
+        hold.countDown()
+        assertEquals(ThreadState.STOPPED, swarm.state.value.run { threadState(chats.getValue(digger)) })
+        // Being stopped isn't news to the one that stopped it.
+        assertFalse(lead().path().any { it.fromTeam && "Digger" in it.text })
+    }
+
+    @Test fun `waits for the person after being stopped, and when it goes on for too long`() = runBlocking {
+        val hold = CountDownLatch(1)
+        script["Begin"] = { uses(start("Soil", "Test the soil")) }
+        script["Test the soil"] = { hold.await(10, TimeUnit.SECONDS); says("Acidic.") }
+        script["Started as"] = { Thread.sleep(300); says("Never mind") }
+        swarm.send("Begin")
+        until { s -> s.threads(project.id).any { it.busy } }
+        swarm.stop()
+        until { it.coordinator(project.id)?.busy == false }
+        hold.countDown()
+        until { s -> s.mailFor(lead().id).isNotEmpty() }
+        delay(100)
+        assertTrue(swarm.state.value.waitsForPerson(lead()))
+        assertFalse(lead().busy)
+        // What waited goes along with what the person says next.
+        script["What now"] = { says("Lime.") }
+        swarm.send("What now")
+        quiet()
+        assertEquals(listOf(true, false), lead().path().filter { it.role == Role.USER }.drop(1).map { it.fromTeam })
+
+        // One that starts another thread for every report is cut off, by starts here.
+        script.clear()
+        script["Loop"] = { uses(start("Again", "Turn")) }
+        script["finished"] = { uses(start("Again", "Turn")) }
+        script["Started as"] = { says("on") }
+        val before = threads().size
+        swarm.send("Loop")
+        quiet()
+        assertEquals(MAX_STARTS, threads().size - before)
+    }
+
+    @Test fun `picks up after closing, and forgets a project that's deleted`() = runBlocking {
+        val hold = CountDownLatch(1)
+        script["Begin"] = { uses(start("Soil", "Test the soil")) }
+        script["Test the soil"] = { hold.await(10, TimeUnit.SECONDS); says("Acidic.") }
+        swarm.send("Begin")
+        until { s -> s.threads(project.id).any { it.busy } && s.coordinator(project.id)?.busy == false }
+        swarm.close()
+        hold.countDown()
+        script["cut off"] = { says("I'll pick it up.") }
+        swarm = create()
+        until { it.loaded }
+        quiet()
+        assertEquals("I'll pick it up.", lead().path().last().text)
+
+        swarm.deleteProject(project.id)
+        val s = swarm.state.value
+        assertTrue(s.settings.mail.isEmpty() && s.chats.values.none { s.onTeam(it) })
+    }
+
+    @Test fun `stays the same whoever makes the ids`() {
+        assertEquals("coordinator-${project.id}", project.coordinatorId)
+        assertTrue(Regex("coordinator-[0-9a-f]{32}").matches(Project("../../x", "").coordinatorId))
+    }
+}

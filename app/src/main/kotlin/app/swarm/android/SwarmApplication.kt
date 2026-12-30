@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import app.swarm.core.ChatStore
-import app.swarm.core.MessageState
 import app.swarm.core.SwarmController
 import computer.iroh.IrohAndroid
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +29,7 @@ class SwarmApplication : Application() {
             override fun onAvailable(network: Network) = swarm.networkChanged()
         })
         MainScope().launch {
-            swarm.state.map { it.hosting > 0 || it.signingIn > 0 || it.chats.values.any { chat -> chat.messages.any { m -> m.state == MessageState.STREAMING } } }
+            swarm.state.map { it.hosting > 0 || it.signingIn > 0 || it.working }
                 .distinctUntilChanged()
                 .collect { replying -> ReplyService.set(this@SwarmApplication, replying) }
         }

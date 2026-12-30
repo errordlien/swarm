@@ -70,7 +70,7 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
             Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // All of it, always: this is what the person is saying yes to.
                 arguments.forEach { (name, value) -> Block(name, value) }
-                call.about?.let { Block("The note now", it) }
+                call.about?.let { Block(if (call.name.endsWith("_thread")) "Thread" else "The note now", it) }
                 if (!call.asking) call.result?.let { Block("Result", it) }
                 if (call.asking) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

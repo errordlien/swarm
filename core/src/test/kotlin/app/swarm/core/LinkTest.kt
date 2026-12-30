@@ -361,6 +361,37 @@ class LinkTest {
         assertEquals(1, pc.swarm.state.value.list.size)
     }
 
+    @Test fun `coordinates from the phone, with all the work on the PC`() = runBlocking {
+        val (phone, pc) = pair()
+        val project = Project(name = "Garden")
+        phone.swarm.saveProject(project)
+        pc.until { it.projects.size == 1 }
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val task = kotlinx.serialization.json.JsonPrimitive("{\"title\":\"Soil\",\"task\":\"Test the soil\"}")
+        model.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                asked.incrementAndGet()
+                val last = ((parse(request.body!!.utf8()) as kotlinx.serialization.json.JsonObject)["messages"] as kotlinx.serialization.json.JsonArray).last().toString()
+                return when {
+                    "Begin" in last -> MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"start_thread\",\"arguments\":$task}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+                    "finished" in last -> sse("It is acidic")
+                    "Started as" in last -> sse("Started")
+                    else -> sse("Acidic")
+                }
+            }
+        }
+        phone.swarm.openCoordinator(project.id)
+        assertTrue(phone.swarm.send("Begin"))
+        phone.until { s -> s.coordinator(project.id)?.path()?.lastOrNull()?.text == "It is acidic" && !s.working }
+        val thread = phone.swarm.state.value.threads(project.id).single()
+        assertEquals("Soil" to phone.swarm.state.value.settings.devices.single().id, thread.title to thread.model?.device)
+        // Both end up with both chats, and the PC doesn't start on any of it by itself.
+        same(phone, pc) { it.size == 2 }
+        assertEquals(ThreadState.DONE, pc.swarm.state.value.run { threadState(threads(project.id).single()) })
+        assertEquals(4, asked.get())
+        assertTrue(pc.swarm.state.value.settings.run { mail.isEmpty() && awaited.isEmpty() })
+    }
+
     @Test fun `shares memory, kept by the device with the chat`() = runBlocking {
         val (phone, pc) = pair()
         phone.swarm.saveNote("Prefers metric")

@@ -21,6 +21,9 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/** On a reply the person stopped. */
+internal const val STOPPED = "Stopped."
+
 enum class Answer { ONCE, ALWAYS, NO }
 
 /** One reply to write, with everything needed to write it. */
@@ -41,6 +44,8 @@ internal data class Work(
     val files: Boolean = false,
     /** Set when nobody is there watching it work. */
     val alone: Alone? = null,
+    /** Set for a project's coordinator. */
+    val team: Team? = null,
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -93,9 +98,10 @@ internal class Engine(
         val reasoning = StringBuilder()
         val steps = mutableListOf<Step>()
         var reasoningField: String? = null
+        var tokens = 0L
         var last = blank
         fun show(state: MessageState, notice: String? = null) {
-            val next = synchronized(lock) { blank.copy(text = text.toString(), reasoning = reasoning.toString(), steps = steps.toList(), state = state, notice = notice) }
+            val next = synchronized(lock) { blank.copy(text = text.toString(), reasoning = reasoning.toString(), steps = steps.toList(), state = state, notice = notice, tokens = tokens) }
                 .let { if (state == MessageState.STREAMING || state == MessageState.DONE) it else it.stopped(notice.orEmpty()).copy(state = state) }
             if (next != last) {
                 last = next
@@ -109,7 +115,8 @@ internal class Engine(
             val own = more(work.chatId).mapTo(hashSetOf(REMEMBER, FORGET)) { it.name }
             // The web page and memory tools aren't something the person set up, so don't fuss about it.
             val wanted = toolsFor(work).any { it.name != WEB_PAGE && it.name !in own }
-            if (tools.isEmpty() && wanted) notice = NO_TOOLS
+            val noTools = if (work.team != null) NO_TEAM else NO_TOOLS
+            if (tools.isEmpty() && wanted) notice = noTools
             while (true) {
                 val soFar = synchronized(lock) { steps.toList() }
                 val asSystem = model !in withoutSystem
@@ -142,7 +149,9 @@ internal class Engine(
                         }
                         screen.cancel()
                     }
-                    work.alone?.spent?.invoke(used ?: roughly(messages, text.length + reasoning.length + calls.sumOf { it.arguments.length }))
+                    val spent = used ?: roughly(messages, text.length + reasoning.length + calls.sumOf { it.arguments.length })
+                    synchronized(lock) { tokens += spent }
+                    work.alone?.spent?.invoke(spent)
                 } catch (e: NoSystemException) {
                     if (!asSystem) throw e
                     withoutSystem += model
@@ -150,7 +159,7 @@ internal class Engine(
                 } catch (e: NoToolsException) {
                     if (e.certain) withoutTools += model
                     tools = emptyList()
-                    notice = if (!e.certain && wanted) "The provider didn't accept the tools, so it answered without them. It said: ${e.message?.take(300)}" else if (wanted) NO_TOOLS else null
+                    notice = if (!e.certain && wanted) "The provider didn't accept the tools, so it answered without them. It said: ${e.message?.take(300)}" else if (wanted) noTools else null
                     continue
                 }
                 when {
@@ -166,7 +175,7 @@ internal class Engine(
                     reasoningField = null
                 }
                 val step = steps.lastIndex
-                val outside = work.files || history.any { it.attachments.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name !in own }
+                val outside = work.files || history.any { it.attachments.isNotEmpty() || it.fromTeam } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name !in own }
                 calls.indices.forEach { at ->
                     fun set(edit: (ToolCall) -> ToolCall) {
                         synchronized(lock) { steps[step] = steps[step].copy(calls = steps[step].calls.mapIndexed { i, c -> if (i == at) edit(c) else c }) }
@@ -179,7 +188,7 @@ internal class Engine(
             }
         } catch (e: Exception) {
             if (stopped(e)) {
-                show(MessageState.STOPPED, "Stopped.")
+                show(MessageState.STOPPED, STOPPED)
                 throw e as? CancellationException ?: CancellationException("Stopped", e)
             }
             show(MessageState.FAILED, (e as? ChatException)?.message ?: "Something went wrong: ${e.message ?: e::class.simpleName}")
@@ -222,9 +231,10 @@ internal class Engine(
         if (folder != null && computer != null) tools += computer(File(folder))
         if (settings.webPages) tools += webPageTool(web)
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
+        work.team?.let { tools += teamTools(work.blank.id, it, work.history) }
         tools += more(work.chatId)
-        // Always taken, as what those two return isn't treated as coming from outside.
-        val names = tools.mapTo(hashSetOf(REMEMBER, FORGET)) { it.name }
+        // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
+        val names = tools.mapTo((TEAM_TOOLS + REMEMBER + FORGET).toHashSet()) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
             // Taken now, so a key typed in later can't go to an address it wasn't meant for.
             val key = key(server.id)
@@ -312,6 +322,7 @@ internal class Engine(
                     }
                 }
             }
+            if (message.fromTeam) text.append(NOT_THE_PERSON).append('\n')
             text.append(message.text)
         }
         endTurn()
@@ -351,6 +362,7 @@ internal class Engine(
     companion object {
         private const val WEB_PAGE = "read_web_page"
         private const val NO_TOOLS = "This model can't use tools, so it answered without them."
+        private const val NO_TEAM = "This model can't use tools, so it can't start threads or follow them. Pick another one for the coordinator."
         /** OpenAI's limit, and more than most models cope with. */
         const val MAX_TOOLS = 128
         private const val MAX_STEPS = 50

@@ -33,7 +33,7 @@ internal class Host(
 
     fun hi(name: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty()) }, settings.sharedFolders)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty()) }, settings.sharedFolders, threads = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -67,7 +67,7 @@ internal class Host(
             if (store.addFile(file.name, file.mime, bytes, file.kind).id != file.id) return wire.send(Told.No("\"${file.name}\" was damaged on the way."))
         }
         val now = MutableStateFlow(ask.blank)
-        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files)
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) { now.value = it } }
         }
@@ -78,7 +78,7 @@ internal class Host(
         busy()
         job.invokeOnCompletion {
             // Stopped before it even began.
-            if (now.value.state == MessageState.STREAMING) now.value = now.value.stopped("Stopped.")
+            if (now.value.state == MessageState.STREAMING) now.value = now.value.stopped(STOPPED)
             busy()
             // Kept a while, for a device that dropped off and comes back for it.
             scope.launch { delay(KEEP_MS); running.remove(id, mine) }

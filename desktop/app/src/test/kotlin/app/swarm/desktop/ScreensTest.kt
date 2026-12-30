@@ -2,20 +2,19 @@ package app.swarm.desktop
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
-import app.swarm.core.CheckEmoji
-import app.swarm.core.DeviceCheck
-import app.swarm.ui.DeviceCheckDialog
-import org.junit.Assume.assumeTrue
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import app.swarm.core.CallState
 import app.swarm.core.ChatStore
+import app.swarm.core.CheckEmoji
 import app.swarm.core.Conversation
 import app.swarm.core.Device
+import app.swarm.core.DeviceCheck
+import app.swarm.core.Mail
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
@@ -27,15 +26,19 @@ import app.swarm.core.SecretStore
 import app.swarm.core.Settings
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
-import app.swarm.core.artifacts
 import app.swarm.core.ToolCall
+import app.swarm.core.artifacts
+import app.swarm.core.coordinatorId
 import app.swarm.ui.ArtifactPanel
+import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.IconPicker
 import app.swarm.ui.OpenArtifact
 import app.swarm.ui.ProjectDialog
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
+import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -46,11 +49,10 @@ import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
-import java.util.concurrent.Executors
 
 /** Draws the real screens off screen, so a crash or a blank window fails the build. Pictures go in build/screens. */
 class ScreensTest {
@@ -61,11 +63,12 @@ class ScreensTest {
         override fun write(text: String) = Unit
     }
 
-    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, content: (@Composable () -> Unit)? = null) {
+    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, before: (SwarmController) -> Unit = {}, content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
         swarm.open(open)
+        before(swarm)
         // Everything on screen runs on one thread, as in the app. Left to itself the scene lets
         // updates arrive on background threads, and Compose sometimes catches it and throws.
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { ui ->
@@ -163,6 +166,31 @@ class ScreensTest {
         draw("project-dialog", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(garden, swarm, DesktopPlatform()) {} } }
         draw("project-icons", 400, 560, dark = false, open = null) { IconPicker(garden) {} }
         scope.cancel()
+    }
+
+    @Test fun `draws a coordinator and its threads`() {
+        val store = ChatStore(folder.root)
+        val provider = Provider(name = "Home PC", baseUrl = "http://localhost:11434/v1")
+        val model = ModelRef(provider.id, "qwen3:14b")
+        val project = Project(id = "garden", name = "Garden", icon = "🌱", color = "green")
+        val lead = project.coordinatorId
+        fun started(n: Int, title: String) = ToolCall("$n", "start_thread", "Start a thread", """{"title":"$title","task":"Do it"}""", CallState.DONE, result = "Started as thread-00000000000$n.")
+        fun reply(id: String, to: String, text: String, vararg steps: Step, state: MessageState = MessageState.DONE) = Message(id, to, Role.ASSISTANT, text, steps = steps.toList(), model = model, createdAt = 3, state = state, tokens = 5_400)
+        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model)), projects = listOf(project), mail = listOf(Mail("x-team", "thread-000000000003", "Find a supplier.", 9)), threadsAtOnce = 0))
+        store.saveChat(Conversation(lead, "Coordinator", 1, 9, listOf(
+            Message("a", null, Role.USER, "Plan the new beds and find soil", createdAt = 1),
+            reply("b", "a", "Three threads are on it. I'll tell you what they find.", Step(calls = listOf(started(1, "Measure the beds"), started(2, "Test the soil"), started(3, "Find a supplier")))),
+            Message("c-team", "b", Role.USER, "Thread \"Measure the beds\" (thread-000000000001) finished\n\nThree beds, 3.2 by 1.1 metres each.", createdAt = 4),
+            reply("d", "c-team", "The beds are measured: three, each **3.2 by 1.1 m**. You'll need about 3.2 cubic metres of soil."),
+        ), "d", model, projectId = project.id))
+        fun thread(n: Int, title: String, vararg messages: Message) = store.saveChat(Conversation("thread-00000000000$n", title, n.toLong(), 5, messages.toList(), messages.lastOrNull()?.id, model, projectId = project.id))
+        thread(1, "Measure the beds", Message("t1-team", null, Role.USER, "Work out the size of each bed from the photos, and report the measurements.", createdAt = 1), reply("t2", "t1-team", "Three beds, 3.2 by 1.1 metres each."))
+        thread(2, "Test the soil", Message("s1-team", null, Role.USER, "Test it", createdAt = 1), reply("s2", "s1-team", "", state = MessageState.FAILED).copy(notice = "The provider didn't answer."))
+        thread(3, "Find a supplier")
+        draw("coordinator-wide", 1180, 900, dark = true, open = lead, before = { it.openProject(project.id); it.open(lead) })
+        draw("coordinator-phone", 400, 860, dark = false, open = lead)
+        draw("thread-phone", 400, 860, dark = true, open = "thread-000000000001")
+        draw("meet-coordinator", 400, 860, dark = true, open = null, before = { it.deleteProject(project.id); it.saveProject(Project(id = "new", name = "Shed")); it.openCoordinator("new") })
     }
 
     @Test fun `draws comparing emoji`() {
