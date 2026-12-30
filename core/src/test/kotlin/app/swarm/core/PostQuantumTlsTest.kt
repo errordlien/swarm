@@ -40,7 +40,8 @@ class PostQuantumTlsTest {
         val (keys, authority) = signedCertificate(dir, "san=ip:127.0.0.1")
         val keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys, PASSWORD) }
         val context = SSLContext.getInstance("TLS").apply { init(keyManagers.keyManagers, null, null) }
-        val trusting = OkHttpClient.Builder().postQuantum(authority).build()
+        // Windows tries localhost at ::1 first, where nothing listens.
+        val trusting = OkHttpClient.Builder().postQuantum(authority).dns { listOf(InetAddress.getByName("127.0.0.1")) }.build()
         try {
             // They describe the certificate to the trust manager differently.
             for (version in listOf("TLSv1.3", "TLSv1.2")) {
