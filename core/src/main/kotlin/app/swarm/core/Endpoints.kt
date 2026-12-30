@@ -1,6 +1,6 @@
 package app.swarm.core
 
-import java.net.URI
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Turns what people type or paste into a base address, or null if it can't be one. */
 fun normaliseBaseUrl(typed: String): String? {
@@ -11,11 +11,10 @@ fun normaliseBaseUrl(typed: String): String? {
         text = (if (isLocalHost(host)) "http://" else "https://") + text
     }
     text = text.removeSuffix("/chat/completions").removeSuffix("/models").trimEnd('/')
-    val uri = runCatching { URI(text) }.getOrNull() ?: return null
-    if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) return null
+    val url = text.toHttpUrlOrNull() ?: return null
     // A key belongs in the key box, where it's encrypted, not in an address.
-    if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return null
-    return if (uri.rawPath.isNullOrEmpty()) "$text/v1" else text
+    if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return null
+    return if (url.encodedPath == "/") "$text/v1" else text
 }
 
 /** On this device or the home network, going by the address alone. */
@@ -35,8 +34,8 @@ fun isLocalHost(host: String): Boolean {
 
 /** True when chats and the key would cross the internet unencrypted. */
 fun isExposed(baseUrl: String): Boolean {
-    val uri = runCatching { URI(baseUrl) }.getOrNull() ?: return false
-    return uri.scheme.equals("http", ignoreCase = true) && !isLocalHost(uri.host.orEmpty())
+    val url = baseUrl.toHttpUrlOrNull() ?: return false
+    return !url.isHttps && !isLocalHost(url.host)
 }
 
 data class ProviderPreset(val name: String, val baseUrl: String, val needsKey: Boolean, val hint: String)

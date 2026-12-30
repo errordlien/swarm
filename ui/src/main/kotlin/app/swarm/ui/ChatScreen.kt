@@ -48,7 +48,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -89,12 +88,10 @@ import kotlinx.coroutines.withContext
 
 private val ReadingWidth = 780.dp
 
-private class Draft(val text: String = "", val files: List<Attachment> = emptyList())
+class Draft(val text: String = "", val files: List<Attachment> = emptyList())
 
 @Composable
-fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, onMenu: (() -> Unit)?, onSettings: () -> Unit) {
-    // What's typed in each chat, kept while moving between them. "" is the new chat.
-    val drafts = remember { mutableStateMapOf<String, Draft>() }
+fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, onMenu: (() -> Unit)?, onSettings: () -> Unit) {
     val place = state.openId.orEmpty()
     val draft = drafts[place] ?: Draft()
     val chat = state.open
@@ -324,7 +321,7 @@ private fun Composer(
                 scope.launch {
                     problem = null
                     try {
-                        platform.pickFiles().forEach { file ->
+                        platform.pickFiles { file ->
                             val added = swarm.attach(file.name, file.mime, file.bytes)
                             onChange { if (it.files.any { f -> f.id == added.id }) it else Draft(it.text, it.files + added) }
                         }

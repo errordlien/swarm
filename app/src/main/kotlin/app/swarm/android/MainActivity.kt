@@ -4,8 +4,11 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
@@ -42,21 +45,41 @@ class MainActivity : ComponentActivity(), Platform {
         setContent { SwarmTheme { SwarmApp(swarm, this) } }
     }
 
-    override suspend fun pickFiles(): List<PickedFile> {
+    override suspend fun pickFiles(each: suspend (PickedFile) -> Unit) {
         val result = CompletableDeferred<List<Uri>>().also { waiting = it }
         try {
             picker.launch(arrayOf("*/*"))
         } catch (e: ActivityNotFoundException) {
             throw ChatException("This device has no file picker.", e)
         }
-        val picked = result.await()
-        return withContext(Dispatchers.IO) { picked.map(::read) }
+        result.await().forEach { uri -> each(withContext(Dispatchers.IO) { shrink(uri) ?: read(uri) }) }
+    }
+
+    private fun nameOf(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull() ?: "file"
+
+    /**
+     * Camera photos are far bigger than models look at, and often HEIC, which
+     * most can't open. Makes a smaller JPEG the right way up, or null to use the file as it is.
+     */
+    private fun shrink(uri: Uri): PickedFile? {
+        if (Build.VERSION.SDK_INT < 28 || contentResolver.getType(uri) !in PHOTO_TYPES) return null
+        return runCatching {
+            val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                val scale = MAX_SIDE.toFloat() / maxOf(info.size.width, info.size.height)
+                if (scale < 1) decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            bitmap.recycle()
+            PickedFile(nameOf(uri).substringBeforeLast('.') + ".jpg", "image/jpeg", out.toByteArray())
+        }.getOrNull()
     }
 
     private fun read(uri: Uri): PickedFile {
-        val name = runCatching {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-        }.getOrNull() ?: "file"
+        val name = nameOf(uri)
         val out = ByteArrayOutputStream()
         try {
             (contentResolver.openInputStream(uri) ?: throw ChatException("Couldn't open \"$name\".")).use { input ->
@@ -102,5 +125,7 @@ class MainActivity : ComponentActivity(), Platform {
 
     private companion object {
         const val THUMBNAIL = 400
+        const val MAX_SIDE = 2048
+        val PHOTO_TYPES = setOf("image/jpeg", "image/heic", "image/heif", "image/avif")
     }
 }

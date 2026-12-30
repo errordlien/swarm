@@ -109,7 +109,7 @@ private fun cells(line: String): List<String> {
     return body.split(Regex("(?<!\\\\)\\|")).map { it.trim().replace("\\|", "|") }
 }
 
-private val LINK = Regex("^\\[([^\\[\\]]+)]\\(\\s*(\\S+?)(?:\\s+\"[^\"]*\")?\\s*\\)")
+private val LINK = Regex("^\\[([^\\[\\]]+)]\\(\\s*((?:[^\\s()]|\\([^\\s()]*\\))+)(?:\\s+\"[^\"]*\")?\\s*\\)")
 private val BARE_LINK = Regex("^https?://[^\\s<>\"`]+")
 
 fun parseInline(text: String): List<Span> = buildList { inline(text, Span(""), this, 0) }
@@ -152,7 +152,7 @@ private fun inline(text: String, style: Span, out: MutableList<Span>, depth: Int
                 }
             }
             if (c == 'h' && (i == 0 || !text[i - 1].isLetterOrDigit())) {
-                val url = BARE_LINK.find(text.substring(i))?.value?.trimEnd('.', ',', ';', ':', '!', '?', ')', '*', '_')
+                val url = BARE_LINK.find(text.substring(i))?.value?.let(::trimUrl)
                 if (url != null) {
                     flush()
                     out += style.copy(text = url, link = url)
@@ -193,8 +193,15 @@ private fun closing(text: String, start: Int, mark: String): Int? {
     if (from >= text.length || text[from].isWhitespace()) return null
     val underscore = mark[0] == '_'
     if (underscore && start > 0 && text[start - 1].isLetterOrDigit()) return null
+    // Stars and underscores inside `code` don't count.
+    val code = CODE.findAll(text, from).map { it.range }.toList()
     var at = text.indexOf(mark, from + 1)
     while (at > 0) {
+        val inside = code.firstOrNull { at in it }
+        if (inside != null) {
+            at = text.indexOf(mark, inside.last + 1)
+            continue
+        }
         val after = text.getOrNull(at + mark.length)
         val single = mark.length == 1 && (after == mark[0] || text[at - 1] == mark[0])
         val inWord = underscore && after?.isLetterOrDigit() == true
@@ -210,5 +217,14 @@ private fun closing(text: String, start: Int, mark: String): Int? {
 /** Models can write any address, so only ones a browser or mail app handles are clickable. */
 private fun safeLink(url: String): String? =
     url.takeIf { listOf("https://", "http://", "mailto:").any { p -> it.startsWith(p, ignoreCase = true) } }
+
+private val CODE = Regex("(`+)(?!`).+?(?<!`)\\1(?!`)")
+
+/** Drops the punctuation that ends a sentence, but keeps a bracket that belongs, as in `/Mercury_(planet)`. */
+private fun trimUrl(url: String): String {
+    var out = url
+    while (out.last() in ".,;:!?*_" || (out.last() == ')' && out.count { it == ')' } > out.count { it == '(' })) out = out.dropLast(1)
+    return out
+}
 
 private const val MAX_DEPTH = 8

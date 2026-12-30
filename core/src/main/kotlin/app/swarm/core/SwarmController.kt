@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
@@ -59,16 +61,21 @@ class SwarmController(
 
     private val keys = ConcurrentHashMap<String, String>()
     private val replies = ConcurrentHashMap<String, Job>()
+    private val unsaved: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val disk = Mutex()
 
     init {
         scope.launch(Dispatchers.IO) {
             disk.withLock {
+                var problem: String? = null
                 val settings = store.loadSettings()
                 val chats = store.loadChats()
-                runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }.getOrNull()?.let(keys::putAll)
-                store.pruneFiles(chats.flatMap { c -> c.messages.flatMap { m -> m.attachments.map { it.id } } }.toSet())
-                mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet()) }
+                if (store.unreadable > 0) problem = "Some saved chats or settings couldn't be read. They're still on this device, but not shown."
+                runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }
+                    .onSuccess { it?.let(keys::putAll) }
+                    .onFailure { problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
+                runCatching { store.pruneFiles(chats.flatMap { c -> c.messages.flatMap { m -> m.attachments.map { it.id } } }.toSet()) }
+                mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
             }
         }
     }
@@ -91,7 +98,7 @@ class SwarmController(
     fun delete(id: String) {
         replies.remove(id)?.cancel()
         mutable.update { it.copy(chats = it.chats - id, openId = it.openId.takeIf { open -> open != id }) }
-        scope.launch(Dispatchers.IO) { disk.withLock { store.deleteChat(id) } }
+        scope.launch { guarded { store.deleteChat(id) } }
     }
 
     fun pickModel(ref: ModelRef) {
@@ -162,6 +169,7 @@ class SwarmController(
                 val left = current.messages.firstOrNull { it.id == reply.id && it.state == MessageState.STREAMING } ?: return@update s
                 s.copy(chats = s.chats + (current.id to current.replace(left.copy(state = MessageState.STOPPED, notice = "Stopped."))))
             }
+            scope.launch { save(started.id) }
         }
         mutable.update { it.copy(chats = it.chats + (started.id to started), openId = started.id, draftModel = null) }
         job.start()
@@ -179,9 +187,9 @@ class SwarmController(
                 mutable.update { s -> s.chats[chatId]?.let { s.copy(chats = s.chats + (chatId to it.replace(next))) } ?: s }
             }
         }
-        save(chatId)
         var finish: String? = null
         try {
+            save(chatId)
             val messages = withContext(Dispatchers.IO) { payload(state.value.settings.instructions, history) }
             coroutineScope {
                 // Redraw a few times a second, however fast the words arrive.
@@ -220,14 +228,32 @@ class SwarmController(
 
     private fun payload(instructions: String, history: List<Message>): List<JsonObject> = buildList {
         if (instructions.isNotBlank()) add(entry("system", instructions.trim()))
+        var size = 0L
+        // Questions that never got an answer join the next one: some models insist on strict turns.
+        val text = StringBuilder()
+        val images = mutableListOf<JsonObject>()
+        fun endTurn() {
+            if (images.isEmpty()) {
+                if (text.isNotEmpty()) add(entry("user", text.toString()))
+            } else {
+                val words = if (text.isBlank()) emptyList() else listOf(buildJsonObject { put("type", "text"); put("text", text.toString()) })
+                add(buildJsonObject { put("role", "user"); put("content", JsonArray(words + images)) })
+            }
+            text.clear()
+            images.clear()
+        }
         for (message in history) {
             if (message.role == Role.ASSISTANT) {
-                if (message.text.isNotBlank()) add(entry("assistant", message.text))
+                if (message.text.isNotBlank()) {
+                    endTurn()
+                    add(entry("assistant", message.text))
+                }
                 continue
             }
-            val text = StringBuilder()
-            val images = mutableListOf<JsonObject>()
+            if (text.isNotEmpty()) text.append("\n\n")
             for (file in message.attachments) {
+                size += file.size
+                if (size > MAX_TOTAL) throw ChatException("The files in this chat are over 24 MB together. Start a new chat for more.")
                 val bytes = store.readFile(file.id) ?: throw ChatException("\"${file.name}\" is no longer on this device.")
                 when (file.kind) {
                     AttachmentKind.TEXT -> text.append("File: ${file.name}\n\n${bytes.decodeToString()}\n\n---\n\n")
@@ -238,13 +264,8 @@ class SwarmController(
                 }
             }
             text.append(message.text)
-            if (images.isEmpty()) {
-                add(entry("user", text.toString()))
-            } else {
-                val words = if (text.isBlank()) emptyList() else listOf(buildJsonObject { put("type", "text"); put("text", text.toString()) })
-                add(buildJsonObject { put("role", "user"); put("content", JsonArray(words + images)) })
-            }
         }
+        endTurn()
     }
 
     private fun entry(role: String, text: String) = buildJsonObject { put("role", role); put("content", text) }
@@ -254,12 +275,18 @@ class SwarmController(
     /** Keeps a copy of a picked file, or throws a [ChatException] saying why it can't be sent. */
     suspend fun attach(name: String, mime: String?, bytes: ByteArray): Attachment = withContext(Dispatchers.IO) {
         val image = imageType(bytes)
-        when {
-            image != null && bytes.size > MAX_IMAGE -> throw ChatException("\"$name\" is over 20 MB.")
-            image != null -> store.addFile(name, image, bytes, AttachmentKind.IMAGE)
-            !isText(bytes) -> throw ChatException("Swarm can't read \"$name\" yet. Pictures, text and code work.")
-            bytes.size > MAX_TEXT -> throw ChatException("\"$name\" is over 1 MB of text, more than most models can take.")
-            else -> store.addFile(name, mime?.takeIf { it.startsWith("text/") } ?: "text/plain", bytes, AttachmentKind.TEXT)
+        try {
+            when {
+                image != null && bytes.size > MAX_IMAGE -> throw ChatException("\"$name\" is over 20 MB.")
+                image != null -> store.addFile(name, image, bytes, AttachmentKind.IMAGE)
+                !isText(bytes) -> throw ChatException("Swarm can't read \"$name\" yet. Pictures, text and code work.")
+                bytes.size > MAX_TEXT -> throw ChatException("\"$name\" is over 1 MB of text, more than most models can take.")
+                else -> store.addFile(name, mime?.takeIf { it.startsWith("text/") } ?: "text/plain", bytes, AttachmentKind.TEXT)
+            }
+        } catch (e: ChatException) {
+            throw e
+        } catch (e: IOException) {
+            throw ChatException("Couldn't save \"$name\" on this device. Is it full?", e)
         }
     }
 
@@ -275,12 +302,17 @@ class SwarmController(
     /**
      * Checks the provider answers, then saves it and returns its models. A null
      * [key] keeps the saved one, but only while the address stays the same, so a
-     * key can't be sent somewhere it wasn't meant for.
+     * key can't be sent somewhere it wasn't meant for. With [unlisted], a
+     * provider that doesn't list its models is saved too.
      */
-    suspend fun saveProvider(provider: Provider, key: String?): List<String> {
+    suspend fun saveProvider(provider: Provider, key: String?, unlisted: Boolean = false): List<String> {
         val before = state.value.settings.providers.firstOrNull { it.id == provider.id }
         val use = key?.trim() ?: keys[provider.id]?.takeIf { before?.baseUrl == provider.baseUrl }
-        val models = client.models(provider, use)
+        val models = try {
+            client.models(provider, use)
+        } catch (e: NoModelListException) {
+            if (unlisted) emptyList() else throw e
+        }
         if (use.isNullOrEmpty()) keys.remove(provider.id) else keys[provider.id] = use
         mutable.update { s ->
             val known = s.settings.providers.any { it.id == provider.id }
@@ -316,6 +348,17 @@ class SwarmController(
         saveSettings()
     }
 
+    /** Stops any replies and saves everything, before the app closes. */
+    suspend fun close() {
+        val running = replies.values.toList()
+        val chats = replies.keys.toList()
+        running.forEach { it.cancelAndJoin() }
+        chats.forEach { save(it) }
+        guarded { store.saveSettings(state.value.settings) }
+        // Anything queued before this has had its turn once the last write is done.
+        unsaved.toList().forEach { save(it) }
+    }
+
     fun dismissAlert() = mutable.update { it.copy(alert = null) }
 
     private fun alert(text: String): Boolean {
@@ -327,10 +370,14 @@ class SwarmController(
 
     private fun change(id: String, edit: (Conversation) -> Conversation) {
         mutable.update { s -> s.chats[id]?.let { s.copy(chats = s.chats + (id to edit(it))) } ?: s }
+        unsaved += id
         scope.launch { save(id) }
     }
 
-    private suspend fun save(id: String) = guarded { state.value.chats[id]?.let(store::saveChat) }
+    private suspend fun save(id: String) = guarded {
+        unsaved -= id
+        state.value.chats[id]?.let(store::saveChat)
+    }
 
     private fun saveSettings() {
         scope.launch { guarded { store.saveSettings(state.value.settings) } }
@@ -350,6 +397,7 @@ class SwarmController(
         private const val REDRAW_MS = 60L
         private const val SAVE_EVERY = 50
         private const val MAX_IMAGE = 20 * 1024 * 1024
+        private const val MAX_TOTAL = 24L * 1024 * 1024
         private const val MAX_TEXT = 1024 * 1024
         /** Nothing bigger can be attached, so pickers needn't read it. */
         const val MAX_FILE = MAX_IMAGE.toLong()

@@ -14,6 +14,8 @@ import app.swarm.ui.SwarmTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.Dimension
 import java.io.File
 import java.io.RandomAccessFile
@@ -31,8 +33,8 @@ fun main() {
         exitProcess(0)
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir), DpapiSecretStore(File(dataDir, "keys.bin")), scope)
-    application {
+    val swarm = SwarmController(ChatStore(dataDir), secretStore(File(dataDir, "keys.bin")), scope)
+    application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         Window(
             onCloseRequest = ::exitApplication,
@@ -44,5 +46,8 @@ fun main() {
             SwarmTheme { SwarmApp(swarm, platform) }
         }
     }
+    // The window is gone by now; give a last reply or rename time to be saved.
+    runBlocking { withTimeoutOrNull(5_000) { swarm.close() } }
     lock.release()
+    exitProcess(0)
 }

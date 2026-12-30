@@ -12,8 +12,8 @@ interface Platform {
     /** A keyboard and mouse: Enter sends, Shift+Enter starts a new line. */
     val isDesktop: Boolean
 
-    /** Empty when nothing was picked. Files over the size limit throw a ChatException. */
-    suspend fun pickFiles(): List<PickedFile>
+    /** Hands over each picked file in turn, so only one is in memory. Throws a ChatException if one can't be used. */
+    suspend fun pickFiles(each: suspend (PickedFile) -> Unit)
 
     fun openUrl(url: String)
 

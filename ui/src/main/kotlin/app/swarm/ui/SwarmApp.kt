@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,6 +71,8 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val messages = remember { SnackbarHostState() }
+    // What's typed in each chat, kept while moving around the app. "" is the new chat.
+    val drafts = remember { mutableStateMapOf<String, Draft>() }
     var settings by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.alert) {
@@ -94,7 +97,7 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 if (settings) {
                     SettingsScreen(state, swarm, platform, onClose = { settings = false })
                 } else {
-                    ChatScreen(state, swarm, platform, onMenu = if (wide) null else ({ scope.launch { drawer.open() } }), onSettings = { settings = true })
+                    ChatScreen(state, swarm, platform, drafts, onMenu = if (wide) null else ({ scope.launch { drawer.open() } }), onSettings = { settings = true })
                 }
             }
             platform.OnBack(settings) { settings = false }

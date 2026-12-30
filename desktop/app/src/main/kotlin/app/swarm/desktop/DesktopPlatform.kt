@@ -21,13 +21,13 @@ class DesktopPlatform : Platform {
     override val version: String = System.getProperty("swarm.version", "dev")
     override val isDesktop = true
 
-    override suspend fun pickFiles(): List<PickedFile> {
+    override suspend fun pickFiles(each: suspend (PickedFile) -> Unit) {
         // Windows' own dialog. It pumps events, so the window stays alive behind it.
         val dialog = FileDialog(null as Frame?, "Attach files", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }
         val files = dialog.files.toList()
         dialog.dispose()
-        return withContext(Dispatchers.IO) {
-            files.map { file ->
+        files.forEach { file ->
+            val picked = withContext(Dispatchers.IO) {
                 if (file.length() > SwarmController.MAX_FILE) throw ChatException("\"${file.name}\" is over 20 MB.")
                 try {
                     PickedFile(file.name, null, file.readBytes())
@@ -35,6 +35,7 @@ class DesktopPlatform : Platform {
                     throw ChatException("Couldn't open \"${file.name}\".", e)
                 }
             }
+            each(picked)
         }
     }
 

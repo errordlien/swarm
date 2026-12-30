@@ -28,7 +28,10 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 /** Something went wrong, with a message written for the person. */
-class ChatException(message: String, cause: Throwable? = null) : IOException(message, cause)
+open class ChatException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** The address may be fine for chatting, but it doesn't list its models. */
+class NoModelListException : ChatException("Something answered, but it didn't list any models. If the address is right, save it anyway and type a model's name when you pick one.")
 
 sealed interface ChatEvent {
     data class Text(val text: String) : ChatEvent
@@ -54,10 +57,9 @@ class ChatClient(
                 if (!key.isNullOrBlank()) header("x-api-key", key).removeHeader("Authorization")
             }
         }.build()
-        val events = exchange(request) { response, emit ->
-            val root = parse(response.body.string()) ?: throw ChatException("That address answered, but not like an AI server.")
-            val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray
-                ?: throw ChatException("That address answered, but didn't list any models.")
+        val events = exchange(request, missing = ::NoModelListException) { response, emit ->
+            val root = parse(response.body.string())
+            val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray ?: throw NoModelListException()
             data.forEach { item -> (item as? JsonObject)?.string("id")?.let(emit) }
         }.toList()
         return events.distinct().sortedBy { it.lowercase() }
@@ -72,7 +74,7 @@ class ChatClient(
         val request = request("${provider.baseUrl}/chat/completions", key)
             .header("Accept", "text/event-stream")
             .post(body).build()
-        return exchange(request, ::readReply)
+        return exchange(request, read = ::readReply)
     }
 
     private fun readReply(response: Response, emit: (ChatEvent) -> Unit) {
@@ -134,11 +136,12 @@ class ChatClient(
     }
 
     /** Runs a call off the main thread. Stopping the collector drops the connection straight away. */
-    private fun <T : Any> exchange(request: Request, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
+    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
         val call = http.newCall(request)
         launch(Dispatchers.IO) {
             try {
                 call.execute().use { response ->
+                    if (missing != null && response.code in setOf(404, 405, 501)) throw missing()
                     if (!response.isSuccessful) throw failure(response)
                     read(response) { trySendBlocking(it) }
                 }

@@ -13,6 +13,7 @@ class CoreTest {
         assertEquals("https://api.openai.com/v1", normaliseBaseUrl("https://api.openai.com/v1/chat/completions"))
         assertEquals("https://openrouter.ai/api/v1", normaliseBaseUrl("openrouter.ai/api/v1"))
         assertEquals("http://[::1]:80/v1", normaliseBaseUrl("[::1]:80"))
+        assertEquals("http://my_pc:11434/v1", normaliseBaseUrl("my_pc:11434"))
         listOf("", "ftp://x.com", "https://key@x.com", "https://x.com/v1?key=1", "not a url").forEach { assertNull(it, normaliseBaseUrl(it)) }
     }
 
@@ -69,6 +70,10 @@ class CoreTest {
         assertEquals(listOf(Span("site", link = "https://a.com/x_y")), parseInline("[site](https://a.com/x_y)"))
         assertEquals(listOf(Span("bad")), parseInline("[bad](javascript:alert)"))
         assertEquals(listOf(Span("See "), Span("https://a.com/b", link = "https://a.com/b"), Span(".")), parseInline("See https://a.com/b."))
+        val planet = "https://en.wikipedia.org/wiki/Mercury_(planet)"
+        assertEquals(listOf(Span("Mercury", link = planet)), parseInline("[Mercury]($planet)"))
+        assertEquals(listOf(Span("("), Span(planet, link = planet), Span(")")), parseInline("($planet)"))
+        assertEquals(listOf(Span("Run ", bold = true), Span("src/**/*.kt", bold = true, code = true)), parseInline("**Run `src/**/*.kt`**"))
     }
 
     @Test fun `never loses text or hangs on odd input`() {

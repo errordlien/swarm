@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
+import app.swarm.core.NoModelListException
 import app.swarm.core.Provider
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -94,6 +95,7 @@ private fun ProviderDialog(existing: Provider?, hasKey: Boolean, swarm: SwarmCon
     var key by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var unlisted by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     val url = normaliseBaseUrl(address)
     AlertDialog(
@@ -104,16 +106,17 @@ private fun ProviderDialog(existing: Provider?, hasKey: Boolean, swarm: SwarmCon
                 if (existing == null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         providerPresets.forEach { preset ->
-                            AssistChip({ name = preset.name; address = preset.baseUrl; hint = preset.hint; problem = null }, { Text(preset.name) })
+                            AssistChip({ name = preset.name; address = preset.baseUrl; unlisted = false; hint = preset.hint; problem = null }, { Text(preset.name) })
                         }
                     }
                 }
                 hint?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
                 OutlinedTextField(
-                    address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
+                    address, { address = it; unlisted = false }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
                     placeholder = { Text("192.168.1.20:11434") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                 )
+                if (url == null && address.isNotBlank()) Text("Type an address like 192.168.1.20:11434 or https://example.com/v1, with no key or question mark in it.", style = MaterialTheme.typography.bodyMedium)
                 val sameAddress = url == existing?.baseUrl
                 OutlinedTextField(
                     key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
@@ -133,15 +136,16 @@ private fun ProviderDialog(existing: Provider?, hasKey: Boolean, swarm: SwarmCon
                 scope.launch {
                     try {
                         val provider = Provider(existing?.id ?: app.swarm.core.newId(), name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }, url!!)
-                        swarm.saveProvider(provider, key.ifBlank { null })
+                        swarm.saveProvider(provider, key.ifBlank { null }, unlisted)
                         onClose()
                     } catch (e: ChatException) {
                         problem = e.message
+                        unlisted = e is NoModelListException
                     } finally {
                         checking = false
                     }
                 }
-            }) { Text(if (checking) "Checking…" else "Check and save") }
+            }) { Text(if (checking) "Checking…" else if (unlisted) "Save anyway" else "Check and save") }
         },
         dismissButton = { TextButton(onClose) { Text("Cancel") } },
     )

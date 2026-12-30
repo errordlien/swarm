@@ -118,6 +118,48 @@ class SwarmControllerTest {
         other.close()
     }
 
+    @Test fun `joins an unanswered question to the next one`() = runBlocking {
+        server.enqueue(MockResponse(code = 500)); server.enqueue(sse("ok"))
+        swarm.send("First"); swarm.settled()
+        swarm.send("Second"); swarm.settled()
+        server.takeRequest()
+        val sent = server.takeRequest().body!!.utf8()
+        assertTrue(sent, sent.contains("First\\n\\nSecond"))
+    }
+
+    @Test fun `saves a provider without a model list only when told to`() = runBlocking {
+        val bare = Provider(name = "Bare", baseUrl = server.url("/bare").toString())
+        server.enqueue(MockResponse(code = 404)); server.enqueue(MockResponse(code = 404))
+        assertTrue(runCatching { swarm.saveProvider(bare, null) }.exceptionOrNull() is NoModelListException)
+        assertEquals(1, swarm.state.value.settings.providers.size)
+        assertTrue(swarm.saveProvider(bare, null, unlisted = true).isEmpty())
+        assertEquals(2, swarm.state.value.settings.providers.size)
+    }
+
+    @Test fun `saves a reply cut short by closing`() = runBlocking {
+        val body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n" + ": wait\n\n".repeat(500)
+        server.enqueue(MockResponse.Builder().body(body).throttleBody(64, 300, TimeUnit.MILLISECONDS).build())
+        swarm.send("Hi")
+        swarm.until { it.open?.path()?.last()?.text == "partial" }
+        swarm.close()
+        val last = ChatStore(folder.root).loadChats().single().path().last()
+        assertEquals("partial" to MessageState.STOPPED, last.text to last.state)
+    }
+
+    @Test fun `keeps keys it couldn't read`() {
+        val file = File(folder.root, "keys")
+        class Fake(var broken: Boolean) : EncryptedFile(file) {
+            override fun encrypt(plain: ByteArray) = plain
+            override fun decrypt(sealed: ByteArray) = if (broken) error("locked") else sealed
+        }
+        Fake(false).write("old")
+        val store = Fake(true)
+        assertTrue(runCatching { store.read() }.isFailure)
+        store.write("new")
+        assertEquals("old", File(folder.root, "keys.unreadable").readText())
+        assertEquals("new", Fake(false).read())
+    }
+
     @Test fun `sets damaged files aside`() {
         File(folder.root, "chats/bad.json").writeText("{oops")
         assertTrue(ChatStore(folder.root).loadChats().isEmpty())

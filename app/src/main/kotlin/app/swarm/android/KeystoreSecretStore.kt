@@ -3,9 +3,8 @@ package app.swarm.android
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import app.swarm.core.SecretStore
+import app.swarm.core.EncryptedFile
 import java.io.File
-import java.io.IOException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -13,23 +12,17 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** API keys, encrypted with a key that never leaves the Android Keystore. File: 12-byte IV, then the rest. */
-class KeystoreSecretStore(context: Context) : SecretStore {
-    private val file = File(context.noBackupFilesDir, "keys.bin")
-
-    override fun read(): String? {
-        if (!file.isFile) return null
-        val bytes = file.readBytes()
+class KeystoreSecretStore(context: Context) : EncryptedFile(File(context.noBackupFilesDir, "keys.bin")) {
+    override fun decrypt(sealed: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, IV_LENGTH))
-        return cipher.doFinal(bytes, IV_LENGTH, bytes.size - IV_LENGTH).decodeToString()
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 0, IV_LENGTH))
+        return cipher.doFinal(sealed, IV_LENGTH, sealed.size - IV_LENGTH)
     }
 
-    override fun write(text: String) {
+    override fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        val temp = File(file.path + ".tmp")
-        temp.writeBytes(cipher.iv + cipher.doFinal(text.encodeToByteArray()))
-        if (!temp.renameTo(file)) throw IOException("couldn't replace the saved keys")
+        return cipher.iv + cipher.doFinal(plain)
     }
 
     private fun key(): SecretKey {
