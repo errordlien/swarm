@@ -1,0 +1,195 @@
+package app.swarm.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.swarm.core.Conversation
+import app.swarm.core.SwarmController
+import app.swarm.core.SwarmState
+import app.swarm.core.searchChats
+import kotlinx.coroutines.launch
+
+@Composable
+fun SwarmApp(swarm: SwarmController, platform: Platform) {
+    val state by swarm.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val messages = remember { SnackbarHostState() }
+    var settings by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.alert) {
+        state.alert?.let {
+            swarm.dismissAlert()
+            // Its own scope, or dismissing the alert would take the message away with it.
+            scope.launch { messages.showSnackbar(it) }
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+            val wide = maxWidth >= 840.dp
+            if (!state.loaded) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+                return@BoxWithConstraints
+            }
+            val sidebar: @Composable () -> Unit = {
+                Sidebar(state, swarm, onSettings = { settings = true; scope.launch { drawer.close() } }, onOpened = { settings = false; scope.launch { drawer.close() } })
+            }
+            val content: @Composable () -> Unit = {
+                if (settings) {
+                    SettingsScreen(state, swarm, platform, onClose = { settings = false })
+                } else {
+                    ChatScreen(state, swarm, platform, onMenu = if (wide) null else ({ scope.launch { drawer.open() } }), onSettings = { settings = true })
+                }
+            }
+            platform.OnBack(settings) { settings = false }
+            if (wide) {
+                Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.width(300.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) { sidebar() }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box(Modifier.weight(1f)) { content() }
+                }
+            } else {
+                ModalNavigationDrawer(
+                    drawerState = drawer,
+                    drawerContent = { ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow, windowInsets = WindowInsets(0, 0, 0, 0)) { sidebar() } },
+                    content = content,
+                )
+                platform.OnBack(drawer.isOpen) { scope.launch { drawer.close() } }
+            }
+            SnackbarHost(messages, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
+        }
+    }
+}
+
+@Composable
+private fun Sidebar(state: SwarmState, swarm: SwarmController, onSettings: () -> Unit, onOpened: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val hits = remember(state.chats, query) { searchChats(state.chats.values.toList(), query) }
+    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Swarm", Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            IconButton(onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
+        }
+        FilledTonalButton({ swarm.open(null); onOpened() }, Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.Add, null)
+            Text("New chat", Modifier.padding(start = 8.dp))
+        }
+        OutlinedTextField(
+            query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search chats") },
+            leadingIcon = { Icon(Icons.Outlined.Search, null) }, shape = RoundedCornerShape(24.dp),
+        )
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (query.isBlank()) {
+                items(state.list, key = { it.id }) { chat ->
+                    ChatRow(chat, chat.id == state.openId, null, swarm) { swarm.open(chat.id); onOpened() }
+                }
+            } else {
+                if (hits.isEmpty()) item { Text("Nothing found", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                items(hits, key = { it.chat.id }) { hit ->
+                    ChatRow(hit.chat, hit.chat.id == state.openId, hit.snippet, swarm) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, swarm: SwarmController, onClick: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable(onClick = onClick).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            if (snippet != null) Text(snippet, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Box {
+            IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "Options for ${chat.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Rename") }, { menu = false; renaming = true })
+                DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = true })
+            }
+        }
+    }
+    if (renaming) {
+        var title by remember { mutableStateOf(chat.title) }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Rename chat") },
+            text = { OutlinedTextField(title, { title = it }, singleLine = true) },
+            confirmButton = { TextButton({ swarm.rename(chat.id, title); renaming = false }, enabled = title.isNotBlank()) { Text("Save") } },
+            dismissButton = { TextButton({ renaming = false }) { Text("Cancel") } },
+        )
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete this chat?") },
+            text = { Text("\"${chat.title}\" will be gone from this device for good.") },
+            confirmButton = { TextButton({ swarm.delete(chat.id); deleting = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
+        )
+    }
+}

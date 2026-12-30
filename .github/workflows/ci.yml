@@ -1,0 +1,67 @@
+name: CI
+
+# Builds that a person can install are kept for a week under each run.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic  # the open-source one; the default is proprietary
+      - name: Accept Android SDK licences
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      # The release build is unsigned, but catches anything shrinking breaks.
+      - name: Tests, lint and APKs
+        run: ./gradlew :core:test :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace -Pswarm.version=0.0.1-ci.${{ github.run_number }} -Pswarm.versionCode=${{ github.run_number }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swarm-android-debug
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
+      - name: Tests and installer
+        shell: bash
+        run: ./gradlew -p desktop :core:test :app:test :app:packageMsi --stacktrace -Pswarm.version=0.0.1-ci.${{ github.run_number }} -Pswarm.build=${{ github.run_number }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swarm-windows
+          path: desktop/app/build/compose/binaries/main/msi/*.msi
+          retention-days: 7
+      # The daemon keeps files in ~/.gradle locked, and Windows then refuses to
+      # let the cache be saved.
+      - name: Stop Gradle so its cache can be saved
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: ./gradlew --stop
