@@ -16,7 +16,7 @@ internal interface BuiltIn {
     suspend fun call(access: String?, tool: String, args: JsonObject): ToolResult
 }
 
-internal fun builtIns(http: OkHttpClient): Map<String, BuiltIn> = mapOf(Microsoft365.URL to Microsoft365(http), TerraformRegistry.URL to TerraformRegistry(http))
+internal fun builtIns(http: OkHttpClient, pdf: PdfTools?): Map<String, BuiltIn> = mapOf(Microsoft365.URL to Microsoft365(http, pdf = pdf), TerraformRegistry.URL to TerraformRegistry(http))
 
 /** Long text a piece at a time, from the `start` the model asks for, so no part of it is out of reach. */
 internal fun piece(text: String, args: JsonObject): ToolResult {

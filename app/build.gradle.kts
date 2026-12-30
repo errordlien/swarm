@@ -73,6 +73,11 @@ dependencies {
     implementation(libs.matrix.crypto.android)
     // Post-quantum key exchange for everything else.
     implementation(libs.conscrypt.android)
+    // Reads and makes PDFs.
+    implementation(libs.pdfbox.android) {
+        // An older copy of the Bouncy Castle that :core brings, under another name.
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)

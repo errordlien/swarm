@@ -31,6 +31,9 @@ interface Platform {
     /** Asks where to keep a file, and writes it there, even if whoever asked has gone by then. Throws a ChatException if that fails while they're still waiting. */
     suspend fun saveFile(name: String, bytes: ByteArray)
 
+    /** Opens a file a tool made in whatever app shows that kind. Throws a ChatException if nothing does. */
+    suspend fun openFile(name: String, mime: String, bytes: ByteArray)
+
     /** Whether [Page] works. If not, [openPage] does. */
     val showsPages: Boolean
 
@@ -43,8 +46,8 @@ interface Platform {
 
     fun copy(text: String)
 
-    /** Null when the picture is damaged. */
-    fun decodeImage(bytes: ByteArray): ImageBitmap?
+    /** Null when the picture is damaged. It may be made smaller, but its short side stays at least [side] pixels, if it was. */
+    fun decodeImage(bytes: ByteArray, side: Int = 400): ImageBitmap?
 
     /** Android's back gesture. Does nothing on Windows. */
     @Composable

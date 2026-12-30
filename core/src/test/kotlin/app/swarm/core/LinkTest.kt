@@ -131,6 +131,25 @@ class LinkTest {
         Unit
     }
 
+    @Test fun `brings back files made on the other device`() = runBlocking {
+        val (phone, pc) = pair()
+        // So the only way for it to come is with the reply.
+        pc.swarm.syncChats(pc.swarm.state.value.settings.devices.single().id, false)
+        val args = kotlinx.serialization.json.JsonPrimitive("{\"file_name\":\"note.docx\",\"markdown\":\"# Milk\"}")
+        model.enqueue(MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"make_document\",\"arguments\":$args}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+        model.enqueue(sse("done"))
+        phone.swarm.send("Make it")
+        val file = phone.settled().files.single()
+        assertEquals("note.docx" to AttachmentKind.FILE, file.name to file.kind)
+        phone.until { it.arrived > 0 }
+        assertEquals("# Milk", documentText(file.name, phone.swarm.file(file.id)!!, null))
+        // The next question about it sends the file along, or finds it's there.
+        model.takeRequest(); model.takeRequest()
+        model.enqueue(sse("ok"))
+        phone.swarm.send("Thanks")
+        assertEquals("ok", phone.settled().text)
+    }
+
     @Test fun `carries on when the line drops or the phone closes`() = runBlocking {
         val (phone, pc) = pair()
         model.enqueue(slow("start"))

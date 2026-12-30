@@ -126,6 +126,26 @@ class SwarmControllerTest {
         assertTrue("two.txt" in server.takeRequest().body!!.utf8())
     }
 
+    @Test fun `reads documents and keeps the ones it makes`() = runBlocking {
+        val made = makeTools(null, ChatFiles(emptyList()) { null }).first { it.name == "make_document" }
+        val bytes = made.run(parse("""{"file_name":"in.docx","markdown":"Buy eggs"}""") as kotlinx.serialization.json.JsonObject).files.single().bytes
+        val file = swarm.attach("in.docx", null, bytes)
+        assertEquals(AttachmentKind.FILE, file.kind)
+        val e = runCatching { swarm.attach("old.doc", null, byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0, 0, 0, 0, 0)) }.exceptionOrNull()
+        assertTrue(e!!.message!!.contains("before 2007"))
+        server.enqueue(calls("make_spreadsheet" to """{"file_name":"list","sheets":[{"name":"a","rows":[["Eggs"]]}]}"""))
+        server.enqueue(sse("there"))
+        swarm.send("Put it in a sheet", listOf(file))
+        val reply = swarm.settled().open!!.path().last()
+        assertEquals("list.xlsx", reply.files.single().name)
+        assertTrue("File: in.docx\\n\\nBuy eggs" in server.takeRequest().body!!.utf8())
+        // Kept through a restart, which clears out what no chat uses.
+        withTimeout(5_000) { while (runCatching { "list.xlsx" in File(folder.root, "chats").listFiles()!!.single().readText() }.getOrDefault(false).not()) kotlinx.coroutines.delay(20) }
+        val again = create()
+        again.until { it.loaded }
+        assertTrue(documentText("list.xlsx", again.file(reply.files.single().id)!!, null)!!.contains("A1: Eggs"))
+    }
+
     @Test fun `stops while asking`() = runBlocking {
         swarm.workIn(folder.newFolder("work").path)
         server.enqueue(calls("run_command" to "{\"command\":\"echo hi\"}"))
@@ -313,8 +333,9 @@ class SwarmControllerTest {
     }
 
     @Test fun `stops a slow reply and keeps what arrived`() = runBlocking {
-        val body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n" + ": wait\n\n".repeat(500)
-        server.enqueue(MockResponse.Builder().body(body).throttleBody(64, 300, TimeUnit.MILLISECONDS).build())
+        val body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n" + ": wait\n\n".repeat(64_000)
+        // It takes the request in at this pace too, tools and all.
+        server.enqueue(MockResponse.Builder().body(body).throttleBody(8192, 300, TimeUnit.MILLISECONDS).build())
         swarm.send("Hi")
         swarm.until { it.open?.path()?.last()?.text == "partial" }
         assertFalse("one reply at a time", swarm.send("Again"))
@@ -371,8 +392,9 @@ class SwarmControllerTest {
     }
 
     @Test fun `saves a reply cut short by closing`() = runBlocking {
-        val body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n" + ": wait\n\n".repeat(500)
-        server.enqueue(MockResponse.Builder().body(body).throttleBody(64, 300, TimeUnit.MILLISECONDS).build())
+        val body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n" + ": wait\n\n".repeat(64_000)
+        // It takes the request in at this pace too, tools and all.
+        server.enqueue(MockResponse.Builder().body(body).throttleBody(8192, 300, TimeUnit.MILLISECONDS).build())
         swarm.send("Hi")
         swarm.until { it.open?.path()?.last()?.text == "partial" }
         swarm.close()

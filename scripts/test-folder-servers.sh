@@ -54,6 +54,8 @@ PidFile $dir/sshd.pid
 Subsystem sftp internal-sftp
 LogLevel DEBUG1
 EOF
+# The test reads what was agreed on, and sshd only lets root see a log it made.
+install -m 644 /dev/null "$dir/sshd.log"
 "$(command -v sshd || echo /usr/sbin/sshd)" -f "$dir/sshd_config" -E "$dir/sshd.log"
 cat > "$dir/dav.yaml" <<EOF
 host: 127.0.0.1
