@@ -8,6 +8,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.swarm.core.ChatStore
+import app.swarm.core.PdfBox
 import app.swarm.core.SwarmController
 import app.swarm.core.computerTools
 import app.swarm.ui.SwarmApp
@@ -46,7 +47,7 @@ fun main() {
     }
     clearPages()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools, usualName = System.getenv("COMPUTERNAME") ?: "My PC")
+    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools, usualName = System.getenv("COMPUTERNAME") ?: "My PC", pdf = PdfBox)
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         Window(

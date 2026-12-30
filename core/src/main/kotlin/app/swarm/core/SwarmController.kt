@@ -69,6 +69,8 @@ data class SwarmState(
     val sync: SyncStatus = SyncStatus(),
     val serverChats: ServerChatsStatus = ServerChatsStatus(),
     val trust: DeviceTrustStatus = DeviceTrustStatus(),
+    /** Goes up when a file that was still missing has come, so the screen looks again. */
+    val arrived: Int = 0,
     /** Something to tell the person once. */
     val alert: String? = null,
 ) {
@@ -119,6 +121,7 @@ class SwarmController(
     private val network: Network = Network.Everywhere,
     /** Shorter in tests. */
     second: Long = 1_000,
+    private val pdf: PdfTools? = null,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -129,7 +132,8 @@ class SwarmController(
     private val disk = Mutex()
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, pdf)
+    private val documents = Documents(store, pdf)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
@@ -154,7 +158,7 @@ class SwarmController(
                 runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
-                runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
+                runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
@@ -229,9 +233,13 @@ class SwarmController(
 
     /** Keeps a picked file for [project], or throws a [ChatException] saying why it can't go in. */
     suspend fun attachTo(project: Project, name: String, mime: String?, bytes: ByteArray): Attachment {
-        if (imageType(bytes) != null) throw ChatException("\"$name\" is a picture. Projects take text and code for now.")
+        if (imageType(bytes) != null) throw ChatException("\"$name\" is a picture. Projects take documents, text and code.")
         val file = attach(name, mime, bytes)
-        if ((project.files + file).distinctBy { it.id }.sumOf { it.size } > MAX_PROJECT) throw ChatException("With \"$name\", this project's files would be over 2 MB, more than most models can take.")
+        val sizes = withContext(Dispatchers.IO) {
+            (project.files + file).distinctBy { it.id }.map { if (it.kind != AttachmentKind.FILE) it.size else runCatching { documents.read(it).text.length.toLong() }.getOrDefault(0) }
+        }
+        if (sizes.last() == 0L) throw ChatException("There are no words to read in \"$name\". If it's a scan, attach it to a chat instead.")
+        if (sizes.sum() > MAX_PROJECT) throw ChatException("With \"$name\", this project's files would be over 2 MB, more than most models can take.")
         return file
     }
 
@@ -247,8 +255,9 @@ class SwarmController(
                 add("This chat is part of the person's project \"${project.name}\".")
                 add(project.instructions)
                 project.files.forEach { file ->
-                    val bytes = store.readFile(file.id) ?: throw ChatException("The project's file \"${file.name}\" hasn't reached this device yet. Open Swarm on the device you added it on.")
-                    add("Project file: ${file.name}\n\n${bytes.decodeToString()}\n\n---")
+                    if (!store.hasFile(file.id)) throw ChatException("The project's file \"${file.name}\" hasn't reached this device yet. Open Swarm on the device you added it on.")
+                    val text = if (file.kind == AttachmentKind.FILE) documents.read(file).text else store.readFile(file.id)?.decodeToString().orEmpty()
+                    add("Project file: ${file.name}\n\n$text\n\n---")
                 }
             }.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
         }
@@ -364,7 +373,7 @@ class SwarmController(
         mutable.update { it.copy(chats = it.chats + (started.id to started), openId = started.id, draftModel = null, draftFolder = null) }
         val project = state.value.project(started.projectId)
         suspend fun prepare(): String? = try {
-            links.bring(history.flatMap { it.attachments } + project?.files.orEmpty())
+            links.bring(history.flatMap { it.files } + project?.files.orEmpty())
             instructions(settings.instructions, project)
         } catch (e: Exception) {
             if (stopped(e)) throw e
@@ -512,6 +521,7 @@ class SwarmController(
         private val waiting: MutableSet<String> = ConcurrentHashMap.newKeySet()
         private val turns = ConcurrentHashMap<String, Mutex>()
         private val fetching = Mutex()
+        private val collecting: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
         fun launch(action: suspend () -> Unit) {
             scope.launch { try { action() } catch (e: ChatException) { alert(e.message!!) } }
@@ -766,10 +776,10 @@ class SwarmController(
                                 when (val told = wire.told()) {
                                     is Told.Need -> told.files.forEach { file ->
                                         // Only what this chat was going to send anyway.
-                                        if (run?.history.orEmpty().none { m -> m.attachments.any { it.id == file } }) throw GoneException("That device asked for a file it shouldn't.")
+                                        if (run?.history.orEmpty().none { m -> m.files.any { it.id == file } }) throw GoneException("That device asked for a file it shouldn't.")
                                         wire.send(store.readFile(file) ?: throw GoneException("An attached file is no longer on this device."))
                                     }
-                                    is Told.Now -> { accepted = true; tries = 0; put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps, state = told.message.state, notice = told.message.notice)) }
+                                    is Told.Now -> { accepted = true; tries = 0; collect(id, told.message); put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps, state = told.message.state, notice = told.message.notice)) }
                                     is Told.More -> put(last.copy(text = last.text + told.text, reasoning = last.reasoning + told.reasoning))
                                     is Told.No -> throw GoneException(told.reason)
                                     is Told.Hi, is Told.Differ, Told.Ok -> Unit
@@ -801,6 +811,27 @@ class SwarmController(
             }
         }
 
+        /** Files the other device's tools made, while it still has them to give. */
+        private fun collect(device: String, reply: Message) = reply.files.filter { !store.hasFile(it.id) && collecting.add(it.id) }.forEach { file ->
+            scope.launch {
+                try {
+                    val ticket = device(device)?.ticket ?: return@launch
+                    val bytes = link().call(device, ticket) { wire ->
+                        wire.send(Ask.Made(reply.id, file.id))
+                        wire.end()
+                        if (wire.told() == Told.Ok) wire.read(MAX_FILE.toInt()) else null
+                    }
+                    if (bytes != null) withContext(Dispatchers.IO) { store.putFile(file.id, bytes) }
+                    mutable.update { it.copy(arrived = it.arrived + 1) }
+                } catch (e: Exception) {
+                    if (stopped(e)) throw e
+                } finally {
+                    // The next time the reply changes, or it's looked at, is another try.
+                    collecting -= file.id
+                }
+            }
+        }
+
         fun networkChanged() { link?.networkChanged() }
 
         suspend fun stop() { link?.stop() }
@@ -824,7 +855,9 @@ class SwarmController(
             when {
                 image != null && bytes.size > MAX_IMAGE -> throw ChatException("\"$name\" is over 20 MB.")
                 image != null -> store.addFile(name, image, bytes, AttachmentKind.IMAGE)
-                !isText(bytes) -> throw ChatException("Swarm can't read \"$name\" yet. Pictures, text and code work.")
+                documentKind(bytes) != null -> store.addFile(name, documentKind(bytes)!!.mime, bytes, AttachmentKind.FILE).also { documents.read(it) }
+                isOldOffice(bytes) -> throw ChatException("\"$name\" is in the format Office used before 2007, or has a password. Save it as .docx, .xlsx or .pptx without one, and attach that.")
+                !isText(bytes) -> throw ChatException("Swarm can't read \"$name\". Pictures, PDFs, Word, Excel, PowerPoint, text and code work.")
                 bytes.size > MAX_TEXT -> throw ChatException("\"$name\" is over 1 MB of text, more than most models can take.")
                 else -> store.addFile(name, mime?.takeIf { it.startsWith("text/") } ?: "text/plain", bytes, AttachmentKind.TEXT)
             }
@@ -1165,7 +1198,7 @@ class SwarmController(
         private val KEYS = MapSerializer(String.serializer(), String.serializer())
         const val MAX_TOOLS = Engine.MAX_TOOLS
         private const val MAX_IMAGE = 20 * 1024 * 1024
-        private const val MAX_TEXT = 1024 * 1024
+        internal const val MAX_TEXT = 1024 * 1024
         private const val MAX_PROJECT = 2 * 1024 * 1024
         /** Nothing bigger can be attached, so pickers needn't read it. */
         const val MAX_FILE = MAX_IMAGE.toLong()
@@ -1201,7 +1234,10 @@ class SwarmController(
             }
         }
 
-        private fun isText(bytes: ByteArray): Boolean = bytes.none { it == 0.toByte() } &&
+        /** Also what a file with a password looks like. */
+        private fun isOldOffice(b: ByteArray) = b.size > 8 && b[0] == 0xD0.toByte() && b[1] == 0xCF.toByte() && b[2] == 0x11.toByte() && b[3] == 0xE0.toByte()
+
+        internal fun isText(bytes: ByteArray): Boolean = bytes.none { it == 0.toByte() } &&
             runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }.isSuccess
     }
 }

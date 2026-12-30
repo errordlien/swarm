@@ -19,6 +19,9 @@ iroh = "2.0.0"
 matrixCrypto = "26.12.17"
 zxing = "3.6.0"
 conscrypt = "2.10.0"
+pdfbox = "3.0.8"
+# The last there is. It's only for reading and drawing PDFs on Android, where the one above can't run.
+pdfboxAndroid = "2.0.27.0"
 junit = "4.13.2"
 
 [libraries]
@@ -44,6 +47,8 @@ conscrypt-openjdk = { module = "org.conscrypt:conscrypt-openjdk-uber", version.r
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 cmp-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMultiplatform" }
 cmp-material-icons-extended = { module = "org.jetbrains.compose.material:material-icons-extended", version.ref = "composeMaterialIcons" }
+pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
+pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfboxAndroid" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]

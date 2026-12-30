@@ -3,6 +3,8 @@ package app.swarm.desktop
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import app.swarm.core.Attachment
+import app.swarm.core.AttachmentKind
 import app.swarm.core.CheckEmoji
 import app.swarm.core.DeviceCheck
 import app.swarm.ui.DeviceCheckDialog
@@ -175,6 +177,25 @@ class ScreensTest {
     @Test fun `can verify devices`() {
         assumeTrue(System.getenv("SWARM_CRYPTO_DIR") != null)
         assertTrue(org.matrix.rustcomponents.sdk.crypto.version().isNotBlank())
+    }
+
+    @Test fun `draws files that tools made`() {
+        val store = ChatStore(folder.root)
+        val picture = java.io.ByteArrayOutputStream().also { out ->
+            val image = java.awt.image.BufferedImage(800, 420, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            image.createGraphics().run { color = java.awt.Color.WHITE; fillRect(0, 0, 800, 420); color = java.awt.Color(0x2E86AB); listOf(120, 260, 190, 330).forEachIndexed { i, h -> fillRect(80 + i * 170, 400 - h, 110, h) } }
+            javax.imageio.ImageIO.write(image, "png", out)
+        }.toByteArray()
+        val chart = store.addFile("sales.png", "image/png", picture, AttachmentKind.IMAGE)
+        val report = Attachment("0".repeat(64), "Quarterly report.docx", "x", 48_000, AttachmentKind.FILE)
+        val steps = listOf(
+            Step(calls = listOf(ToolCall("1", "run_code", "Run code", """{"code":"plot()"}""", CallState.DONE, result = "Done", files = listOf(chart)))),
+            Step(calls = listOf(ToolCall("2", "make_document", "Make a Word document or PDF", """{"file_name":"Quarterly report.docx"}""", CallState.DONE, result = "Made", files = listOf(report)))),
+        )
+        val sheet = Attachment("1".repeat(64), "figures.xlsx", "x", 1_400_000, AttachmentKind.FILE)
+        store.saveChat(Conversation("files", "Report", 1, 1, listOf(Message("a", null, Role.USER, "Write it up", attachments = listOf(sheet), createdAt = 1), Message("b", "a", Role.ASSISTANT, "Here's the report.", steps = steps, createdAt = 2)), "b"))
+        draw("files-wide", 1180, 1100, dark = true, open = "files")
+        draw("files-phone", 400, 860, dark = false, open = "files")
     }
 
     @Test fun `draws what a model made`() {
