@@ -37,6 +37,7 @@ import app.swarm.core.ServerPreset
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ToolServer
+import app.swarm.core.approvalPage
 import app.swarm.core.isExposed
 import app.swarm.core.normaliseServerUrl
 import app.swarm.core.serverPresets
@@ -56,10 +57,9 @@ internal fun ServerPicker(state: SwarmState, swarm: SwarmController, platform: P
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Entry("Your own server", "Any MCP server with a web address.") { custom = true }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                Text("Official servers, run by the companies themselves", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.labelLarge, color = quiet)
+                Text("Services Swarm knows", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.labelLarge, color = quiet)
                 val have = state.settings.servers.mapNotNull { it.preset }.toSet()
-                // Someone can have more than one home.
-                serverPresets.filter { it.id !in have || it.url == null }.forEach { preset -> Entry(preset.name, preset.about) { picked = preset } }
+                serverPresets.filter { it.id !in have || it.many }.forEach { preset -> Entry(preset.name, preset.about) { picked = preset } }
             }
         },
         confirmButton = { TextButton(onClose) { Text("Close") } },
@@ -81,7 +81,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     val preset = picked ?: serverPresets.firstOrNull { it.id == existing?.preset }
     val hasKey = existing != null && existing.id in state.withKey
     val signedIn = existing != null && existing.id + SwarmController.SIGN_IN in state.withKey
-    var name by remember { mutableStateOf(existing?.name ?: preset?.name.orEmpty()) }
+    var name by remember { mutableStateOf(existing?.name ?: preset?.name?.let { base -> generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { n -> state.settings.servers.none { it.name == n } } }.orEmpty()) }
     var address by remember { mutableStateOf(existing?.url ?: preset?.url.orEmpty()) }
     var key by remember { mutableStateOf("") }
     var clientId by remember { mutableStateOf(existing?.client?.id.orEmpty()) }
@@ -89,12 +89,13 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     var asks by remember { mutableStateOf(existing?.asks ?: true) }
     var problem by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf<SwarmController.Connecting?>(null) }
+    var copied by remember { mutableStateOf(false) }
     var browser by remember { mutableStateOf(false) }
-    var ownApp by remember { mutableStateOf(preset?.access == ServerAccess.OWN_APP || existing?.client != null) }
+    var ownApp by remember { mutableStateOf((preset?.access == ServerAccess.OWN_APP && preset.app == null) || existing?.client != null) }
     val url = normaliseServerUrl(address)
     val same = url == existing?.url
     val takesKey = preset == null || preset.access == ServerAccess.KEY
-    val missing = (preset?.access == ServerAccess.OWN_APP && (clientId.isBlank() || tenant.isBlank())) || (preset?.access == ServerAccess.KEY && key.isBlank() && !(hasKey && same))
+    val missing = (preset?.access == ServerAccess.OWN_APP && ownApp && (clientId.isBlank() || (tenant.isBlank() && !preset.many))) || (preset?.access == ServerAccess.KEY && key.isBlank() && !(hasKey && same))
     val body = MaterialTheme.typography.bodyMedium
     fun connect(again: Boolean) {
         problem = null
@@ -126,14 +127,22 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (preset != null) {
                     Text(preset.about, style = body)
-                    if (preset.setup.isNotEmpty() && !hasKey && !signedIn) Text(preset.setup, style = body)
-                    preset.help?.let { help -> TextButton({ platform.openUrl(help) }) { Text(if ("token" in help) "Make a token" else "How to set it up") } }
+                    val how = if (preset.app != null && !ownApp) preset.ready else preset.setup
+                    if (how.isNotEmpty() && !hasKey && !signedIn) Text(how, style = body)
+                    if (!ownApp && !signedIn) approvalPage(preset)?.let { page ->
+                        TextButton({ platform.openUrl(page) }) { Text("I'm an admin: approve Swarm") }
+                        TextButton({ platform.copy(page); copied = true }) { Text(if (copied) "Copied. Send it to your admin" else "Copy a link for my admin") }
+                        Text("Approving ends on a blank page. Then sign in here.", style = body)
+                    }
+                    if (preset.app == null || ownApp) preset.help?.let { help -> TextButton({ platform.openUrl(help) }) { Text(if ("token" in help) "Make a token" else "How to set it up") } }
                     if (preset.access == ServerAccess.SIGN_IN && !signedIn) Text("You'll sign in on ${preset.name}'s own page, in your browser.", style = body)
                 } else if (existing == null) {
                     Text("An MCP server gives models new tools. Only add ones you trust: they see what the model sends them. If it wants you to sign in, your browser will open.", style = body)
                 }
-                if (preset == null || preset.url == null) {
+                if (preset == null || preset.many) {
                     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
+                }
+                if (preset == null || preset.url == null) {
                     OutlinedTextField(
                         address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
                         placeholder = { Text(preset?.example ?: "https://example.com/mcp") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
@@ -149,9 +158,10 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
                 }
                 if (ownApp) {
                     OutlinedTextField(clientId, { clientId = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Client ID") }, singleLine = true)
-                    if (preset?.access == ServerAccess.OWN_APP) OutlinedTextField(tenant, { tenant = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Tenant ID") }, singleLine = true)
+                    if (preset?.access == ServerAccess.OWN_APP) OutlinedTextField(tenant, { tenant = it.trim() }, Modifier.fillMaxWidth(), label = { Text(if (preset.many) "Tenant ID (if it's for one organisation)" else "Tenant ID") }, singleLine = true)
                     else Text("Register an app with the service, as a desktop or public app that comes back to http://localhost, and put its client ID here.", style = body)
                 }
+                if (!ownApp && preset?.app != null && !browser) TextButton({ ownApp = true }) { Text("Use my organisation's own app") }
                 if (url != null && isExposed(url)) Text("This address isn't encrypted. What's sent, and your key, could be read on the way. Use https if you can.", color = MaterialTheme.colorScheme.error, style = body)
                 Row(Modifier.fillMaxWidth().toggleable(asks, role = Role.Switch) { asks = it }, verticalAlignment = Alignment.CenterVertically) {
                     Text("Ask before using its tools", Modifier.weight(1f))

@@ -113,8 +113,11 @@ internal class SignIn(
             if (!near && isLocalHost(parsed.host)) throw ChatException("${server.name}'s $what points into your own network, so Swarm didn't use it.")
             return parsed
         }
+        val known = server.client ?: sharedApp(server)
+        val graph = server.url == Microsoft365.URL
         val said = needed.challenge.orEmpty()
-        val about = (listOfNotNull(parameter(said, "resource_metadata")) + wellKnown(home, "oauth-protected-resource"))
+        // Graph doesn't say how to sign in, as MCP servers do.
+        val about = if (graph) null else (listOfNotNull(parameter(said, "resource_metadata")) + wellKnown(home, "oauth-protected-resource"))
             .firstNotNullOfOrNull { url ->
                 // A server behind a proxy can get its own address wrong. The usual places may still work.
                 try { fetch(safe(url, "sign-in information")) } catch (_: ChatException) { null }
@@ -122,29 +125,31 @@ internal class SignIn(
         val resource = about?.text("resource")
         if (resource != null && !covers(resource, home)) throw ChatException("${server.name}'s sign-in is for a different address ($resource), so Swarm stopped.")
 
-        val named = ((about?.get("authorization_servers") as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.content ?: home.newBuilder().encodedPath("/").query(null).build().toString().trimEnd('/')
+        val named = if (graph) "https://$MICROSOFT/common/v2.0" else ((about?.get("authorization_servers") as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.content ?: home.newBuilder().encodedPath("/").query(null).build().toString().trimEnd('/')
         val microsoft = named.toHttpUrlOrNull()?.host == MICROSOFT
-        val issuer = if (microsoft && server.client?.tenant != null) "https://$MICROSOFT/${server.client.tenant}/v2.0" else named
+        val issuer = if (microsoft && known?.tenant != null) "https://$MICROSOFT/${known.tenant}/v2.0" else named
         val at = safe(issuer, "sign-in service")
         val meta = (wellKnown(at, "oauth-authorization-server") + wellKnown(at, "openid-configuration") + "${issuer.trimEnd('/')}/.well-known/openid-configuration").distinct()
             .firstNotNullOfOrNull { url -> fetch(safe(url, "sign-in service"))?.takeIf { it.text("authorization_endpoint") != null } }
             ?: throw ChatException("${server.name} refused access, and doesn't offer a way to sign in. It may need a key.")
         val issued = meta.text("issuer")
-        if (issued?.trimEnd('/') != issuer.trimEnd('/')) throw ChatException("${server.name}'s sign-in service didn't match its own address, so Swarm stopped." + if (microsoft) " Check the tenant ID." else "")
+        // For an app that any organisation may use, Microsoft leaves a gap where the organisation goes.
+        val anyone = microsoft && known != null && issued == ANY_TENANT && at.pathSegments.first() in SHARED_TENANTS
+        if (issued?.trimEnd('/') != issuer.trimEnd('/') && !anyone) throw ChatException("${server.name}'s sign-in service didn't match its own address, so Swarm stopped." + if (microsoft) " Check the tenant ID." else "")
         val methods = meta.list("code_challenge_methods_supported")
         // Microsoft supports it but doesn't say so.
         if ("S256" !in methods.orEmpty() && !(microsoft && methods == null)) throw ChatException("${server.name}'s sign-in service is too old to use safely.")
         val authorize = safe(meta.text("authorization_endpoint"), "sign-in page")
         val token = safe(meta.text("token_endpoint"), "sign-in service")
 
-        val scopes = LinkedHashSet((parameter(said, "scope") ?: about?.list("scopes_supported")?.joinToString(" ")).orEmpty().split(' ').filter { it.isNotEmpty() })
+        val scopes = LinkedHashSet((if (graph) Microsoft365.SCOPES.joinToString(" ") { "https://graph.microsoft.com/$it" } else parameter(said, "scope") ?: about?.list("scopes_supported")?.joinToString(" ")).orEmpty().split(' ').filter { it.isNotEmpty() })
         if (microsoft || "offline_access" in meta.list("scopes_supported").orEmpty()) scopes += "offline_access"
         val scope = scopes.joinToString(" ").ifEmpty { null }
 
         return BrowserReturn.open().use { door ->
             // Microsoft only takes "localhost" from an app the person registered, and then any port.
-            val back = if (server.client != null) "http://localhost:${door.port}" else "http://127.0.0.1:${door.port}/callback"
-            val client = server.client?.let { buildJsonObject { put("client_id", it.id) } }
+            val back = if (known != null) "http://localhost:${door.port}" else "http://127.0.0.1:${door.port}/callback"
+            val client = known?.let { buildJsonObject { put("client_id", it.id) } }
                 ?: register(server, safe(meta.text("registration_endpoint") ?: throw NeedsClientException("${server.name} only lets in apps it knows, so it needs a key, or a client ID from an app you register there."), "sign-in service"), back, scope)
             val verifier = random()
             val state = random()
@@ -158,13 +163,15 @@ internal class SignIn(
                 mapOf(
                     "response_type" to "code", "client_id" to blank.clientId, "redirect_uri" to back, "state" to state, "scope" to scope, "resource" to target,
                     "code_challenge" to encode(MessageDigest.getInstance("SHA-256").digest(verifier.encodeToByteArray())), "code_challenge_method" to "S256",
+                    // Or the browser quietly picks whichever account it already has.
+                    "prompt" to "select_account".takeIf { microsoft },
                 ).forEach { (name, value) -> if (value != null) setQueryParameter(name, value) }
             }.build()
             if (!open(page.toString())) throw ChatException("Couldn't open your browser to sign in.")
             val answer = withTimeoutOrNull(PATIENCE_MS) { door.wait(state) } ?: throw ChatException("Signing in to ${server.name} took too long. Try again.")
             val from = answer.queryParameter("iss")
             // Otherwise another service could pass its own code off as this one's.
-            if (if (from == null) meta.text("authorization_response_iss_parameter_supported") == "true" else from != issued) throw ChatException("The sign-in answer didn't come from ${server.name}, so Swarm stopped.")
+            if (if (from == null) meta.text("authorization_response_iss_parameter_supported") == "true" else if (anyone) !ONE_TENANT.matches(from) else from != issued) throw ChatException("The sign-in answer didn't come from ${server.name}, so Swarm stopped.")
             answer.queryParameter("error")?.let { error ->
                 throw ChatException(if (error == "access_denied") "You didn't give Swarm access to ${server.name}." else "${server.name} didn't sign you in. It said: ${(answer.queryParameter("error_description") ?: error).take(300)}")
             }
@@ -222,6 +229,9 @@ internal class SignIn(
 
     internal companion object {
         private const val MICROSOFT = "login.microsoftonline.com"
+        private const val ANY_TENANT = "https://$MICROSOFT/{tenantid}/v2.0"
+        private val ONE_TENANT = Regex("https://login\\.microsoftonline\\.com/[0-9a-fA-F-]{36}/v2\\.0")
+        private val SHARED_TENANTS = setOf("common", "organizations")
         /** Answers that mean a sign-in is finished for good. */
         private val OVER = setOf("invalid_grant", "invalid_client", "unauthorized_client")
         private const val EARLY_MS = 60_000L
