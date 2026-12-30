@@ -1,5 +1,6 @@
 package app.swarm.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -144,6 +145,10 @@ internal class ServerChats(
     @Serializable
     private data class Rest(val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList(), val deleted: Map<String, List<String>> = emptyMap())
 
+    /** Left in a deleted chat's place while there's no room to add it to the rest. */
+    @Serializable
+    private data class Tombstone(val deleted: String, val messages: List<String>)
+
     private class Answer(val status: Int, val bytes: ByteArray, val tag: String?) {
         val body by lazy { parse(bytes.decodeToString()) as? JsonObject }
     }
@@ -180,7 +185,6 @@ internal class ServerChats(
     private suspend fun keepUp(on: Boolean?) {
         var pause = 5 * second
         while (true) {
-            visible.first { it }
             try {
                 val (account, key) = session() ?: return
                 val place = Place(account, key)
@@ -228,7 +232,7 @@ internal class ServerChats(
                     }
                 }
             } catch (e: Exception) {
-                if (stopped(e)) throw e
+                if (stopped(e)) throw e as? CancellationException ?: CancellationException("Stopped", e)
                 tell { it.copy(problem = (e as? ChatException)?.message ?: "Chats couldn't sync: ${e.message}") }
                 withTimeoutOrNull(pause) { nudges.receive() }
                 pause = (pause * 2).coerceAtMost(300 * second)
@@ -237,6 +241,21 @@ internal class ServerChats(
     }
 
     private fun untouched() = mutable.value.run { chats.isEmpty() && settings.projects.isEmpty() && settings.notes.isEmpty() && settings.deleted.isEmpty() }
+
+    /** Sends what's new once more, before the app closes. */
+    suspend fun finish() {
+        val now = mutable.value.serverChats
+        if (now.state != ServerChatsState.ON || now.problem != null) return
+        val (account, key) = session() ?: return
+        withTimeoutOrNull(3 * second) {
+            try {
+                val place = Place(account, key)
+                round(place, place.list())
+            } catch (_: ChatException) {
+                // It's saved here, and goes the next time.
+            }
+        }
+    }
 
     fun turnOn(on: Boolean) = mutable.update { s -> s.copy(settings = s.settings.copy(hive = s.settings.hive?.copy(chats = on))) }
 
@@ -343,6 +362,8 @@ internal class ServerChats(
         val unused = before.unused.toMutableMap()
         var trouble: ChatException? = null
         var full = false
+        // Whether everything there could be read, so that nothing in it looks unused by mistake.
+        var whole = true
         val news = HashSet<String>()
 
         fun printed(chat: Conversation) = prints[chat.id]?.takeIf { it.first === chat }?.second
@@ -376,6 +397,13 @@ internal class ServerChats(
         }
 
         try {
+            // They started over, so nothing opens what the old key closed. It would only take up room.
+            if (mutable.value.settings.hive?.startedOver == true) {
+                for ((name, item) in shelf.items) if (name.take(2) in KINDS && !vault.made(name, name[0])) place.delete(name, item.tag)
+                mutable.update { s -> s.copy(settings = s.settings.copy(hive = s.settings.hive?.copy(startedOver = false))) }
+                changed(emptySet())
+            }
+
             // Deletions first, or a chat that's gone from the server would look like one it never had.
             val rest = vault.name('m', "rest")
             // Also when it only changed here, in case this device has lost some of it.
@@ -391,6 +419,7 @@ internal class ServerChats(
                     known[rest] = VaultMemory.Item(tag, theirs?.let(::print))
                 } catch (e: ChatVault.NewerException) {
                     trouble = e
+                    whole = false
                     beyond[rest] = shelf.items.getValue(rest).tag
                 }
             }
@@ -404,17 +433,34 @@ internal class ServerChats(
                 val mine = here[name]
                 // The first time, also if it only differs here: what's on this device's disk may be older than it remembers.
                 if (known[name]?.tag == item.tag && (name in met || mine == null || mine.busy || printed(mine) == known[name]?.print)) continue
-                if (mine?.busy == true) continue
+                if (mine?.busy == true) {
+                    whole = false
+                    continue
+                }
                 known -= name
                 try {
                     val (tag, plain) = fetch(name) ?: throw Lost()
+                    val tombstone = plain?.let { runCatching { json.decodeFromString<Tombstone>(it.decodeToString()) }.getOrNull() }
+                    if (tombstone != null) {
+                        sync.bury(mapOf(tombstone.deleted to tombstone.messages.toSet()))
+                        known[name] = VaultMemory.Item(tag, BURIED)
+                        continue
+                    }
                     val theirs = plain?.let { read<Conversation>(it) }
-                    // A reply that began meanwhile: another time.
-                    if (theirs != null && (sync.take(me, theirs) ?: continue)) news += theirs.id
+                    if (theirs != null) {
+                        val joined = sync.take(me, theirs)
+                        if (joined == null) {
+                            // A reply began meanwhile. Another time.
+                            whole = false
+                            continue
+                        }
+                        if (joined) news += theirs.id
+                    }
                     known[name] = VaultMemory.Item(tag, theirs?.let(ChatSync::print))
                     met += name
                 } catch (e: ChatVault.NewerException) {
                     trouble = e
+                    whole = false
                     beyond[name] = item.tag
                 }
                 if (news.size >= 20) { changed(news.toSet()); news.clear() }
@@ -429,12 +475,16 @@ internal class ServerChats(
                 if (name in shelf.items || full) continue
                 send(name, null, id, squeeze = false) { withContext(Dispatchers.IO) { store.readFile(id) } }
             }
+            // A chat may still fit where a file didn't.
+            full = false
             val chats = mutable.value.chats
+            // Without the deletions, one that's missing there may have been deleted.
+            val unsure = rest in shelf.items && rest !in known
             prints.keys.retainAll(chats.keys)
             for (chat in chats.values) {
                 val name = vault.name('c', chat.id)
                 // Never over something that hasn't been joined.
-                if (chat.busy || full || name in shelf.items && name !in known) continue
+                if (chat.busy || full || (if (name in shelf.items) name !in known else unsure)) continue
                 val print = printed(chat)
                 if (known[name]?.print == print) continue
                 if (send(name, known[name]?.tag, print) { json.encodeToString(with(ChatSync) { chat.shared(me) }).encodeToByteArray() }) met += name
@@ -448,24 +498,27 @@ internal class ServerChats(
                 if (known[rest]?.print == print || mine == Rest() && rest !in shelf.items) return true
                 return send(rest, known[rest]?.tag, print) { json.encodeToString(mine).encodeToByteArray() }
             }
-            val shared = share()
-            // Every device can learn of the deletion by now. If there's no room even for that, deleting makes some.
-            if (shared || refusals[rest]?.why?.full == true) {
-                val settings = mutable.value
-                for (id in settings.settings.deleted.keys - settings.chats.keys) {
-                    val name = vault.name('c', id)
-                    val tag = shelf.items[name]?.tag?.takeIf { it == known[name]?.tag } ?: continue
-                    place.delete(name, tag)
-                    known -= name
+            var shared = share()
+            val buried = mutable.value.run { settings.deleted - chats.keys }.mapKeys { it.key to vault.name('c', it.key) }.filterKeys { (_, name) -> name in known }
+            if (!shared && refusals[rest]?.why?.full == true) {
+                // Other devices have to learn of a deletion before the chat goes, or they'd send it again.
+                for ((chat, messages) in buried) {
+                    val (id, name) = chat
+                    if (known[name]?.print == BURIED) continue
+                    val tombstone = json.encodeToString(Tombstone(id, messages.sorted())).encodeToByteArray()
+                    try { known[name] = VaultMemory.Item(place.put(name, known[name]?.tag, tombstone), BURIED) } catch (e: Refused) { trouble = e }
                 }
-                if (!shared) {
-                    refusals -= rest
-                    share()
-                }
+                refusals -= rest
+                shared = share()
+            }
+            // Every device can learn of the deletions by now.
+            if (shared) for ((_, name) in buried.keys) {
+                place.delete(name, known.getValue(name).tag)
+                known -= name
             }
 
-            fetchFiles(place, shelf)
-            tidy(place, shelf, known, unused, files, if (trouble.let { it is Refused && it.full }) HOUR_MS else WEEK_MS)
+            fetchFiles(place, shelf)?.let { trouble = it }
+            if (whole) tidy(place, shelf, known, unused, sync.files() + files, if (trouble.let { it is Refused && it.full }) HOUR_MS else WEEK_MS)
             return trouble
         } finally {
             withContext(NonCancellable) {
@@ -477,16 +530,33 @@ internal class ServerChats(
         }
     }
 
-    private suspend fun fetchFiles(place: Place, shelf: Shelf) {
+    /** Files that wouldn't come, and when to try again. */
+    private val awkward = HashMap<String, Long>()
+
+    /** Returns what went wrong if there's no room for one here. */
+    private suspend fun fetchFiles(place: Place, shelf: Shelf): ChatException? {
+        var trouble: ChatException? = null
         for (id in withContext(Dispatchers.IO) { sync.missingFiles() }) {
-            val name = place.vault.name('f', id)
-            if (name !in shelf.items) continue
+            if (place.vault.name('f', id) !in shelf.items) continue
+            if (awkward[id].let { it != null && now() < it }) continue
+            awkward -= id
             try {
                 fetchFile(place, id, repair = true)
             } catch (_: ChatVault.NewerException) {
                 // It's still there for the one that wrote it.
+                awkward[id] = now() + HOUR_MS
+            } catch (_: Lost) {
+                // Being repaired already.
+            } catch (e: ChatException) {
+                // The connection, most likely. The others go first next time.
+                awkward[id] = now() + HOUR_MS / 12
+                throw e
+            } catch (e: IOException) {
+                awkward[id] = now() + HOUR_MS
+                trouble = ChatException("A file from your chats couldn't be saved on this device: ${e.message}", e)
             }
         }
+        return trouble
     }
 
     private val fetching = Mutex()
@@ -531,6 +601,8 @@ internal class ServerChats(
 
     private companion object {
         const val TRIES = 5
+        const val BURIED = "deleted"
+        val KINDS = setOf("c-", "f-", "m-")
         const val HOUR_MS = 60 * 60 * 1000L
         const val WEEK_MS = 7 * 24 * 60 * 60 * 1000L
         val json = Json { ignoreUnknownKeys = true }

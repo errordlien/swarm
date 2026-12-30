@@ -77,6 +77,9 @@ data class SwarmState(
         if (ref.device == null) settings.providers.any { it.id == ref.providerId }
         else settings.devices.any { d -> d.id == ref.device && d.offers.any { it.providerId == ref.providerId } }
     }
+    /** Deleting something here deletes it on other devices as well. */
+    val synced: Boolean get() = settings.devices.any { it.chats } || settings.hive?.chats == true
+
     /** A chat from the server can name a device that isn't linked, like this one before a reinstall. The same provider here does as well. */
     private fun reachable(ref: ModelRef) = if (ref.device != null && settings.devices.none { it.id == ref.device } && settings.providers.any { it.id == ref.providerId }) ref.copy(device = null) else ref
 
@@ -1074,6 +1077,7 @@ class SwarmController(
         // Anything queued before this has had its turn once the last write is done.
         unsaved.toList().forEach { save(it) }
         links.stop()
+        serverChats.finish()
     }
 
     fun dismissAlert() = mutable.update { it.copy(alert = null) }

@@ -406,4 +406,27 @@ class ServerChatsTest {
         assertTrue(pc.state.chats.getValue("a").busy)
         for (device in listOf(pc, phone)) device.until("joined") { it.chats["a"]?.title == "From phone" && texts(it, "a") == setOf("hi", "question", "Slow answer") }
     }
+
+    @Test fun `says the last word before closing, and clears out after starting over`() = runBlocking {
+        val pc = Device("pc")
+        pc.store.saveChat(chat("a", "x"))
+        val old = "ada " + ChatVault(SettingsKey(ByteArray(32)), "@ada:example.org").name('c', "x")
+        items[old] = "o" to ByteArray(50) { 1 }
+        // Closed for a recovery key that's gone.
+        account["ada ${SettingsSync.KEY_TYPE}"] = Json.parseToJsonElement("""{"encrypted":{"gone":{"iv":"AA","ciphertext":"AA","mac":"AA"}}}""") as JsonObject
+        pc.signIn(unlock = false)
+        assertTrue(runCatching { pc.swarm.unlockSettings(recovery, false) }.exceptionOrNull() is KeyReplacedException)
+        pc.swarm.unlockSettings(recovery, true)
+        pc.on()
+        eventually("old ones are gone") { old !in items.keys && items.keys.any { " c-" in it } }
+        delay(300)
+        val name = items.keys.single { " c-" in it }
+        val tag = items.getValue(name).first
+        pc.swarm.rename("a", "Last thing")
+        pc.swarm.close()
+        assertFalse(tag == items.getValue(name).first)
+        val phone = Device("phone")
+        phone.signIn()
+        phone.until("last thing") { it.chats["a"]?.title == "Last thing" }
+    }
 }
