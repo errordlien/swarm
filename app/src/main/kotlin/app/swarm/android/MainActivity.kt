@@ -42,7 +42,25 @@ class MainActivity : ComponentActivity(), Platform {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val swarm = (application as SwarmApplication).swarm
+        // Not again when Android rebuilds the screen from an old intent.
+        if (savedInstanceState == null) takeCode(intent)
         setContent { SwarmTheme { SwarmApp(swarm, this) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeCode(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Android may have frozen the link while Swarm was in the background.
+        (application as SwarmApplication).swarm.run { networkChanged(); refreshDevices() }
+    }
+
+    /** A code from another device, scanned with the camera app. */
+    private fun takeCode(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { (application as SwarmApplication).swarm.offered(it) }
     }
 
     override suspend fun pickFiles(each: suspend (PickedFile) -> Unit) {

@@ -115,6 +115,7 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 )
                 platform.OnBack(drawer.isOpen) { scope.launch { drawer.close() } }
             }
+            if (state.invitation != null) InvitationDialog(swarm)
             SnackbarHost(messages, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
         }
     }

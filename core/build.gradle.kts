@@ -10,17 +10,21 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-// Java 17 bytecode is what the Android build accepts.
-kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
+// iroh is built for Java 21, so everything that uses it has to be too.
+kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_21) } }
 java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
 }
 
 dependencies {
     api(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.zxing)
+    // Each app brings its own build of this, with the native code it needs.
+    compileOnly(libs.iroh)
+    testImplementation(libs.iroh)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
 }

@@ -1,13 +1,16 @@
 package app.swarm.desktop
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
 import app.swarm.core.CallState
 import app.swarm.core.ChatStore
 import app.swarm.core.Conversation
+import app.swarm.core.Device
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
+import app.swarm.core.Offer
 import app.swarm.core.Provider
 import app.swarm.core.Role
 import app.swarm.core.SecretStore
@@ -15,6 +18,7 @@ import app.swarm.core.Settings
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.ToolCall
+import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +46,7 @@ class ScreensTest {
         override fun write(text: String) = Unit
     }
 
-    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?) {
+    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false) {
         val scope = CoroutineScope(Dispatchers.Default)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
@@ -51,7 +55,11 @@ class ScreensTest {
         // updates arrive on background threads, and Compose sometimes catches it and throws.
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { ui ->
             runBlocking(ui) {
-                val scene = ImageComposeScene(width * 2, height * 2, Density(2f), ui) { SwarmTheme(dark) { SwarmApp(swarm, DesktopPlatform()) } }
+                val scene = ImageComposeScene(width * 2, height * 2, Density(2f), ui) { 
+                    SwarmTheme(dark) {
+                        if (settings) SettingsScreen(swarm.state.collectAsState().value, swarm, DesktopPlatform()) {} else SwarmApp(swarm, DesktopPlatform())
+                    }
+                }
                 try {
                     lateinit var image: Image
                     // A few frames, for scrolling to the end and loading to finish.
@@ -79,7 +87,8 @@ class ScreensTest {
         val store = ChatStore(folder.root)
         val provider = Provider(name = "Home PC", baseUrl = "http://localhost:11434/v1")
         val model = ModelRef(provider.id, "qwen3:14b")
-        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model))))
+        val pc = Device("0".repeat(64), "Home PC", "", listOf(Offer("x", "Ollama", listOf("qwen3:14b"))), listOf("/srv/app"))
+        store.saveSettings(Settings(listOf(provider), model, devices = listOf(pc), sharedFolders = listOf("C:\\work"), models = mapOf(provider.id to listOf(model.model))))
         val reply = """
             Sort them by **wattage per dollar**, then check the warranty:
 
@@ -115,6 +124,9 @@ class ScreensTest {
         store.saveChat(working)
         draw("chat-wide-dark", 1180, 900, dark = true, open = chat.id)
         draw("chat-wide-light", 1180, 900, dark = false, open = chat.id)
+        store.saveChat(chat.copy(id = "far", folder = "/srv/app", model = ModelRef("x", "qwen3:14b", pc.id)))
+        draw("far-phone", 400, 860, dark = true, open = "far")
+        draw("settings-wide", 1180, 1800, dark = true, open = null, settings = true)
         draw("tools-wide", 1180, 900, dark = true, open = "work")
         draw("tools-phone", 400, 860, dark = false, open = "work")
         draw("chat-phone", 400, 860, dark = true, open = chat.id)

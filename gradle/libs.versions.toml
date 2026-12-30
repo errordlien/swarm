@@ -14,6 +14,8 @@ materialIcons = "1.7.8"
 composeMultiplatform = "1.13.0"
 composeMaterialIcons = "1.7.3"
 jna = "5.18.1"
+iroh = "2.0.0"
+zxing = "3.6.0"
 junit = "4.13.2"
 
 [libraries]
@@ -29,6 +31,9 @@ kotlinx-coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver3", version.ref = "okhttp" }
+iroh = { module = "computer.iroh:iroh", version.ref = "iroh" }
+iroh-android = { module = "computer.iroh:iroh-android", version.ref = "iroh" }
+zxing = { module = "com.google.zxing:core", version.ref = "zxing" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 cmp-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMultiplatform" }
 cmp-material-icons-extended = { module = "org.jetbrains.compose.material:material-icons-extended", version.ref = "composeMaterialIcons" }

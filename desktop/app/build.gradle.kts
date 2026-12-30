@@ -18,6 +18,8 @@ dependencies {
     implementation(libs.cmp.material3)
     implementation(libs.cmp.material.icons.extended)
     implementation(libs.kotlinx.coroutines.swing)
+    // The encrypted line between linked devices.
+    implementation(libs.iroh)
     // DPAPI, which encrypts API keys for the signed-in Windows user.
     implementation(libs.jna.platform)
     testImplementation(libs.junit)

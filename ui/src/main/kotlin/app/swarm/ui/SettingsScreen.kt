@@ -78,6 +78,8 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
             }
             FilledTonalButton({ adding = true }) { Text("Add a provider") }
 
+            DevicesSection(state, swarm, platform)
+
             Text("Tools", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             Text("What models can do besides talk, if they support it." + if (platform.isDesktop) " To let one work with files and run commands on this PC, pick a folder beside the message box." else "", color = quiet)
             Row(verticalAlignment = Alignment.CenterVertically) {

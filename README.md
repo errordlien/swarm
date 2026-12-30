@@ -5,8 +5,8 @@ at home or in the cloud. Later, your devices will pair up and share the work of
 running models.
 
 **Early days.** Swarm can chat, stream, edit, retry, keep every version, search,
-take pictures and text files, and use tools. Pairing, projects and pooling
-aren't built yet.
+take pictures and text files, use tools, and link your devices. Projects,
+syncing chats and pooling aren't built yet.
 
 ## Connecting a model
 
@@ -32,11 +32,31 @@ that changes something.
 - **Web pages** can be read, asking once per site. There's no web search yet; a
   tool server can add one.
 
+## Linking devices
+
+In Settings, **Link a device** shows a code to scan with your phone's camera.
+After that, each device can use the models set up on the other, `localhost`
+ones included, in either direction.
+
+- Pick a model "on" another device and the whole job runs there, with that
+  device's keys and tools. Only the reply comes back. Keys never leave.
+- If the connection drops, the other device carries on and the reply is
+  collected later.
+- To let the AI work on your PC from your phone, add a folder on the PC under
+  "Folders linked devices can work in". Questions still come to your phone.
+- Swarm has to be open on the device doing the work.
+
+The connection is end-to-end encrypted ([iroh](https://www.iroh.computer)). It
+goes directly between devices when it can. Otherwise it passes through iroh's
+public relays, which can't read it but can see that the devices are connected.
+Nothing of this runs until you link a device.
+
 ## Your data
 
 Chats stay on the device in plain files. API keys are encrypted with the Android
 Keystore or Windows DPAPI. Messages go only to the
-provider you pick, and to a tool server when the model uses it.
+provider you pick, to a tool server when the model
+uses it, and to a linked device when you pick a model there.
 
 ## Building
 

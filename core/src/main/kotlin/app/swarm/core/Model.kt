@@ -16,7 +16,12 @@ data class Provider(
 )
 
 @Serializable
-data class ModelRef(val providerId: String, val model: String)
+data class ModelRef(
+    val providerId: String,
+    val model: String,
+    /** The linked device it runs on, or null for this one. The whole reply is written there, tools included. */
+    val device: String? = null,
+)
 
 @Serializable
 enum class Role { USER, ASSISTANT }
@@ -118,7 +123,7 @@ data class Conversation(
     /** The last message of the version being shown. */
     val leafId: String? = null,
     val model: ModelRef? = null,
-    /** The folder on this computer the AI may work in. */
+    /** The folder the AI may work in, on the device its model runs on. */
     val folder: String? = null,
 ) {
     /** The version being shown, first message to last. */
@@ -167,4 +172,10 @@ data class Settings(
     val servers: List<ToolServer> = emptyList(),
     /** Offer to read web pages. */
     val webPages: Boolean = true,
+    /** The person's other devices. */
+    val devices: List<Device> = emptyList(),
+    /** What the others call this one. Blank until it's changed from the usual name. */
+    val deviceName: String = "",
+    /** Folders on this computer that linked devices may work in. */
+    val sharedFolders: List<String> = emptyList(),
 )

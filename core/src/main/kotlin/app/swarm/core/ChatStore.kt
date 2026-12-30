@@ -67,7 +67,8 @@ class ChatStore(private val dir: File) {
         .mapNotNull { read(it, Conversation.serializer()) }
         .map { chat ->
             chat.copy(messages = chat.messages.map {
-                if (it.state == MessageState.STREAMING) it.stopped("Swarm closed before this finished.") else it
+                // A linked device carries on without us, so there may be more to collect.
+                if (it.state == MessageState.STREAMING && it.model?.device == null) it.stopped("Swarm closed before this finished.") else it
             })
         }
 
