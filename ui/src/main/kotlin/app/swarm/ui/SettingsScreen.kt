@@ -133,7 +133,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                 instructions, { instructions = it; swarm.setInstructions(it) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
                 placeholder = { Text("Use Australian English. Keep answers short.") },
             )
-            MemorySection(state, swarm)
+            MemorySection(state, swarm, platform)
             Text("Appearance", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(null to "Like this device", "light" to "Light", "dark" to "Dark").forEach { (theme, name) ->

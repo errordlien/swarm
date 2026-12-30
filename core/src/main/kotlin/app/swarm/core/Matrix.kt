@@ -35,7 +35,7 @@ internal data class MatrixAccount(val url: String, val userId: String, val token
 internal class SignedOutException(message: String) : ChatException(message)
 
 /** The little of Matrix that settings need. No rooms, and nothing encrypted for other people. */
-internal class Matrix(http: OkHttpClient) {
+internal class Matrix(http: OkHttpClient, private val door: suspend () -> Door = { BrowserReturn.open() }) {
     private val http = http.newBuilder().readTimeout(75, TimeUnit.SECONDS).stayPut().build()
     /** For finding the server, which may be somewhere else, but never from an encrypted address to one that isn't. */
     private val quick = http.newBuilder().followSslRedirects(false).connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
@@ -89,9 +89,9 @@ internal class Matrix(http: OkHttpClient) {
     }
 
     /** Signs in on the homeserver's own page, which [open] shows. */
-    suspend fun signIn(server: Homeserver, device: String, open: (String) -> Boolean): MatrixAccount = BrowserReturn.open().use { door ->
+    suspend fun signIn(server: Homeserver, device: String, open: (String) -> Boolean): MatrixAccount = door().use { door ->
         val state = randomBytes(16).joinToString("") { "%02x".format(it) }
-        val page = at(server.url, "login", "sso", "redirect").setQueryParameter("redirectUrl", "http://127.0.0.1:${door.port}/?state=$state").build()
+        val page = at(server.url, "login", "sso", "redirect").setQueryParameter("redirectUrl", "${door.address}?state=$state").build()
         if (!open(page.toString())) throw ChatException("Couldn't open your browser to sign in.")
         val answer = withTimeoutOrNull(PATIENCE_MS) { door.wait(state) } ?: throw ChatException("Signing in took too long. Try again.")
         val token = answer.queryParameter("loginToken") ?: throw ChatException("Your homeserver didn't finish signing you in. Try again.")

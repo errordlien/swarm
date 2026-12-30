@@ -146,7 +146,8 @@ jobs:
             const { owner, repo } = context.repo;
             const run = context.payload.workflow_run;
             if (run.conclusion === 'success') {
-              return github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: 'release.yml', ref: 'main' });
+              for (const workflow_id of ['release.yml', 'server.yml']) await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id, ref: 'main' });
+              return;
             }
             // A newer run on main replaced this one.
             const { data: main } = await github.rest.repos.getBranch({ owner, repo, branch: 'main' });

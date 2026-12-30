@@ -1,0 +1,294 @@
+package app.swarm.server
+
+import app.swarm.core.Provider
+import app.swarm.core.ToolServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+
+/** One assistant with a pretend chat, model and tool server. */
+class AssistantTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val zone = ZoneId.of("Australia/Brisbane")
+    @Volatile private var now = LocalDateTime.parse("2026-12-30T09:00").atZone(zone).toInstant().toEpochMilli()
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val sent = Channel<Pair<String, String>>(Channel.UNLIMITED)
+    private val ids = AtomicInteger()
+    /** How long Synapse takes to say what a message is called, after the person has it. */
+    @Volatile private var slow = 0L
+    private val mouth = object : Mouth {
+        override suspend fun send(room: String, body: String, html: String): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); delay(slow); return id }
+        override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to "$mime $name ${bytes.size > 100}"); return id }
+        override suspend fun typing(room: String, on: Boolean) = Unit
+        override fun link(userId: String) = "https://page/#t=1"
+    }
+
+    /** What the model says next, and what it was asked. */
+    private val answers = ConcurrentLinkedQueue<MockResponse>()
+    private val asked = ConcurrentLinkedQueue<String>()
+    private val used = ConcurrentLinkedQueue<String>()
+    private val server = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body?.utf8().orEmpty()
+                return when {
+                    request.url.encodedPath == "/v1/models" -> MockResponse(body = """{"data":[{"id":"m1"}]}""")
+                    request.url.encodedPath == "/v1/chat/completions" -> { asked += body; answers.poll() ?: MockResponse(code = 500) }
+                    "tools/call" in body -> { used += body; reply(body, """{"content":[{"type":"text","text":"Sent."}]}""") }
+                    "tools/list" in body -> reply(body, """{"tools":[{"name":"send_mail","title":"Send mail","inputSchema":{"type":"object","properties":{"to":{"type":"string"}}}}]}""")
+                    "\"initialize\"" in body -> reply(body, """{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"x","version":"1"}}""")
+                    else -> MockResponse(code = 202)
+                }
+            }
+        }
+    }
+
+    private fun reply(body: String, result: String) = MockResponse.Builder().addHeader("Content-Type", "application/json").body("""{"jsonrpc":"2.0","id":${Regex("\"id\":(\"[^\"]*\"|\\d+)").find(body)!!.groupValues[1]},"result":$result}""").build()
+    private fun says(text: String, tokens: Int = 10) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":${JsonPrimitive(text)}},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"total_tokens\":$tokens}}\n\ndata: [DONE]\n\n")
+    private fun calls(name: String, args: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"$name\",\"arguments\":${JsonPrimitive(args)}}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+
+    private lateinit var a: Assistant
+    private fun open() = Assistant(folder.root, Sealed(folder.root, "master", "@a:x"), "@a:x", zone, mouth, "https://page/return", scope) { now }
+    private suspend fun heard() = withTimeout(10_000) { sent.receive() }
+    private suspend fun quiet() = assertNull(withTimeoutOrNull(700) { sent.receive() })
+    /** Ticks once nothing is running any more. */
+    private suspend fun tick() { withTimeout(10_000) { a.person.first { p -> p.tasks.none { it.running } } }; a.tick() }
+    private var said = 0
+    private suspend fun say(text: String, replyTo: String? = null) = a.hear("\$me${said++}", text, replyTo = replyTo)
+
+    @Before fun start() = runBlocking {
+        server.start()
+        a = open()
+        withTimeout(10_000) { a.swarm.state.first { it.loaded } }
+        a.change { it.copy(room = "!r:x") }
+        a.swarm.saveProvider(Provider(name = "Home", baseUrl = server.url("/v1").toString()), "key-123")
+        a.swarm.saveServer(ToolServer(name = "Mail", url = server.url("/mcp").toString()), "")
+    }
+
+    @After fun stop() {
+        scope.cancel()
+        server.close()
+    }
+
+    @Test fun `answers in the chat and keeps going from there`() = runBlocking {
+        answers += says("Hi **there**"); answers += says("Still here")
+        say("Hello")
+        assertEquals("Hi **there**", heard().second)
+        assertTrue("Wednesday 30 December 2026, 9:00 am" in asked.poll())
+        say("And now?")
+        assertEquals("Still here", heard().second)
+        assertTrue("Hi **there**" in asked.poll())
+        say("Settings")
+        assertTrue("https://page/#t=1" in heard().second)
+        assertTrue(asked.isEmpty())
+        // Nothing readable is left on the disk.
+        folder.root.walk().filter { it.isFile }.forEach { file -> val text = file.readBytes().decodeToString(); assertFalse(file.name, "there" in text || "key-123" in text || "!r:x" in text) }
+    }
+
+    @Test fun `sends the files it makes`() = runBlocking {
+        answers += calls("make_document", """{"file_name":"Plan.pdf","markdown":"# Old"}""")
+        answers += calls("make_document", """{"file_name":"Plan.pdf","markdown":"# Plan\n\nGo."}"""); answers += says("Done")
+        say("Write it down")
+        assertEquals("Done", heard().second)
+        assertEquals("application/pdf Plan.pdf true", heard().second)
+        quiet()
+    }
+
+    @Test fun `asks before using a tool, and takes yes only for that`() = runBlocking {
+        answers += calls("Mail_send_mail", """{"to":"bob"}"""); answers += says("Done")
+        say("Mail Bob")
+        val (id, text) = heard()
+        assertTrue(text, "Mail: Send mail" in text && "To: bob" in text)
+        assertTrue(used.isEmpty())
+        say("yes")
+        assertEquals("Done", heard().second)
+        assertEquals(1, used.size)
+        // It's over, so another yes is just something they said.
+        a.react(id, "👍")
+        assertEquals("That's already been settled.", heard().second)
+
+        answers += calls("Mail_send_mail", """{"to":"eve"}"""); answers += says("Left it"); answers += says("Sunny")
+        say("Mail Eve")
+        heard()
+        say("Actually, how's the weather?")
+        assertEquals(setOf("Left it", "Sunny"), setOf(heard().second, heard().second))
+        assertEquals(1, used.size)
+    }
+
+    @Test fun `a yes after something else was said has to point at the question`() = runBlocking {
+        answers += calls("Mail_send_mail", """{"to":"bob"}"""); answers += says("Done")
+        say("Mail Bob")
+        val question = heard().first
+        a.say("By the way, a task finished.")
+        heard()
+        say("yes")
+        assertTrue("Reply to the question" in heard().second)
+        assertTrue(used.isEmpty())
+        say("always", replyTo = question)
+        assertEquals("Done", heard().second)
+        // For good, even after a restart.
+        answers += calls("Mail_send_mail", """{"to":"eve"}"""); answers += says("Done too")
+        say("Mail Eve")
+        assertEquals("Done too", heard().second)
+        assertEquals(1, a.person.value.allowed.size)
+    }
+
+    @Test fun `takes an answer that comes back very fast`() = runBlocking {
+        slow = 300
+        answers += calls("Mail_send_mail", """{"to":"bob"}"""); answers += says("Done")
+        say("Mail Bob")
+        heard()
+        say("yes")
+        assertEquals("Done", heard().second)
+        assertEquals(1, used.size)
+    }
+
+    @Test fun `what's too long to read in a chat can't be agreed to there`() = runBlocking {
+        answers += calls("Mail_send_mail", """{"to":"${"x".repeat(2_000)}"}"""); answers += says("Fine")
+        say("Mail them")
+        assertTrue("too long to show" in heard().second)
+        say("yes")
+        assertTrue("Read that one on your page" in heard().second)
+        assertTrue(used.isEmpty())
+        say("no")
+    }
+
+    @Test fun `schedules a task when asked, does it on time and says so`() = runBlocking {
+        answers += calls("schedule_task", """{"title":"Brief","instructions":"Say what's on","start":"2026-12-31T07:00","repeat":"daily"}"""); answers += says("I'll do that")
+        say("Every morning at 7, tell me what's on")
+        assertEquals("I'll do that", heard().second)
+        val task = a.person.value.tasks.single()
+        assertEquals("Every day at 7:00 am", task.plan.words())
+        a.tick(); quiet()
+
+        now = task.nextAt!! + 1_000
+        answers += says("Two meetings", 100)
+        asked.clear()
+        a.tick()
+        assertEquals("**Brief**\n\nTwo meetings", heard().second)
+        assertTrue("Say what's on" in asked.peek())
+        assertEquals(100L, a.spentToday())
+        assertEquals("2027-01-01", today(a.person.value.tasks.single().nextAt!!, zone).toString())
+        // It's part of the chat, so they can ask about it.
+        answers += says("At ten")
+        say("When's the first?")
+        assertEquals("At ten", heard().second)
+        assertTrue("Two meetings" in asked.last())
+
+        now += 24 * Assistant.HOUR
+        answers += says("[nothing]")
+        tick()
+        withTimeout(5_000) { a.person.first { it.tasks.single().runs.firstOrNull()?.outcome == Run.Outcome.NOTHING } }
+        quiet()
+    }
+
+    @Test fun `a task asks even for what it may do in the chat, and gives up waiting`() = runBlocking {
+        a.swarm.saveServer(a.swarm.state.value.settings.servers.single().copy(asks = false), null)
+        assertNull(a.save(Task(id = "t1", title = "Report", instructions = "Mail Bob", plan = Plan("2026-12-30T10:00", Repeat.DAILY))))
+        now += Assistant.HOUR + 1
+        answers += calls("Mail_send_mail", """{"to":"bob"}"""); answers += says("Couldn't, you didn't say yes")
+        a.tick()
+        assertTrue("For your task \"Report\"" in heard().second)
+        // Chatting goes on meanwhile, and doesn't count as an answer.
+        val held = answers.poll()
+        answers += says("Hello"); say("Hi"); assertEquals("Hello", heard().second)
+        answers += held
+        assertEquals(1, a.questions.value.size)
+        now += 13 * Assistant.HOUR
+        a.tick()
+        assertTrue("you didn't say yes" in heard().second)
+        assertTrue(used.isEmpty())
+
+        now += 12 * Assistant.HOUR
+        answers += calls("Mail_send_mail", """{"to":"bob"}"""); answers += says("Mailed")
+        tick()
+        val question = heard().first
+        say("always", replyTo = question)
+        assertTrue("Mailed" in heard().second)
+        assertEquals("task:t1", a.person.value.allowed.single().first())
+        a.delete("t1")
+        assertTrue(a.person.value.allowed.isEmpty())
+    }
+
+    @Test fun `stops at the day's limit, and pauses what keeps failing`() = runBlocking {
+        a.change { it.copy(limit = 50) }
+        a.save(Task(id = "t1", title = "One", instructions = "x", plan = Plan("2026-12-30T10:00", Repeat.MINUTES, 60)))
+        now += Assistant.HOUR + 1
+        answers += says("ok", 60)
+        a.tick()
+        assertTrue("ok" in heard().second)
+        now += Assistant.HOUR
+        tick(); a.tick()
+        assertTrue("today's limit" in heard().second)
+        quiet()
+        a.change { it.copy(limit = 1_000) }
+        repeat(3) {
+            now += Assistant.HOUR
+            val before = a.person.value.tasks.single().runs.size
+            tick()
+            withTimeout(20_000) { a.person.first { p -> p.tasks.single().let { it.runs.size > before && !it.running } } }
+        }
+        assertTrue("didn't finish" in heard().second)
+        assertTrue("failed 3 times in a row" in heard().second)
+        assertTrue(a.person.value.tasks.single().paused)
+    }
+
+    @Test fun `owns up to what a restart cut off, and doesn't do it twice`() = runBlocking {
+        a.save(Task(id = "t1", title = "One", instructions = "x", plan = Plan("2026-12-30T10:00")))
+        now += Assistant.HOUR + 1
+        answers += calls("Mail_send_mail", """{"to":"bob"}""")
+        a.tick()
+        heard()
+        scope.cancel()
+        kotlinx.coroutines.delay(500)
+        // As if the power went: nothing was tidied up.
+        val saved = Sealed(folder.root, "master", "@a:x").file("person")
+        val was = json.decodeFromString(Person.serializer(), saved.read()!!)
+        saved.write(json.encodeToString(Person.serializer(), was.copy(waiting = true, tasks = was.tasks.map { it.copy(running = true, nextAt = null) })))
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        a = open()
+        assertTrue("ask me again" in heard().second)
+        assertTrue("in the middle of **One**" in heard().second)
+        a.tick()
+        quiet()
+        assertTrue(a.person.value.tasks.single().over)
+        assertTrue(File(folder.root, "person").isFile)
+    }
+
+    @Test fun `with no model it says how to add one, and without a chat tasks wait`() = runBlocking {
+        a.swarm.removeProvider(a.swarm.state.value.settings.providers.single().id)
+        say("Hello")
+        assertTrue("I need a model" in heard().second)
+        a.change { it.copy(room = null) }
+        a.save(Task(id = "t1", title = "One", instructions = "x", plan = Plan("2026-12-30T10:00")))
+        now += Assistant.HOUR + 1
+        a.tick()
+        assertFalse(a.person.value.tasks.single().running)
+    }
+}
