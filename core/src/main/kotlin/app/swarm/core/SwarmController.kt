@@ -288,7 +288,8 @@ class SwarmController(
             val model = s.settings.model ?: models.singleOrNull()?.let { ModelRef(provider.id, it) }
             s.copy(settings = s.settings.copy(providers = providers, model = model, models = s.settings.models + (provider.id to models)), withKey = keys.keys.toSet())
         }
-        saveKeys()
+        // Closing the dialog now mustn't leave the key behind.
+        withContext(NonCancellable) { saveKeys() }
         saveSettings()
         return models
     }

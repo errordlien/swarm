@@ -46,7 +46,14 @@ class ChatClient(
         .build(),
 ) {
     suspend fun models(provider: Provider, key: String?): List<String> {
-        val request = request("${provider.baseUrl}/models", key).get().build()
+        val claude = provider.baseUrl.startsWith("https://api.anthropic.com/")
+        val request = request("${provider.baseUrl}/models" + if (claude) "?limit=1000" else "", key).get().apply {
+            // Anthropic's OpenAI-compatible side covers chat only. Its list of models is its own API's.
+            if (claude) {
+                header("anthropic-version", "2023-06-01")
+                if (!key.isNullOrBlank()) header("x-api-key", key).removeHeader("Authorization")
+            }
+        }.build()
         val events = exchange(request) { response, emit ->
             val root = parse(response.body.string()) ?: throw ChatException("That address answered, but not like an AI server.")
             val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray

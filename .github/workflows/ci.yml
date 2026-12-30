@@ -58,6 +58,12 @@ jobs:
           name: swarm-windows
           path: desktop/app/build/compose/binaries/main/msi/*.msi
           retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screens
+          path: desktop/app/build/screens/*.png
+          retention-days: 7
       # The daemon keeps files in ~/.gradle locked, and Windows then refuses to
       # let the cache be saved.
       - name: Stop Gradle so its cache can be saved
