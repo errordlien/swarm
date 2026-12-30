@@ -538,6 +538,14 @@ class SwarmController(
         note(listOf(NoteChange(here ?: newId().take(8), clean)))
     }
 
+    /** Adds several at once, as many as there's room for. */
+    fun addNotes(texts: List<String>) {
+        val room = (MAX_NOTES - state.value.notes.size).coerceAtLeast(0)
+        val clean = texts.mapNotNull { it.trim().take(MAX_NOTE).ifEmpty { null } }.distinct()
+        if (clean.isNotEmpty() && room > 0) note(clean.take(room).map { NoteChange(newId().take(8), it) })
+        if (clean.size > room) alert("Memory is full, so ${clean.size - room} of them weren't added. Delete something first.")
+    }
+
     fun deleteNotes(ids: Collection<String>) = note(ids.map { NoteChange(it, null) })
 
     fun useMemory(on: Boolean) {

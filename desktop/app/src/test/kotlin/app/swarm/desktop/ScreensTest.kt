@@ -8,6 +8,7 @@ import app.swarm.core.AttachmentKind
 import app.swarm.core.CheckEmoji
 import app.swarm.core.DeviceCheck
 import app.swarm.ui.DeviceCheckDialog
+import app.swarm.ui.ImportDialog
 import org.junit.Assume.assumeTrue
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -193,6 +194,12 @@ class ScreensTest {
         val emoji = listOf("🐶" to "Dog", "☂️" to "Umbrella", "🔧" to "Spanner", "💡" to "Light Bulb", "👍" to "Thumbs Up", "🚲" to "Bicycle", "⚓" to "Anchor").map { CheckEmoji(it.first, it.second) }
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         draw("emoji-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { DeviceCheckDialog(DeviceCheck("1", DeviceCheck.Step.COMPARE, "Nectar on Pixel", emoji), null, swarm) } }
+    }
+
+    @Test fun `draws importing memories`() {
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        draw("import-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform()) {} } }
+        draw("import-choose-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform(), listOf("Sends reports to boss@example.com") + (1..30).map { "Fact number $it about living in Brisbane, long enough to wrap." }) {} } }
     }
 
     /** The Windows half of the Matrix library has to be in the app, and match the other half. */

@@ -73,7 +73,11 @@ jobs:
         shell: bash
         env:
           SWARM_CRYPTO_DIR: ${{ github.workspace }}/crypto
-        run: ./gradlew -p desktop :core:test :app:test :app:packageMsi --stacktrace -Pswarm.version=0.0.1-ci.${{ github.run_number }} -Pswarm.build=${{ github.run_number }}
+        run: |
+          # Not side by side: building the installer starves the tests that time things.
+          options=(--stacktrace -Pswarm.version=0.0.1-ci.${{ github.run_number }} -Pswarm.build=${{ github.run_number }})
+          ./gradlew -p desktop :core:test :app:test "${options[@]}"
+          ./gradlew -p desktop :app:packageMsi "${options[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: swarm-windows
