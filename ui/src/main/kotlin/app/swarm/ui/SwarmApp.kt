@@ -188,10 +188,11 @@ private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, swa
         )
     }
     if (deleting) {
+        val synced = swarm.state.value.settings.devices.any { it.chats }
         AlertDialog(
             onDismissRequest = { deleting = false },
             title = { Text("Delete this chat?") },
-            text = { Text("\"${chat.title}\" will be gone from this device for good.") },
+            text = { Text("\"${chat.title}\" will be gone for good${if (synced) ", here and on your linked devices" else ""}.") },
             confirmButton = { TextButton({ swarm.delete(chat.id); deleting = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         )

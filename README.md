@@ -5,8 +5,8 @@ at home or in the cloud. Later, your devices will pair up and share the work of
 running models.
 
 **Early days.** Swarm can chat, stream, edit, retry, keep every version, search,
-take pictures and text files, use tools, and link your devices. Projects,
-syncing chats and pooling aren't built yet.
+take pictures and text files, use tools, link your devices and keep the same chats
+on each. Projects, artifacts and pooling aren't built yet.
 
 ## Connecting a model
 
@@ -45,6 +45,9 @@ ones included, in either direction.
 - To let the AI work on your PC from your phone, add a folder on the PC under
   "Folders linked devices can work in". Questions still come to your phone.
 - Swarm has to be open on the device doing the work.
+- Chats are kept the same on linked devices, whenever both have Swarm open. If
+  you add to one on both while they're apart, both versions are kept. Deleting a
+  chat deletes it on all of them. You can turn this off for each device.
 
 The connection is end-to-end encrypted ([iroh](https://www.iroh.computer)). It
 goes directly between devices when it can. Otherwise it passes through iroh's

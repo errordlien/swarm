@@ -125,7 +125,13 @@ data class Conversation(
     val model: ModelRef? = null,
     /** The folder the AI may work in, on the device its model runs on. */
     val folder: String? = null,
+    /** When anything about it last changed, its title included. See [changed]. */
+    val changedAt: Long = 0,
 ) {
+    val changed: Long get() = maxOf(changedAt, updatedAt)
+    /** A reply is still arriving. */
+    val busy: Boolean get() = messages.any { it.state == MessageState.STREAMING }
+
     /** The version being shown, first message to last. */
     fun path(leaf: String? = leafId): List<Message> {
         val byId = messages.associateBy { it.id }
@@ -180,4 +186,6 @@ data class Settings(
     val sharedFolders: List<String> = emptyList(),
     /** Replies stopped here that a linked device hasn't been told about yet: message to device. */
     val unsentStops: Map<String, String> = emptyMap(),
+    /** Chats that were deleted, and when, so linked devices delete them too and don't bring them back. */
+    val deleted: Map<String, Long> = emptyMap(),
 )
