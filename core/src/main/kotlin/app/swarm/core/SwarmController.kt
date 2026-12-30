@@ -85,7 +85,7 @@ class SwarmController(
     private val computer: ((File) -> List<Tool>)? = null,
     /** What linked devices call this one until the person names it. */
     private val usualName: String = "This device",
-    private val network: () -> computer.iroh.Preset = Link::everywhere,
+    private val network: Network = Network.Everywhere,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -99,6 +99,7 @@ class SwarmController(
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val links = Links()
     @Volatile private var closing = false
+    @Volatile private var keysUnreadable = false
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -109,13 +110,12 @@ class SwarmController(
                 if (store.unreadable > 0) problem = "Some saved chats or settings couldn't be read. They're still on this device, but not shown."
                 runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }
                     .onSuccess { it?.let(keys::putAll) }
-                    .onFailure { problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
+                    .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles(chats.flatMap { c -> c.messages.flatMap { m -> m.attachments.map { it.id } } }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
-                if (settings.devices.isNotEmpty()) {
-                    scope.launch { links.start() }
-                    chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
-                }
+                if (settings.devices.isNotEmpty()) scope.launch { links.start() }
+                // Even with no devices left, so it ends rather than waiting for good.
+                chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
             }
         }
     }
@@ -143,7 +143,7 @@ class SwarmController(
 
     fun pickModel(ref: ModelRef) {
         val id = state.value.openId
-        mutable.update { it.copy(draftFolder = it.draftFolder.takeIf { _ -> it.model?.device == ref.device }, draftModel = if (id == null) ref else it.draftModel, settings = it.settings.copy(model = ref)) }
+        mutable.update { it.copy(draftFolder = it.draftFolder.takeIf { _ -> (it.draftModel ?: it.settings.model)?.device == ref.device }, draftModel = if (id == null) ref else it.draftModel, settings = it.settings.copy(model = ref)) }
         // A folder belongs to one device.
         if (id != null) change(id) { it.copy(model = ref, folder = it.folder.takeIf { _ -> it.model?.device == ref.device }) }
         saveSettings()
@@ -289,6 +289,7 @@ class SwarmController(
 
     fun shareFolder(folder: String, on: Boolean) {
         mutable.update { it.copy(settings = it.settings.copy(sharedFolders = if (on) (it.settings.sharedFolders + folder).distinct() else it.settings.sharedFolders - folder)) }
+        if (!on) host.dropFolder(folder)
         saveSettings()
     }
 
@@ -304,9 +305,11 @@ class SwarmController(
 
         private suspend fun link(): Link = ready.withLock {
             link ?: run {
+                // Making a new identity now would write over the saved keys, and strand every linked device.
+                if (keysUnreadable) throw ChatException("Linked devices are off because the saved keys couldn't be read. Restart Swarm.")
                 val secret = keys[DEVICE_KEY]?.let { Base64.getDecoder().decode(it) }
                     ?: Link.newSecret().also { keys[DEVICE_KEY] = Base64.getEncoder().encodeToString(it); saveKeys() }
-                Link(secret, network(), ::serve).also { it.start(); link = it }
+                Link(secret, network, ::serve).also { it.start(); link = it }
             }
         }
 
@@ -316,21 +319,26 @@ class SwarmController(
 
         private suspend fun serve(from: String, wire: Wire) {
             val known = device(from) != null
-            val ask = withTimeout(if (known) 120_000 else 10_000) { wire.ask(if (known) Wire.MAX_FRAME else 8 * 1024) }
+            val ask = try {
+                withTimeout(if (known) 120_000 else 10_000) { wire.ask(if (known) Wire.MAX_FRAME else 8 * 1024) }
+            } catch (e: ChatException) {
+                throw if (known) e else ChatException(STRANGER)
+            }
             when {
                 ask is Ask.Pair -> {
                     val now = open
                     val right = now != null && now() < now.second && MessageDigest.isEqual(now.first.encodeToByteArray(), ask.secret.encodeToByteArray())
-                    if (!right) return wire.send(Told.No("That code has expired. Show a new one.", gone = true))
+                    if (!right) return wire.send(Told.No("That code has expired. Show a new one."))
                     endInvite()
-                    save(Device(from, ask.name.take(60), ask.ticket))
+                    add(Device(from, ask.name.take(60), ask.ticket))
                     wire.send(host.hi(deviceName))
                     alert("Linked with ${ask.name.take(60)}.")
                     launch { hello(from) }
                 }
-                !known -> wire.send(Told.No("That device doesn't know this one. Link them again.", gone = true))
+                !known -> wire.send(Told.No(STRANGER))
                 ask is Ask.Hello -> {
-                    device(from)?.let { save(it.copy(name = ask.name.take(60), ticket = ask.ticket)) }
+                    edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket) }
+                    scope.launch { sendStops() }
                     mutable.update { it.copy(reached = it.reached + (from to true)) }
                     wire.send(host.hi(deviceName))
                 }
@@ -338,12 +346,38 @@ class SwarmController(
             }
         }
 
-        private fun save(device: Device) {
-            mutable.update { s ->
-                val all = s.settings.devices
-                s.copy(settings = s.settings.copy(devices = if (all.any { it.id == device.id }) all.map { if (it.id == device.id) device else it } else all + device))
-            }
+        /** Only linking adds a device. */
+        private fun add(device: Device) {
+            mutable.update { s -> s.copy(settings = s.settings.copy(devices = s.settings.devices.filter { it.id != device.id } + device)) }
             saveSettings()
+        }
+
+        /** Does nothing if it's been unlinked meanwhile, or that would bring it back. */
+        private fun edit(id: String, change: (Device) -> Device) {
+            mutable.update { s -> s.copy(settings = s.settings.copy(devices = s.settings.devices.map { if (it.id == id) change(it) else it })) }
+            saveSettings()
+        }
+
+        /** Tells other devices about replies stopped while they couldn't be reached. */
+        private suspend fun sendStops() {
+            state.value.settings.unsentStops.forEach { (message, device) ->
+                val told = device(device) == null || try { ask(device, Ask.Stop(message)); true } catch (e: ChatException) { false }
+                if (told) {
+                    mutable.update { it.copy(settings = it.settings.copy(unsentStops = it.settings.unsentStops - message)) }
+                    saveSettings()
+                }
+            }
+        }
+
+        private suspend fun stop(device: String, message: String) {
+            mutable.update { it.copy(settings = it.settings.copy(unsentStops = it.settings.unsentStops + (message to device))) }
+            saveSettings()
+            // After that, whenever the two next talk.
+            repeat(6) { n ->
+                sendStops()
+                if (message !in state.value.settings.unsentStops) return
+                delay(2_000L shl n)
+            }
         }
 
         suspend fun invite() {
@@ -363,14 +397,15 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            save(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
 
         fun unlink(id: String) {
             mutable.update { s ->
-                s.copy(settings = s.settings.copy(devices = s.settings.devices.filter { it.id != id }, model = s.settings.model?.takeIf { it.device != id }), reached = s.reached - id)
+                val drafted = (s.draftModel ?: s.settings.model)?.device == id
+                s.copy(draftFolder = s.draftFolder.takeIf { !drafted }, draftModel = s.draftModel?.takeIf { it.device != id }, settings = s.settings.copy(devices = s.settings.devices.filter { it.id != id }, model = s.settings.model?.takeIf { it.device != id }), reached = s.reached - id)
             }
             saveSettings()
             host.drop(id)
@@ -387,7 +422,10 @@ class SwarmController(
                 null
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
-            if (hi != null) device(id)?.let { save(it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders)) }
+            if (hi != null) {
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders) }
+                sendStops()
+            }
         }
 
         suspend fun ask(id: String, ask: Ask): Told {
@@ -407,9 +445,13 @@ class SwarmController(
             var last = blank
             var accepted = run == null
             var tries = 0
+            var saved = now()
             fun put(message: Message) {
+                val worthSaving = message.steps != last.steps || now() - saved > SAVE_MS
                 last = message
                 show(chatId, message)
+                // The other device may not have it any more by the time we're back.
+                if (worthSaving) { saved = now(); scope.launch { save(chatId) } }
             }
             try {
                 save(chatId)
@@ -437,6 +479,7 @@ class SwarmController(
                     } catch (e: UnreachableException) {
                         mutable.update { it.copy(reached = it.reached + (id to false)) }
                         // Once it has the job, it's worth waiting for however long. Before that, say so soon.
+                        if (device(id) == null) throw GoneException("That device isn't linked any more.")
                         if (!accepted && ++tries >= 2) throw e
                         put(last.copy(notice = if (accepted) "Lost touch with ${device(id)?.name}. It carries on by itself; Swarm keeps trying." else "Looking for ${device(id)?.name}…"))
                         delay((2_000L shl tries.coerceAtMost(4)).also { if (accepted) tries++ })
@@ -448,7 +491,7 @@ class SwarmController(
             } catch (e: CancellationException) {
                 if (closing) throw e
                 put(last.stopped("Stopped."))
-                scope.launch { runCatching { withTimeout(30_000) { ask(id, Ask.Stop(blank.id)) } } }
+                scope.launch { stop(id, blank.id) }
                 throw e
             } catch (e: Exception) {
                 put(last.stopped("").copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Something went wrong: ${e.message ?: e::class.simpleName}"))
@@ -590,6 +633,7 @@ class SwarmController(
         running.forEach { it.cancelAndJoin() }
         chats.forEach { save(it) }
         guarded { store.saveSettings(state.value.settings) }
+        host.stop()
         // Anything queued before this has had its turn once the last write is done.
         unsaved.toList().forEach { save(it) }
         links.stop()
@@ -638,6 +682,8 @@ class SwarmController(
 
         /** Where this device keeps its own secret, among the API keys. */
         private const val DEVICE_KEY = "#device"
+        private const val STRANGER = "That device doesn't know this one. Link them again."
+        private const val SAVE_MS = 3_000L
         private const val INVITE_MS = 10 * 60 * 1000L
 
         /** The ticket and secret in a code, if it is one. */

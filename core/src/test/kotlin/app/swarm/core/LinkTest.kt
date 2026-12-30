@@ -31,7 +31,7 @@ class LinkTest {
 
     private inner class Node(val name: String, val dir: File = folder.newFolder(name), val secrets: SecretStore = Secrets()) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val swarm = SwarmController(ChatStore(dir), secrets, scope, computer = ::computerTools, usualName = name, network = ::presetMinimal)
+        val swarm = SwarmController(ChatStore(dir), secrets, scope, computer = ::computerTools, usualName = name, network = Network(::presetMinimal, relayed = false))
         init { made += this; runBlocking { until { it.loaded } } }
         suspend fun until(test: (SwarmState) -> Boolean): SwarmState = withTimeout(40_000) { swarm.state.first(test) }
         suspend fun settled() = until { it.open != null && !it.replying }.open!!.path().last()
@@ -68,7 +68,8 @@ class LinkTest {
     }
 
     private fun sse(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-    private fun slow(text: String) = MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\n" + ": wait\n\n".repeat(40) + "data: {\"choices\":[{\"delta\":{\"content\":\" end\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").throttleBody(64, 500, TimeUnit.MILLISECONDS).build()
+    // The pace holds for what it's sent as well, so it can't be too slow.
+    private fun slow(text: String) = MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\n" + ": wait\n\n".repeat(320) + "data: {\"choices\":[{\"delta\":{\"content\":\" end\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").throttleBody(512, 500, TimeUnit.MILLISECONDS).build()
 
     @Test fun `hands over the whole job, and asks where the person is`() = runBlocking {
         val (phone, pc) = pair()
@@ -129,6 +130,58 @@ class LinkTest {
         Unit
     }
 
+    @Test fun `stops work when a folder is taken away or the PC closes`() = runBlocking {
+        val (phone, pc) = pair()
+        val work = folder.newFolder("work")
+        pc.swarm.shareFolder(work.path, true)
+        phone.swarm.workIn(work.path)
+        model.enqueue(slow("start"))
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "start" }
+        pc.swarm.shareFolder(work.path, false)
+        assertEquals(MessageState.STOPPED, phone.settled().state)
+
+        phone.swarm.open(null)
+        model.enqueue(slow("again"))
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "again" }
+        // What arrived is on the phone's disk before the end.
+        withTimeout(10_000) { while (phone.dir.resolve("chats").walk().none { it.isFile && "again" in it.readText() }) delay(50) }
+        val busy = pc.scope
+        pc.swarm.close()
+        assertEquals(0, pc.swarm.state.value.hosting)
+        busy.cancel()
+    }
+
+    @Test fun `tells a device to stop once it can be reached again`() = runBlocking {
+        val (phone, pc) = pair()
+        model.enqueue(MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"start\"}}]}\n\n" + ": wait\n\n".repeat(32000)).throttleBody(512, 500, TimeUnit.MILLISECONDS).build())
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "start" }
+        phone.swarm.stop()
+        // Closed straight away, so it may not have got through.
+        phone.quit()
+        val again = Node("phone2", phone.dir, phone.secrets)
+        again.swarm.refreshDevices()
+        pc.until { it.hosting == 0 }
+        again.until { it.settings.unsentStops.isEmpty() }
+        Unit
+    }
+
+    @Test fun `leaves saved keys alone when they can't be read`() = runBlocking {
+        val (phone, _) = pair()
+        phone.quit()
+        val locked = object : SecretStore {
+            var wrote = false
+            override fun read(): String = error("locked")
+            override fun write(text: String) { wrote = true }
+        }
+        val again = Node("phone2", phone.dir, locked)
+        again.swarm.refreshDevices()
+        delay(500)
+        assertFalse(locked.wrote)
+    }
+
     @Test fun `only lets in devices with a fresh code`() = runBlocking {
         val (_, pc) = pair()
         val used = code(pc)
@@ -147,7 +200,7 @@ class LinkTest {
         pc.swarm.unlink(tablet.id)
         delay(200)
         first.swarm.pickModel(ModelRef("p", "m1", first.swarm.state.value.settings.devices.single().id))
-        first.swarm.send("Hi")
+        first.swarm.send("Hi ".repeat(3_000_000))
         assertTrue(first.settled().notice!!, first.settled().notice!!.contains("Link them again"))
         assertEquals(1, model.requestCount)
         assertNotNull(qrCode(used))

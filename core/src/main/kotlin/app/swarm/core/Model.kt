@@ -178,4 +178,6 @@ data class Settings(
     val deviceName: String = "",
     /** Folders on this computer that linked devices may work in. */
     val sharedFolders: List<String> = emptyList(),
+    /** Replies stopped here that a linked device hasn't been told about yet: message to device. */
+    val unsentStops: Map<String, String> = emptyMap(),
 )

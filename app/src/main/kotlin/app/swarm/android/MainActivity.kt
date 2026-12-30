@@ -60,6 +60,8 @@ class MainActivity : ComponentActivity(), Platform {
 
     /** A code from another device, scanned with the camera app. */
     private fun takeCode(intent: Intent) {
+        // Opening Swarm from recent apps brings the old one back.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { (application as SwarmApplication).swarm.offered(it) }
     }
 

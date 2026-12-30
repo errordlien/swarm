@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -70,15 +71,21 @@ internal sealed interface Told {
     /** Added to the end since the last [Now] or [More]. */
     @Serializable data class More(val text: String, val reasoning: String) : Told
     @Serializable data object Ok : Told
-    /** [gone]: it has no such reply, so asking again is pointless. */
-    @Serializable data class No(val reason: String, val gone: Boolean = false) : Told
+    /** Asking again won't help. */
+    @Serializable data class No(val reason: String) : Told
 }
 
 private val wireJson = Json { ignoreUnknownKeys = true }
 
 /** One question and its answers. Frames are a length and then that many bytes. */
 internal class Wire(private val out: SendStream, private val into: RecvStream) {
-    suspend fun send(ask: Ask) = send(wireJson.encodeToString(ask).encodeToByteArray())
+    suspend fun send(ask: Ask) {
+        try {
+            send(wireJson.encodeToString(ask).encodeToByteArray())
+        } catch (_: IrohException) {
+            // It may have stopped listening because it already said no. Reading the answer shows which.
+        }
+    }
     suspend fun send(told: Told) = send(wireJson.encodeToString(told).encodeToByteArray())
     suspend fun ask(limit: Int): Ask = wireJson.decodeFromString(read(limit).decodeToString())
     suspend fun told(): Told = wireJson.decodeFromString(read(MAX_FRAME).decodeToString())
@@ -91,13 +98,24 @@ internal class Wire(private val out: SendStream, private val into: RecvStream) {
         return if (size == 0) ByteArray(0) else into.readExact(size.toUInt())
     }
 
+    /** Finished with this question. If the other side is still sending, that tells it not to. */
+    suspend fun close() {
+        out.finish()
+        into.stop(0u)
+    }
+
     /** Nothing more to send. What was sent still arrives. */
     suspend fun end() = out.finish()
 
-    /** Waits, not for long, for the other side to have read everything. */
-    suspend fun drained() { withTimeoutOrNull(10_000) { out.stopped() } }
-
     companion object { const val MAX_FRAME = 48 * 1024 * 1024 }
+}
+
+/** How devices find each other. */
+class Network(val preset: () -> Preset, val relayed: Boolean) {
+    companion object {
+        /** Anywhere with internet, helped by the relays iroh's makers run. */
+        val Everywhere = Network(::presetN0, relayed = true)
+    }
 }
 
 /** The other device can't be reached just now. */
@@ -108,16 +126,16 @@ class UnreachableException(cause: Throwable? = null) : ChatException("Can't reac
  * other when their networks allow it, and through a relay that can't read
  * anything when not. [serve] answers one question from the device it names.
  */
-internal class Link(private val secret: ByteArray, private val preset: Preset, private val serve: suspend (String, Wire) -> Unit) {
+internal class Link(private val secret: ByteArray, private val network: Network, private val serve: suspend (String, Wire) -> Unit) {
     private val scope = CoroutineScope(SupervisorJob())
     private val opening = Mutex()
     @Volatile private var endpoint: Endpoint? = null
-    @Volatile private var waited = false
+    @Volatile private var waited = !network.relayed
     private val connections = ConcurrentHashMap<String, Connection>()
     private val incoming: MutableSet<Connection> = ConcurrentHashMap.newKeySet()
 
     private suspend fun endpoint(): Endpoint = opening.withLock {
-        endpoint ?: Endpoint.bind(EndpointOptions(preset = preset, secretKey = secret, alpns = listOf(ALPN))).also { made ->
+        endpoint ?: Endpoint.bind(EndpointOptions(preset = network.preset(), secretKey = secret, alpns = listOf(ALPN))).also { made ->
             endpoint = made
             scope.launch { while (true) { val next = made.acceptNext() ?: break; launch { answer { next.accept().connect() } } } }
         }
@@ -141,15 +159,18 @@ internal class Link(private val secret: ByteArray, private val preset: Preset, p
             while (true) {
                 val stream = connection.acceptBi()
                 scope.launch {
+                    val wire = Wire(stream.send(), stream.recv())
                     // A device that hangs up, or talks nonsense, only spoils its own question.
                     try {
-                        val wire = Wire(stream.send(), stream.recv())
                         serve(from, wire)
-                        wire.end()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
+                    } catch (e: IrohException) {
+                        return@launch
+                    } catch (e: Exception) {
+                        if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                        // Say why, or the other device would wait for nothing.
+                        runCatching { wire.send(Told.No((e as? ChatException)?.message ?: "Something went wrong on that device: ${e.message ?: e::class.simpleName}")) }
                     }
+                    runCatching { wire.close() }
                 }
             }
         } catch (_: IrohException) {
@@ -205,7 +226,6 @@ internal class Link(private val secret: ByteArray, private val preset: Preset, p
         private const val CONNECT_MS = 20_000L
         fun newSecret(): ByteArray = SecretKey.generate().toBytes()
         fun idIn(ticket: String): String? = runCatching { EndpointTicket.fromString(ticket).endpointAddr().id().toString() }.getOrNull()
-        fun everywhere(): Preset = presetN0()
     }
 }
 
