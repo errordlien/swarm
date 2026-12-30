@@ -1,6 +1,7 @@
 package app.swarm.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 fun newId(): String = UUID.randomUUID().toString()
@@ -43,6 +44,36 @@ data class Attachment(
     val kind: AttachmentKind,
 )
 
+@Serializable
+enum class CallState { WAITING, RUNNING, DONE, FAILED, REFUSED, STOPPED }
+
+/** One use of a tool, and what came of it. */
+@Serializable
+data class ToolCall(
+    val id: String,
+    val name: String,
+    /** For the person, like "Run a command". */
+    val title: String = name,
+    /** JSON, as the model wrote it. */
+    val arguments: String,
+    val state: CallState = CallState.RUNNING,
+    /** The person has to say yes before it goes ahead. */
+    val asking: Boolean = false,
+    val result: String? = null,
+    /** Google's own marks on a call, which it wants back unchanged. */
+    val extra: JsonObject? = null,
+)
+
+/** A part of a reply that ended with the model using tools and then carrying on. */
+@Serializable
+data class Step(
+    val text: String = "",
+    val reasoning: String = "",
+    val calls: List<ToolCall>,
+    /** The provider sent its thinking under this name, and may want it back beside the calls. */
+    val reasoningField: String? = null,
+)
+
 /**
  * One message in a chat's tree. Editing or retrying never changes a message, it
  * adds a sibling with the same [parentId]. That keeps every version, and lets
@@ -55,6 +86,8 @@ data class Message(
     val role: Role,
     val text: String,
     val reasoning: String = "",
+    /** What a reply did before [text], first to last. */
+    val steps: List<Step> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
     /** What wrote it, for replies. */
     val model: ModelRef? = null,
@@ -62,7 +95,18 @@ data class Message(
     val state: MessageState = MessageState.DONE,
     /** Why it failed or stopped, in words for the person. */
     val notice: String? = null,
-)
+) {
+    /** Everything the reply said, including between tools. */
+    val fullText: String get() = (steps.map { it.text } + text).filter { it.isNotBlank() }.joinToString("\n\n")
+
+    /** This reply, cut off where it was. */
+    fun stopped(why: String): Message = copy(
+        state = MessageState.STOPPED, notice = why,
+        steps = steps.map { step ->
+            step.copy(calls = step.calls.map { if (it.state == CallState.WAITING || it.state == CallState.RUNNING) it.copy(state = CallState.STOPPED, asking = false) else it })
+        },
+    )
+}
 
 @Serializable
 data class Conversation(
@@ -74,6 +118,8 @@ data class Conversation(
     /** The last message of the version being shown. */
     val leafId: String? = null,
     val model: ModelRef? = null,
+    /** The folder on this computer the AI may work in. */
+    val folder: String? = null,
 ) {
     /** The version being shown, first message to last. */
     fun path(leaf: String? = leafId): List<Message> {
@@ -118,4 +164,7 @@ data class Settings(
     val instructions: String = "",
     /** Models each provider listed last time, so the picker works offline. */
     val models: Map<String, List<String>> = emptyMap(),
+    val servers: List<ToolServer> = emptyList(),
+    /** Offer to read web pages. */
+    val webPages: Boolean = true,
 )

@@ -33,7 +33,7 @@ class SwarmControllerTest {
     private lateinit var swarm: SwarmController
     private lateinit var provider: Provider
 
-    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope)
+    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, computer = ::computerTools)
     private fun sse(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
     private suspend fun SwarmController.until(test: (SwarmState) -> Boolean) = withTimeout(10_000) { state.first(test) }
     private suspend fun SwarmController.settled() = until { it.open != null && !it.replying }
@@ -76,6 +76,136 @@ class SwarmControllerTest {
         assertEquals(5, state.chats.getValue(third.id).messages.size)
         assertEquals(setOf(provider.id), state.withKey)
         assertFalse(File(folder.root, "settings.json").readText().contains("secret"))
+    }
+
+    private fun calls(vararg calls: Pair<String, String>) = MockResponse(
+        body = calls.mapIndexed { i, (name, args) -> "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\",\"tool_calls\":[{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"$name\",\"arguments\":${kotlinx.serialization.json.JsonPrimitive(args)}}}]}}]}\n\n" }.joinToString("") +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+    )
+    private suspend fun SwarmController.asking() = until { s -> s.open?.path()?.last()?.steps?.lastOrNull()?.calls?.any { it.asking } == true }.open!!.path().last()
+
+    @Test fun `uses tools, asks first, and carries on`() = runBlocking {
+        val work = folder.newFolder("work").apply { resolve("in.txt").writeText("eggs") }
+        swarm.workIn(work.path)
+        server.enqueue(calls("read_file" to "{\"path\":\"in.txt\"}", "write_file" to "{\"path\":\"out.txt\",\"content\":\"ham\"}"))
+        server.enqueue(calls("write_file" to "{\"path\":\"two.txt\",\"content\":\"2\"}", "run_command" to "{\"command\":\"echo hi\"}"))
+        server.enqueue(sse("all done"))
+        swarm.send("Do it")
+        val first = swarm.asking()
+        assertEquals("eggs\n", first.steps[0].calls[0].result)
+        assertFalse(work.resolve("out.txt").exists())
+        swarm.answer(first.id, 0, 1, Answer.ALWAYS)
+        // The second write is covered, the command isn't.
+        val second = swarm.until { s -> s.open!!.path().last().steps.getOrNull(1)?.calls?.get(1)?.asking == true }.open!!.path().last()
+        assertEquals("ham" to "2", work.resolve("out.txt").readText() to work.resolve("two.txt").readText())
+        swarm.answer(second.id, 1, 1, Answer.NO)
+        val done = swarm.settled().open!!.path().last()
+        assertEquals("all done" to MessageState.DONE, done.text to done.state)
+        assertEquals(CallState.REFUSED, done.steps[1].calls[1].state)
+
+        server.takeRequest()
+        val sent = server.takeRequest().body!!.utf8()
+        assertTrue(sent, "\"reasoning_content\":\"hmhm\"" in sent && "\"tool_call_id\":\"c0\",\"content\":\"eggs\\n\"" in sent)
+        // Tools stay in the history for the next question.
+        server.takeRequest()
+        server.enqueue(sse("ok"))
+        swarm.send("Thanks"); swarm.settled()
+        assertTrue("two.txt" in server.takeRequest().body!!.utf8())
+    }
+
+    @Test fun `stops while asking`() = runBlocking {
+        swarm.workIn(folder.newFolder("work").path)
+        server.enqueue(calls("run_command" to "{\"command\":\"echo hi\"}"))
+        swarm.send("Go")
+        swarm.asking()
+        swarm.stop()
+        val last = swarm.settled().open!!.path().last()
+        assertEquals(MessageState.STOPPED to CallState.STOPPED, last.state to last.steps[0].calls[0].state)
+        assertFalse(last.steps[0].calls[0].asking)
+        // The next question still makes sense to a model that insists on turns, and "always" is per folder.
+        server.enqueue(sse("ok"))
+        swarm.send("Never mind"); swarm.settled()
+        server.takeRequest()
+        val sent = server.takeRequest().body!!.utf8()
+        assertTrue(sent, "\"role\":\"assistant\",\"content\":\"[Stopped]\"" in sent)
+    }
+
+    @Test fun `asks again in another folder`() = runBlocking {
+        val write = "write_file" to "{\"path\":\"a\",\"content\":\"b\"}"
+        swarm.workIn(folder.newFolder("one").path)
+        server.enqueue(calls(write)); server.enqueue(sse("ok"))
+        swarm.send("Go")
+        swarm.answer(swarm.asking().id, 0, 0, Answer.ALWAYS)
+        swarm.settled()
+        swarm.workIn(folder.newFolder("two").path)
+        server.enqueue(calls(write))
+        swarm.send("Again")
+        assertTrue(swarm.asking().steps[0].calls[0].asking)
+        swarm.stop()
+    }
+
+    @Test fun `answers without tools when the model has none`() = runBlocking {
+        swarm.workIn(folder.newFolder("work").path)
+        repeat(2) { if (it == 0) server.enqueue(MockResponse(code = 400, body = "{\"error\":{\"message\":\"registry.ollama.ai/library/gemma:2b does not support tools\"}}")); server.enqueue(sse("plain")) }
+        swarm.send("Hi")
+        val last = swarm.settled().open!!.path().last()
+        assertEquals("plain" to MessageState.DONE, last.text to last.state)
+        assertTrue(last.notice!!.contains("can't use tools"))
+        assertTrue("\"tools\"" in server.takeRequest().body!!.utf8())
+        assertFalse("\"tools\"" in server.takeRequest().body!!.utf8())
+    }
+
+    private fun rpc(result: String) = MockResponse(body = "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":$result}")
+    /** Answers with the request's own id, as a real server does. */
+    private fun toolServer(answer: (method: String, okhttp3.Headers) -> MockResponse) = MockWebServer().apply {
+        dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                val body = parse(request.body!!.utf8()) as kotlinx.serialization.json.JsonObject
+                val made = answer(body.text("method")!!, request.headers)
+                val text = okio.Buffer().also { made.body?.writeTo(it) }.readUtf8().replace("ID", body.text("id") ?: "0")
+                return made.newBuilder().body(text).build()
+            }
+        }
+        start()
+    }
+    private val lights = "{\"tools\":[{\"name\":\"turn on\",\"title\":\"Turn on\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"room\":{\"type\":\"string\",\"x-mcp-header\":\"Room\"}}}}]}"
+
+    @Test fun `uses a tool server that speaks the 2026 version`() = runBlocking {
+        val home = toolServer { method, headers ->
+            if (headers["Mcp-Method"] != method || headers["MCP-Protocol-Version"] != "2026-07-28") MockResponse(code = 400)
+            else if (method == "tools/list") rpc(lights)
+            else rpc("{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"on in ${headers["Mcp-Param-Room"]}, ${headers["Mcp-Name"]}, ${headers["Authorization"]}\"}]}")
+        }
+        swarm.saveServer(ToolServer(name = "Home", url = home.url("/mcp").toString(), asks = false), "k")
+        server.enqueue(calls("Home_turn_on" to "{\"room\":\"den\"}")); server.enqueue(sse("ok"))
+        swarm.send("Lights")
+        val call = swarm.settled().open!!.path().last().steps.single().calls.single()
+        assertEquals("on in den, turn on, Bearer k" to "Home: Turn on", call.result to call.title)
+        home.close()
+    }
+
+    @Test fun `uses an older tool server, and signs in again when forgotten`() = runBlocking {
+        var opened = 0
+        val home = toolServer { method, headers ->
+            val known = headers["Mcp-Session-Id"] == "s$opened"
+            when {
+                method == "initialize" -> rpc("{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}").newBuilder().setHeader("Mcp-Session-Id", "s${++opened}").build()
+                headers["Mcp-Session-Id"] == null -> MockResponse(code = 400, body = "Missing session")
+                !known -> MockResponse(code = 404)
+                method == "notifications/initialized" -> MockResponse(code = 202)
+                method == "tools/list" -> rpc(lights)
+                else -> MockResponse.Builder().setHeader("Content-Type", "text/event-stream")
+                    .body("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":ID,\ndata: \"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no bulb\"}],\"isError\":true}}\n\n").build()
+            }
+        }
+        swarm.saveServer(ToolServer(name = "Home", url = home.url("/mcp").toString(), asks = false), null)
+        opened++ // As if it restarted.
+        server.enqueue(calls("Home_turn_on" to "{}")); server.enqueue(sse("ok"))
+        swarm.send("Lights")
+        val call = swarm.settled().open!!.path().last().steps.single().calls.single()
+        assertEquals("no bulb" to CallState.FAILED, call.result to call.state)
+        assertEquals(3, opened)
+        home.close()
     }
 
     @Test fun `stops a slow reply and keeps what arrived`() = runBlocking {

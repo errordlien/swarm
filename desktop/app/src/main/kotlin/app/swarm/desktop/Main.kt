@@ -9,6 +9,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.swarm.core.ChatStore
 import app.swarm.core.SwarmController
+import app.swarm.core.computerTools
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +34,7 @@ fun main() {
         exitProcess(0)
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir), secretStore(File(dataDir, "keys.bin")), scope)
+    val swarm = SwarmController(ChatStore(dataDir), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools)
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         Window(

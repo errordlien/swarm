@@ -2,6 +2,7 @@ package app.swarm.desktop
 
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
+import app.swarm.core.CallState
 import app.swarm.core.ChatStore
 import app.swarm.core.Conversation
 import app.swarm.core.Message
@@ -11,7 +12,9 @@ import app.swarm.core.Provider
 import app.swarm.core.Role
 import app.swarm.core.SecretStore
 import app.swarm.core.Settings
+import app.swarm.core.Step
 import app.swarm.core.SwarmController
+import app.swarm.core.ToolCall
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
 import kotlinx.coroutines.CoroutineScope
@@ -104,8 +107,16 @@ class ScreensTest {
             ),
         )
         store.saveChat(chat)
+        val steps = listOf(
+            Step("I'll look first.", calls = listOf(ToolCall("1", "read_file", "Read a file", """{"path":"notes.md"}""", CallState.DONE, result = "Milk"))),
+            Step(calls = listOf(ToolCall("2", "run_command", "Run a command", """{"command":"ssh nas uptime"}""", CallState.WAITING, asking = true))),
+        )
+        val working = chat.copy(id = "work", folder = "C:\\Users\\me\\project", messages = listOf(chat.messages[0], chat.messages[2].copy(text = "", steps = steps)))
+        store.saveChat(working)
         draw("chat-wide-dark", 1180, 900, dark = true, open = chat.id)
         draw("chat-wide-light", 1180, 900, dark = false, open = chat.id)
+        draw("tools-wide", 1180, 900, dark = true, open = "work")
+        draw("tools-phone", 400, 860, dark = false, open = "work")
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
     }
 }

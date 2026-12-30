@@ -67,7 +67,7 @@ class ChatStore(private val dir: File) {
         .mapNotNull { read(it, Conversation.serializer()) }
         .map { chat ->
             chat.copy(messages = chat.messages.map {
-                if (it.state == MessageState.STREAMING) it.copy(state = MessageState.STOPPED, notice = "Swarm closed before this finished.") else it
+                if (it.state == MessageState.STREAMING) it.stopped("Swarm closed before this finished.") else it
             })
         }
 
