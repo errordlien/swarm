@@ -85,10 +85,11 @@ internal class McpClient(private val http: OkHttpClient) {
         return tools
     }
 
-    /** Null means the server has forgotten this session, so [open] a new one. */
-    suspend fun call(server: ToolServer, key: String?, session: McpSession, tool: ServerTool, arguments: JsonObject): ToolResult? {
+    /** Null means the server seems to have forgotten this session, so [open] a new one. Never null when it's [fresh]. */
+    suspend fun call(server: ToolServer, key: String?, session: McpSession, tool: ServerTool, arguments: JsonObject, fresh: Boolean): ToolResult? {
         val answer = post(server, key, session, "tools/call", mapOf("name" to JsonPrimitive(tool.name), "arguments" to arguments), tool)
-        if (answer.status == 404 && session.sessionId != null) return null
+        // It should be 404, but some say 400.
+        if (!fresh && session.sessionId != null && answer.result == null && answer.status in setOf(400, 404)) return null
         val result = answer.result ?: return ToolResult(problem(answer).message!!, failed = true)
         if (result.text("resultType") == "input_required") return ToolResult("This tool wants to ask the person something directly, which Swarm can't do yet.", failed = true)
         val parts = (result["content"] as? JsonArray).orEmpty().mapNotNull { part ->

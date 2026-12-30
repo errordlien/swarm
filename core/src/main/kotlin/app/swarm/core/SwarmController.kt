@@ -31,6 +31,7 @@ import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -79,7 +80,8 @@ class SwarmController(
 
     private val web = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
-    private val sessions = ConcurrentHashMap<String, McpSession>()
+    /** By server and address, so one never goes to an address it didn't come from. */
+    private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
     /** Questions on screen, by [place]. */
     private val questions = ConcurrentHashMap<String, CompletableDeferred<Answer>>()
     /** What "always in this chat" was said to. Forgotten when Swarm closes. */
@@ -194,7 +196,9 @@ class SwarmController(
             messages = chat.messages + listOfNotNull(message, reply), leafId = reply.id, updatedAt = at, model = model,
         )
         val history = started.path(reply.parentId)
-        val job = scope.launch(start = CoroutineStart.LAZY) { receive(started, reply, provider, model, history) }
+        // Taken together with the address, in case Settings changes both while the reply is going.
+        val key = keys[provider.id]
+        val job = scope.launch(start = CoroutineStart.LAZY) { receive(started, reply, provider, key, model, history) }
         replies[chat.id] = job
         job.invokeOnCompletion {
             replies.remove(chat.id, job)
@@ -211,7 +215,7 @@ class SwarmController(
         return true
     }
 
-    private suspend fun receive(chat: Conversation, blank: Message, provider: Provider, model: ModelRef, history: List<Message>) {
+    private suspend fun receive(chat: Conversation, blank: Message, provider: Provider, key: String?, model: ModelRef, history: List<Message>) {
         val chatId = chat.id
         val lock = Any()
         val text = StringBuilder()
@@ -252,7 +256,7 @@ class SwarmController(
                                 if (++ticks % SAVE_EVERY == 0) save(chatId)
                             }
                         }
-                        client.chat(provider, keys[provider.id], model.model, messages, tools.map { it.forModel() }).collect { event ->
+                        client.chat(provider, key, model.model, messages, tools.map { it.forModel() }).collect { event ->
                             when (event) {
                                 is ChatEvent.Text -> synchronized(lock) { text.append(event.text) }
                                 is ChatEvent.Reasoning -> synchronized(lock) { reasoning.append(event.text); reasoningField = event.field }
@@ -263,9 +267,9 @@ class SwarmController(
                         screen.cancel()
                     }
                 } catch (e: NoToolsException) {
-                    withoutTools += model
+                    if (e.certain) withoutTools += model
                     tools = emptyList()
-                    if (wanted) notice = NO_TOOLS
+                    notice = if (!e.certain) "The provider didn't accept the tools, so it answered without them. It said: ${e.message?.take(300)}" else if (wanted) NO_TOOLS else null
                     continue
                 }
                 when {
@@ -286,7 +290,7 @@ class SwarmController(
                         synchronized(lock) { steps[step] = steps[step].copy(calls = steps[step].calls.mapIndexed { i, c -> if (i == at) edit(c) else c }) }
                         show(MessageState.STREAMING)
                     }
-                    use(chatId, blank.id, step, at, calls[at], tools, ::set)
+                    use(chat, blank.id, step, at, calls[at], tools, ::set)
                     save(chatId)
                 }
                 if (steps.size >= MAX_STEPS) return show(MessageState.STOPPED, "Paused after $MAX_STEPS rounds of tools. Say \"continue\" to carry on.")
@@ -304,11 +308,11 @@ class SwarmController(
     // Tools
 
     /** Runs one call, asking first if it should, and records how it went through [set]. */
-    private suspend fun use(chatId: String, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, set: ((ToolCall) -> ToolCall) -> Unit) {
+    private suspend fun use(chat: Conversation, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, set: ((ToolCall) -> ToolCall) -> Unit) {
         fun done(result: ToolResult) = set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(result.text)) }
         val tool = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
-        val covered = listOf(chatId, tool.name, tool.title, tool.covers(arguments))
+        val covered = listOf(chat.id, chat.folder.orEmpty(), tool.name, tool.title, tool.covers(arguments))
         if (tool.asks && covered !in allowed) {
             val key = place(messageId, step, at)
             val question = CompletableDeferred<Answer>().also { questions[key] = it }
@@ -335,25 +339,24 @@ class SwarmController(
         if (settings.webPages) tools += webPageTool(web)
         val names = tools.mapTo(HashSet()) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
+            // Taken now, so a key typed in later can't go to an address it wasn't meant for.
+            val key = keys[server.id]
             server.tools.forEach { offered ->
                 val base = "${server.name}_${offered.name}".replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(60)
                 val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first(names::add)
                 // OpenAI turns down a schema with no "properties" at all.
                 val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-                tools += Tool(name, "${server.name}: ${offered.title ?: offered.name}", offered.description, schema, server.asks) { callServer(server, offered, it) }
+                tools += Tool(name, "${server.name}: ${offered.title ?: offered.name}", offered.description, schema, server.asks, covers = { "${server.id} ${server.url}" }) { callServer(server, key, offered, it) }
             }
         }
-        return tools
+        return tools.take(MAX_TOOLS)
     }
 
-    private suspend fun callServer(server: ToolServer, tool: ServerTool, arguments: JsonObject): ToolResult {
-        // Twice, in case the server restarted and forgot us.
-        repeat(2) {
-            val session = sessions[server.id] ?: mcp.open(server, keys[server.id]).also { sessions[server.id] = it }
-            mcp.call(server, keys[server.id], session, tool, arguments)?.let { return it }
-            sessions.remove(server.id)
-        }
-        return ToolResult("The tool server keeps closing the connection.", failed = true)
+    private suspend fun callServer(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
+        val place = server.id to server.url
+        sessions[place]?.let { known -> mcp.call(server, key, known, tool, arguments, fresh = false)?.let { return it } }
+        val session = mcp.open(server, key).also { sessions[place] = it }
+        return mcp.call(server, key, session, tool, arguments, fresh = true)!!
     }
 
     private fun payload(chat: Conversation, tools: List<Tool>, model: ModelRef, history: List<Message>): List<JsonObject> = buildList {
@@ -388,6 +391,10 @@ class SwarmController(
                     }
                     message.steps.forEach { step -> addStep(step, sameModel = message.model == model) }
                 }
+                if (message.text.isBlank() && message.steps.isNotEmpty() && message !== history.last()) {
+                    // Some models won't take a question straight after a tool's answer.
+                    add(entry("assistant", "[Stopped]"))
+                }
                 if (message.text.isNotBlank()) {
                     endTurn()
                     add(entry("assistant", message.text))
@@ -413,14 +420,16 @@ class SwarmController(
     }
 
     private fun MutableList<JsonObject>.addStep(step: Step, sameModel: Boolean) {
+        fun idFor(call: ToolCall) = if (sameModel) call.id else MessageDigest.getInstance("SHA-256").digest(call.id.encodeToByteArray()).joinToString("") { "%02x".format(it) }.take(9)
         add(buildJsonObject {
             put("role", "assistant")
             put("content", if (step.text.isBlank()) JsonNull else JsonPrimitive(step.text))
             // DeepSeek and Gemini refuse to go on unless their own notes come back. Others wouldn't know them.
             if (sameModel && step.reasoningField != null) put(step.reasoningField, step.reasoning)
+            // Mistral only takes ids like its own: nine letters and digits.
             put("tool_calls", JsonArray(step.calls.map { call ->
                 buildJsonObject {
-                    put("id", call.id)
+                    put("id", idFor(call))
                     put("type", "function")
                     putJsonObject("function") { put("name", call.name); put("arguments", if (parse(call.arguments) is JsonObject) call.arguments else "{}") }
                     if (sameModel && call.extra != null) put("extra_content", call.extra)
@@ -428,7 +437,7 @@ class SwarmController(
             }))
         })
         step.calls.forEach { call ->
-            add(buildJsonObject { put("role", "tool"); put("tool_call_id", call.id); put("content", call.result ?: "The person stopped this before it finished.") })
+            add(buildJsonObject { put("role", "tool"); put("tool_call_id", idFor(call)); put("content", call.result ?: "The person stopped this before it finished.") })
         }
     }
 
@@ -518,7 +527,7 @@ class SwarmController(
         val use = key?.trim() ?: keys[server.id]?.takeIf { before?.url == server.url }
         val session = mcp.open(server, use)
         if (use.isNullOrEmpty()) keys.remove(server.id) else keys[server.id] = use
-        sessions[server.id] = session
+        sessions[server.id to server.url] = session
         val saved = server.copy(tools = session.tools)
         mutable.update { s ->
             val servers = s.settings.servers
@@ -535,7 +544,7 @@ class SwarmController(
 
     fun removeServer(id: String) {
         keys.remove(id)
-        sessions.remove(id)
+        sessions.keys.removeAll { it.first == id }
         mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.filter { it.id != id }), withKey = keys.keys.toSet()) }
         scope.launch { saveKeys() }
         saveSettings()
@@ -594,6 +603,8 @@ class SwarmController(
         private val KEYS = MapSerializer(String.serializer(), String.serializer())
         private const val WEB_PAGE = "read_web_page"
         private const val NO_TOOLS = "This model can't use tools, so it answered without them."
+        /** OpenAI's limit, and more than most models cope with. */
+        const val MAX_TOOLS = 128
         private const val MAX_STEPS = 50
         private const val REDRAW_MS = 60L
         private const val SAVE_EVERY = 50

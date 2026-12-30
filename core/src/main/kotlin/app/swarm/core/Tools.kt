@@ -86,23 +86,48 @@ private const val MAX_PAGE = 3L * 1024 * 1024
 
 private fun String.none(parts: List<String>) = parts.none { it in this }
 
-private val HIDDEN = Regex("<(script|style|noscript|svg|head|template)\\b.*?</\\1\\s*>|<!--.*?-->", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-private val LINK = Regex("<a\\b[^>]*?\\bhref\\s*=\\s*[\"'](https?://[^\"']+)[\"'][^>]*>(.*?)</a\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-private val BLOCK = Regex("</?(p|div|br|li|ul|ol|tr|table|h[1-6]|section|article|header|footer|nav|pre|blockquote)\\b[^>]*>", RegexOption.IGNORE_CASE)
-private val TAG = Regex("<[^>]+>")
+private val HIDDEN = setOf("script", "style", "noscript", "svg", "template")
+private val BLOCKS = setOf("p", "div", "br", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "nav", "pre", "blockquote", "title")
+private val HREF = Regex("\\bhref\\s*=\\s*[\"'](https?://[^\"']+)", RegexOption.IGNORE_CASE)
 private val ENTITY = Regex("&(#x?[0-9a-fA-F]+|[a-zA-Z]+);")
 private val NAMED = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ", "ndash" to "–", "mdash" to "—", "hellip" to "…", "rsquo" to "’", "lsquo" to "‘", "rdquo" to "”", "ldquo" to "“", "copy" to "©")
 
+/** Goes through the page once, front to back, so a page built to be slow can't be. */
 internal fun htmlToText(html: String): String {
-    val title = Regex("<title[^>]*>(.*?)</title", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(html)?.groupValues?.get(1).orEmpty()
-    val body = html.replace(HIDDEN, " ").replace(Regex("\\s+"), " ")
-        .replace(LINK) { "${it.groupValues[2]} (${it.groupValues[1]})" }
-        .replace(BLOCK, "\n").replace(TAG, "")
-    val text = "$title\n$body".replace(ENTITY) { match ->
+    val out = StringBuilder()
+    var link: String? = null
+    var at = 0
+    while (at < html.length) {
+        val open = html.indexOf('<', at).let { if (it < 0) html.length else it }
+        out.append(html, at, open)
+        if (open == html.length) break
+        if (html.startsWith("<!--", open)) {
+            at = html.indexOf("-->", open + 4).let { if (it < 0) html.length else it + 3 }
+            continue
+        }
+        val close = html.indexOf('>', open)
+        if (close < 0) break
+        val tag = html.substring(open + 1, minOf(close, open + 4000))
+        val name = tag.trimStart('/').takeWhile { it.isLetterOrDigit() }.lowercase()
+        at = close + 1
+        when {
+            name in HIDDEN && !tag.startsWith("/") && !tag.endsWith("/") -> {
+                out.append(' ')
+                at = html.indexOf("</$name", at, ignoreCase = true).let { if (it < 0) html.length else it }
+            }
+            tag.startsWith("/a") && name == "a" -> { link?.let { out.append(" ($it)") }; link = null }
+            name == "a" -> link = HREF.find(tag)?.groupValues?.get(1)
+            name in BLOCKS -> out.append(BREAK)
+        }
+    }
+    val text = out.replace(Regex("\\s+"), " ").replace(ENTITY) { match ->
         val name = match.groupValues[1]
         if (name[0] != '#') return@replace NAMED[name] ?: match.value
         val code = if (name[1] in "xX") name.drop(2).toIntOrNull(16) else name.drop(1).toIntOrNull()
         if (code != null && Character.isValidCodePoint(code)) String(Character.toChars(code)) else match.value
     }
-    return text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+    return text.split(BREAK).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
 }
+
+/** Stands in for a line break while other white space is squeezed. */
+private const val BREAK = '\u0000'

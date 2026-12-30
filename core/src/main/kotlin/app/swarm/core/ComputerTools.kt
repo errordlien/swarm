@@ -106,17 +106,25 @@ private class Place(private val folder: Path) {
     fun search(args: Args): ToolResult {
         val wanted = args["text"].ifEmpty { throw ChatException("There was nothing to look for.") }
         val hits = mutableListOf<String>()
-        resolve(args.optional("path") ?: ".").toFile().walkTopDown()
-            .onEnter { it.name !in SKIPPED && !Files.isSymbolicLink(it.toPath()) }
-            .filter { it.isFile && it.length() < MAX_SEARCH && !Files.isSymbolicLink(it.toPath()) }
-            .takeWhile { hits.size < MAX_HITS && !Thread.currentThread().isInterrupted }
-            .forEach { file ->
-                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@forEach
-                if (0.toByte() in bytes) return@forEach
+        val root = folder.toRealPath()
+        val seen = HashSet<Path>()
+        fun look(at: Path) {
+            if (hits.size >= MAX_HITS || Thread.currentThread().isInterrupted) return
+            // Links and Windows junctions can lead out of the folder, or round in circles.
+            val real = runCatching { at.toRealPath() }.getOrNull() ?: return
+            if (!real.startsWith(root) || !seen.add(real)) return
+            if (Files.isDirectory(real)) {
+                val inside = runCatching { Files.newDirectoryStream(real).use { it.sorted() } }.getOrDefault(emptyList())
+                inside.filter { it.fileName.toString() !in SKIPPED }.forEach(::look)
+            } else if (Files.isRegularFile(real) && Files.size(real) < MAX_SEARCH) {
+                val bytes = runCatching { Files.readAllBytes(real) }.getOrNull() ?: return
+                if (0.toByte() in bytes) return
                 bytes.decodeToString().lineSequence().forEachIndexed { i, line ->
-                    if (hits.size < MAX_HITS && line.contains(wanted, ignoreCase = true)) hits += "${name(file.toPath().toRealPath())}:${i + 1}: ${line.trim().take(300)}"
+                    if (hits.size < MAX_HITS && line.contains(wanted, ignoreCase = true)) hits += "${name(real)}:${i + 1}: ${line.trim().take(300)}"
                 }
             }
+        }
+        look(resolve(args.optional("path") ?: "."))
         if (hits.isEmpty()) return ToolResult("Nothing found.")
         return ToolResult(hits.joinToString("\n") + if (hits.size == MAX_HITS) "\n[Stopped at $MAX_HITS. Look for something more specific.]" else "")
     }
@@ -126,7 +134,7 @@ private class Place(private val folder: Path) {
         if (Files.isDirectory(path)) throw ChatException("\"${args["path"]}\" is a folder.")
         val isNew = !Files.exists(path)
         path.parent?.let(Files::createDirectories)
-        Files.write(path, args["content"].encodeToByteArray())
+        save(path, args["content"].encodeToByteArray())
         return ToolResult(if (isNew) "Created ${name(path)}." else "Replaced ${name(path)}.")
     }
 
@@ -137,15 +145,34 @@ private class Place(private val folder: Path) {
         var old = args["old_text"].ifEmpty { throw ChatException("The old text was empty.") }
         var new = args["new_text"]
         // Models write \n, whatever the file uses.
-        if (old !in before && "\r\n" in before) {
-            old = old.replace("\r\n", "\n").replace("\n", "\r\n")
+        if ("\r\n" in before) {
+            if (old !in before) old = old.replace("\r\n", "\n").replace("\n", "\r\n")
             new = new.replace("\r\n", "\n").replace("\n", "\r\n")
         }
         val at = before.indexOf(old)
         if (at < 0) throw ChatException("The old text isn't in the file. Read it again and copy the text exactly.")
         if (before.indexOf(old, at + 1) >= 0) throw ChatException("The old text appears more than once. Include more of what's around it.")
-        Files.write(path, before.replaceRange(at, at + old.length, new).encodeToByteArray())
+        save(path, before.replaceRange(at, at + old.length, new).encodeToByteArray())
         return ToolResult("Changed ${name(path)}.")
+    }
+
+    /**
+     * Writes over the file rather than swapping in a new one, which would lose
+     * its permissions. The old content waits in a temporary file until it's done.
+     */
+    private fun save(path: Path, bytes: ByteArray) {
+        val file = path.toFile()
+        if (!file.exists()) return file.writeBytes(bytes)
+        val spare = File.createTempFile("swarm", ".bak")
+        file.copyTo(spare, overwrite = true)
+        try {
+            file.writeBytes(bytes)
+        } catch (e: IOException) {
+            if (runCatching { spare.copyTo(file, overwrite = true) }.isFailure) throw ChatException("Writing failed: ${e.message}. The old version is at $spare.", e)
+            spare.delete()
+            throw e
+        }
+        spare.delete()
     }
 
     private companion object {
@@ -162,7 +189,7 @@ private class Place(private val folder: Path) {
 internal suspend fun runCommand(folder: File, command: String, seconds: Long): ToolResult = withContext(Dispatchers.IO) {
     val line = if (isWindows) {
         // Encoded, because Windows has no safe way to quote a command inside another.
-        val script = "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}\n\$ProgressPreference = 'SilentlyContinue'\n$command\nif (\$LASTEXITCODE) { exit \$LASTEXITCODE }"
+        val script = "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}\n\$ProgressPreference = 'SilentlyContinue'\n$command\n\$swarmOk = \$?\nif (\$LASTEXITCODE) { exit \$LASTEXITCODE }\nif (-not \$swarmOk) { exit 1 }"
         listOf("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_16LE)))
     } else {
         listOf("sh", "-c", command)

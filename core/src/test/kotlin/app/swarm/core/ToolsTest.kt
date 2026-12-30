@@ -38,6 +38,12 @@ class ToolsTest {
         assertEquals("1\r\n2\r\nthree", File(folder.root, "a/b.txt").readText())
         assertTrue(run("edit_file", "path" to "a/b.txt", "old_text" to "\n", "new_text" to "").text.contains("more than once"))
         assertTrue(run("edit_file", "path" to "a/b.txt", "old_text" to "nope", "new_text" to "").failed)
+        run("edit_file", "path" to "a/b.txt", "old_text" to "2", "new_text" to "2\n2b")
+        assertEquals("1\r\n2\r\n2b\r\nthree", File(folder.root, "a/b.txt").readText())
+        // Skipped inside a search, but not when it's what was asked for.
+        run("write_file", "path" to "build/x.txt", "content" to "needle")
+        assertEquals("Nothing found.", run("search_files", "text" to "needle").text)
+        assertEquals("build/x.txt:1: needle", run("search_files", "text" to "needle", "path" to "build").text)
     }
 
     @Test fun `stays inside the folder`() {
@@ -55,7 +61,20 @@ class ToolsTest {
         outside.deleteRecursively()
     }
 
+    @Test fun `search doesn't follow a Windows junction out`() {
+        assumeTrue(windows)
+        val outside = Files.createTempDirectory("outside").toFile()
+        File(outside, "secret.txt").writeText("hidden")
+        ProcessBuilder("cmd", "/c", "mklink", "/J", File(folder.root, "j").path, outside.path).start().waitFor()
+        assertTrue(File(folder.root, "j/secret.txt").exists())
+        assertEquals("Nothing found.", run("search_files", "text" to "hidden").text)
+        assertTrue(run("read_file", "path" to "j/secret.txt").failed)
+        File(folder.root, "j").delete()
+        outside.deleteRecursively()
+    }
+
     @Test fun `runs commands`() {
+        if (windows) assertTrue(run("run_command", "command" to "Copy-Item missing.txt there").failed)
         // Off Windows, accents depend on the machine's language settings.
         val word = if (windows) "héllo" else "hello"
         assertEquals("$word \"you\"", run("run_command", "command" to if (windows) "Write-Output '$word \"you\"'" else "echo '$word \"you\"'").text)
@@ -89,6 +108,12 @@ class ToolsTest {
         assertEquals(2, server.requestCount)
         assertEquals(tool.covers(args("/a")), tool.covers(args("/b")))
         server.close()
+    }
+
+    @Test fun `isn't slowed down by a page built for it`() {
+        val began = System.nanoTime()
+        listOf("<!--", "<script>", "<a href=\"http://x\">", "<", "&a").forEach { htmlToText(it.repeat(300_000)) }
+        assertTrue((System.nanoTime() - began) / 1e9 < 10)
     }
 
     @Test fun `puts tool calls together however they arrive`() {

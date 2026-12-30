@@ -122,6 +122,26 @@ class SwarmControllerTest {
         val last = swarm.settled().open!!.path().last()
         assertEquals(MessageState.STOPPED to CallState.STOPPED, last.state to last.steps[0].calls[0].state)
         assertFalse(last.steps[0].calls[0].asking)
+        // The next question still makes sense to a model that insists on turns, and "always" is per folder.
+        server.enqueue(sse("ok"))
+        swarm.send("Never mind"); swarm.settled()
+        server.takeRequest()
+        val sent = server.takeRequest().body!!.utf8()
+        assertTrue(sent, "\"role\":\"assistant\",\"content\":\"[Stopped]\"" in sent)
+    }
+
+    @Test fun `asks again in another folder`() = runBlocking {
+        val write = "write_file" to "{\"path\":\"a\",\"content\":\"b\"}"
+        swarm.workIn(folder.newFolder("one").path)
+        server.enqueue(calls(write)); server.enqueue(sse("ok"))
+        swarm.send("Go")
+        swarm.answer(swarm.asking().id, 0, 0, Answer.ALWAYS)
+        swarm.settled()
+        swarm.workIn(folder.newFolder("two").path)
+        server.enqueue(calls(write))
+        swarm.send("Again")
+        assertTrue(swarm.asking().steps[0].calls[0].asking)
+        swarm.stop()
     }
 
     @Test fun `answers without tools when the model has none`() = runBlocking {

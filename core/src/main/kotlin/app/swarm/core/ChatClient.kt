@@ -24,8 +24,8 @@ import java.util.concurrent.TimeUnit
 /** The address may be fine for chatting, but it doesn't list its models. */
 class NoModelListException : ChatException("Something answered, but it didn't list any models. If the address is right, save it anyway and type a model's name when you pick one.")
 
-/** The model or its server can't use tools. */
-class NoToolsException(message: String) : ChatException(message)
+/** The provider turned the tools down. When [certain], the model has none at all. */
+class NoToolsException(message: String, val certain: Boolean) : ChatException(message)
 
 sealed interface ChatEvent {
     data class Text(val text: String) : ChatEvent
@@ -142,7 +142,9 @@ class ChatClient(
     private fun failure(response: Response, withTools: Boolean): ChatException {
         val detail = runCatching { parse(response.peekBody(MAX_ERROR_BYTES).string()) as? JsonObject }.getOrNull()?.let(::errorMessage)
         // Ollama and others say no to the whole request when a model has no tools.
-        if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && NO_TOOLS.containsMatchIn(detail)) throw NoToolsException(detail)
+        if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && TOOLS.containsMatchIn(detail)) {
+            throw NoToolsException(detail, certain = NO_TOOLS.containsMatchIn(detail))
+        }
         val summary = when (response.code) {
             401, 403 -> "The provider refused the API key."
             404 -> "The provider doesn't know that address or model."
@@ -156,6 +158,7 @@ class ChatClient(
 
     private companion object {
         const val MAX_ERROR_BYTES = 64L * 1024
+        val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)
         val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
         val SSE_FIELD = Regex("^(event|id|retry):")
     }
@@ -195,7 +198,7 @@ internal class CallCollector {
     }
 
     fun finished(): List<ToolCall> = calls.map { it.second }.filter { it.name.isNotEmpty() }
-        .map { ToolCall(it.id ?: "call_${newId().replace("-", "").take(24)}", it.name, arguments = it.arguments.toString().ifBlank { "{}" }, extra = it.extra) }
+        .map { ToolCall(it.id ?: newId().replace("-", "").take(9), it.name, arguments = it.arguments.toString().ifBlank { "{}" }, extra = it.extra) }
 }
 
 /**

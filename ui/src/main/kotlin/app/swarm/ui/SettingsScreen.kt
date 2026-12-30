@@ -96,6 +96,9 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                     }
                 }
             }
+            if (state.settings.servers.filter { it.on }.sumOf { it.tools.size } > SwarmController.MAX_TOOLS - 10) {
+                Text("That's more tools than models can take at once, so some will be left out. Switch off a server you don't need.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
             FilledTonalButton({ connecting = true }) { Text("Add a tool server (MCP)") }
 
             Text("Instructions", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
