@@ -65,6 +65,8 @@ private fun replaceContents(file: File, bytes: ByteArray) {
 class ChatStore(private val dir: File) {
     private val chats = File(dir, "chats").apply { mkdirs() }
     private val files = File(dir, "files").apply { mkdirs() }
+    /** For what the Matrix library keeps. */
+    internal val matrix = File(dir, "matrix")
     private val settingsFile = File(dir, "settings.json")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 

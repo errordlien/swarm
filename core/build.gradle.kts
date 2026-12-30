@@ -17,7 +17,20 @@ java {
     targetCompatibility = JavaVersion.VERSION_21
 }
 
+// The Matrix project's encryption library. It's only published for Android, but
+// the Kotlin half of it runs anywhere, so take that out of the package.
+val matrixCrypto by configurations.creating { isTransitive = false }
+val matrixCryptoClasses by tasks.registering(Copy::class) {
+    from({ matrixCrypto.map(::zipTree) }) { include("classes.jar"); rename { "matrix-crypto.jar" } }
+    into(layout.buildDirectory.dir("matrix-crypto"))
+}
+
 dependencies {
+    matrixCrypto(variantOf(libs.matrix.crypto.android) { artifactType("aar") })
+    // As with iroh, below.
+    compileOnly(files(layout.buildDirectory.file("matrix-crypto/matrix-crypto.jar")).builtBy(matrixCryptoClasses))
+    testImplementation(files(layout.buildDirectory.file("matrix-crypto/matrix-crypto.jar")).builtBy(matrixCryptoClasses))
+    testImplementation(libs.jna)
     api(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
@@ -30,4 +43,8 @@ dependencies {
 }
 
 // The test classes don't share anything, so they can run side by side.
-tasks.test { maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4) }
+tasks.test {
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+    // Where build-crypto.sh put the library. Tests that need it are skipped without.
+    System.getenv("SWARM_CRYPTO_DIR")?.let { systemProperty("jna.library.path", it) }
+}

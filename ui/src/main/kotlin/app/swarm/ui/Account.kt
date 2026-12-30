@@ -47,6 +47,16 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
     var leaving by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val body = MaterialTheme.typography.bodyMedium
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf(false) }
+    var refused by remember { mutableStateOf<String?>(null) }
+    fun verify() {
+        asking = true
+        refused = null
+        scope.launch {
+            try { swarm.checkDevice() } catch (e: ChatException) { refused = e.message } finally { asking = false }
+        }
+    }
 
     Text("Settings on every device", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
     val hive = state.settings.hive
@@ -62,14 +72,22 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
                 SettingsLock.UNKNOWN -> if (problem == null) Text("Connecting…", style = body, color = quiet)
                 SettingsLock.OPEN -> Text("Providers with their keys, tool servers and instructions are encrypted before they leave this device, so your homeserver can't read them. Anything at localhost and your folders stay here, and you sign in to each tool server on each device.", style = body, color = quiet)
                 SettingsLock.LOCKED -> {
-                    Text("Providers, tool servers and instructions aren't syncing yet. They're encrypted, and your recovery key opens them.", style = body)
-                    FilledTonalButton({ unlocking = true }) { Text("Enter recovery key") }
+                    if (state.trust.verified) Text("This device is verified. It's waiting for another device to share the key to your settings. If they were saved before Swarm could verify devices, enter your recovery key once.", style = body)
+                    else if (state.trust.available) Text("Verify this device to sync providers, tool servers, instructions and chats. Compare emoji with Nectar, Element or another Swarm you're signed in to, or use your recovery key.", style = body)
+                    else Text("Providers, tool servers and instructions aren't syncing yet. They're encrypted, and your recovery key opens them.", style = body)
+                    if (state.trust.available && !state.trust.verified) FilledTonalButton(::verify, enabled = !asking) { Text("Verify with another device") }
+                    TextButton({ unlocking = true }) { Text("Use recovery key") }
                 }
                 SettingsLock.REPLACED -> {
                     Text("Your account has a new recovery key. Enter it here, so new devices can open your encrypted settings.", style = body)
                     FilledTonalButton({ unlocking = true }) { Text("Enter recovery key") }
                 }
                 SettingsLock.NO_RECOVERY -> Text("Providers, tool servers and instructions need a recovery key before they can sync. Set up recovery in Nectar or Element, then come back.", style = body)
+            }
+            if (state.trust.verified) Text("✓ Verified. Your other devices trust this one.", style = body, color = quiet)
+            else if (state.trust.available && state.sync.lock != SettingsLock.LOCKED && state.sync.lock != SettingsLock.UNKNOWN) {
+                Text("This device isn't verified yet, so it can't vouch for new ones.", style = body, color = quiet)
+                TextButton(::verify, enabled = !asking) { Text("Verify with another device") }
             }
             val chats = state.serverChats
             when (chats.state) {
@@ -86,6 +104,7 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
                     else if (on && chats.limit > 0) Text("${chats.used / 1_000_000} MB of ${chats.limit / 1_000_000} MB used", style = MaterialTheme.typography.bodySmall, color = quiet)
                 }
             }
+            refused?.let { Text(it, style = body, color = MaterialTheme.colorScheme.error) }
             TextButton({ leaving = true }) { Text("Sign out") }
         }
     }
@@ -159,7 +178,7 @@ private fun SignInDialog(swarm: SwarmController, platform: Platform, onClose: ()
                         address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Matrix ID or homeserver") }, singleLine = true, enabled = !busy,
                         placeholder = { Text("@you:example.org") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     )
-                    Text("Swarm only uses your account for settings. It never reads your chats there.", style = body)
+                    Text("Swarm uses your account to sync itself. It never reads your chats there.", style = body)
                 } else {
                     if (home.browser) TextButton({ signIn(home, false) }, enabled = !busy) { Text("Sign in in your browser") }
                     OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))

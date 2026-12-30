@@ -3,6 +3,8 @@ package app.swarm.core
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
@@ -27,7 +29,7 @@ data class Homeserver(
 )
 
 @Serializable
-internal data class MatrixAccount(val url: String, val userId: String, val token: String)
+internal data class MatrixAccount(val url: String, val userId: String, val token: String, val deviceId: String? = null)
 
 /** The homeserver doesn't know this sign-in any more. */
 internal class SignedOutException(message: String) : ChatException(message)
@@ -102,7 +104,7 @@ internal class Matrix(http: OkHttpClient) {
         if (answer.status != 200 || user == null || token == null) {
             throw ChatException(if (answer.code == "M_FORBIDDEN") "Your homeserver didn't accept that. Check your username and password." else "Your homeserver didn't sign you in. ${answer.problem}")
         }
-        return MatrixAccount(server.url, user, token)
+        return MatrixAccount(server.url, user, token, answer.body.text("device_id"))
     }
 
     private suspend fun ask(account: MatrixAccount, url: HttpUrl, change: Request.Builder.() -> Unit = {}): Answer {
@@ -128,16 +130,54 @@ internal class Matrix(http: OkHttpClient) {
         if (answer.status != 200) throw ChatException("Your homeserver didn't keep your settings. ${answer.problem}")
     }
 
-    /** Waits up to [wait] for something under one of [types] to change. Gives where to carry on from, and what changed. */
-    suspend fun changes(account: MatrixAccount, types: Collection<String>, since: String?, wait: Long): Pair<String, Set<String>> {
+    /** What a sync brought. */
+    class News(
+        /** Where to carry on from. */
+        val next: String,
+        /** Which of the account's data changed. */
+        val changed: Set<String>,
+        /** There was nothing to carry on from. */
+        val first: Boolean,
+        val toDevice: List<JsonElement>,
+        val devices: JsonObject?,
+        val keyCounts: JsonObject?,
+        val fallbackKeys: JsonElement?,
+    )
+
+    /** Waits up to [wait] for a message to this device, or for something under one of [types] to change. */
+    suspend fun changes(account: MatrixAccount, types: Collection<String>, since: String?, wait: Long): News {
         val filter = """{"presence":{"types":[]},"account_data":{"types":[${types.joinToString(",") { "\"$it\"" }}]},"room":{"rooms":[]}}"""
         val url = at(account.url, "sync").setQueryParameter("filter", filter).setQueryParameter("timeout", wait.toString()).setQueryParameter("set_presence", "offline")
         if (since != null) url.setQueryParameter("since", since)
         val answer = ask(account, url.build())
         val next = answer.body?.text("next_batch")?.takeIf { answer.status == 200 } ?: throw ChatException("Your homeserver couldn't be asked for changes. ${answer.problem}")
-        val events = (answer.body["account_data"] as? JsonObject)?.get("events") as? JsonArray
-        return next to events.orEmpty().mapNotNull { (it as? JsonObject)?.text("type") }.toSet()
+        fun events(of: String) = ((answer.body[of] as? JsonObject)?.get("events") as? JsonArray).orEmpty()
+        return News(
+            next, events("account_data").mapNotNull { (it as? JsonObject)?.text("type") }.toSet(), since == null, events("to_device"),
+            answer.body["device_lists"] as? JsonObject, answer.body["device_one_time_keys_count"] as? JsonObject, answer.body["device_unused_fallback_key_types"],
+        )
     }
+
+    /** What the homeserver calls this device. */
+    suspend fun device(account: MatrixAccount): String {
+        val answer = ask(account, at(account.url, "account", "whoami").build())
+        return answer.body?.text("device_id")?.takeIf { answer.status == 200 } ?: throw ChatException("Your homeserver doesn't say which device this is. Sign out and in again.")
+    }
+
+    private suspend fun give(account: MatrixAccount, url: HttpUrl, body: String, method: String): String {
+        val answer = ask(account, url) { method(method, body.toRequestBody("application/json".toMediaType())) }
+        return answer.body?.takeIf { answer.status == 200 }?.toString() ?: throw ChatException("Your homeserver couldn't help check this device. ${answer.problem}")
+    }
+
+    suspend fun post(account: MatrixAccount, body: String, vararg path: String): String {
+        // The library writes null for what it leaves out, which homeservers turn down.
+        val said = (parse(body) as? JsonObject)?.filterValues { it != JsonNull }?.let(::JsonObject) ?: throw ChatException("There was nothing to send.")
+        return give(account, at(account.url, *path).build(), said.toString(), "POST")
+    }
+
+    /** Sends each device its own message, straight to it. */
+    suspend fun toDevice(account: MatrixAccount, type: String, id: String, messages: String): String =
+        give(account, at(account.url, "sendToDevice", type, id).build(), "{\"messages\":$messages}", "PUT")
 
     private companion object {
         const val PATIENCE_MS = 10 * 60_000L
