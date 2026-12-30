@@ -88,6 +88,8 @@ val serverPresets = listOf(
         "Needs a user or team API token from HCP Terraform. The free plan works. HashiCorp calls this a beta, not for production.", "https://developer.hashicorp.com/terraform/cloud-docs/integrations/mcp-server",
     ),
     ServerPreset("cloudflare", "Cloudflare", "https://mcp.cloudflare.com/mcp", ServerAccess.SIGN_IN, "Your Cloudflare account: DNS, Workers, storage and the rest."),
+    ServerPreset("exa", "Exa web search", "https://mcp.exa.ai/mcp", ServerAccess.OPEN, "Search the web and read pages, through Exa. Free up to a daily limit, with no account. Exa sees what's searched for. You don't need it if your Honeycomb has search turned on."),
+    ServerPreset("tavily", "Tavily web search", "https://mcp.tavily.com/mcp/", ServerAccess.SIGN_IN, "Search the web and read pages, through Tavily. Needs an account with them, and they see what's searched for."),
     ServerPreset("aws-knowledge", "AWS Knowledge", "https://knowledge-mcp.global.api.aws", ServerAccess.OPEN, "Search and read AWS documentation."),
     ServerPreset("gitlab", "GitLab", "https://gitlab.com/api/v4/mcp", ServerAccess.SIGN_IN, "Projects, issues and merge requests on GitLab.com."),
     ServerPreset("atlassian", "Atlassian", "https://mcp.atlassian.com/v2/mcp", ServerAccess.SIGN_IN, "Jira and Confluence."),
@@ -97,6 +99,9 @@ val serverPresets = listOf(
     ServerPreset("hugging-face", "Hugging Face", "https://huggingface.co/mcp", ServerAccess.KEY, "Find models, datasets and Spaces.", "Make an access token on Hugging Face. Read access is enough for searching.", "https://huggingface.co/settings/tokens"),
     ServerPreset("stripe", "Stripe", "https://mcp.stripe.com", ServerAccess.SIGN_IN, "Payments, customers and invoices. It can move money, so keep it asking first. You'll sign in again every 14 days."),
 )
+
+/** The ones that search the web. */
+internal val SEARCHERS = setOf("exa", "tavily")
 
 /** The preset's app of Swarm's own, but only at the address it was made for. */
 internal fun sharedApp(server: ToolServer): OwnClient? = serverPresets.firstOrNull { it.id == server.preset && it.url == server.url }?.app

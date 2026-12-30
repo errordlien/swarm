@@ -30,6 +30,8 @@ class Tool(
     val extra: Boolean = false,
     /** Ask once the chat has something in it the person may not have written, which could be what's behind it. */
     val wary: Boolean = false,
+    /** Whether this call is one that needn't be asked about after all. */
+    val known: (JsonObject) -> Boolean = { false },
     /** What "always in this chat" covers. Calls with the same answer here are allowed together. */
     val covers: (JsonObject) -> String = { "" },
     /** What the person should see besides the arguments. */
@@ -97,23 +99,30 @@ internal fun shorten(text: String, limit: Int = 30_000): String {
     return "${text.take(half)}\n\n[${text.length - 2 * half} characters left out]\n\n${text.takeLast(half)}"
 }
 
-/** Reads one web page. Asks once per site, so a page can't talk the model into visiting others. */
-internal fun webPageTool(http: OkHttpClient): Tool {
+/** Reads one web page. Asks once per site, so a page can't talk the model into visiting others, except for pages a search [found]. */
+internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages()): Tool {
     val direct = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    val public = direct.newBuilder().dns(PublicOnly).build()
     return Tool(
         name = "read_web_page",
         title = "Read a web page",
-        description = "Fetches one web page and returns its text. Needs a full address. It can't search the web or sign in.",
+        description = "Fetches one web page and returns its text. Needs a full address. It can't search or sign in.",
         schema = schema(Triple("url", "string", "Full address, starting with https://")),
         extra = true,
+        known = { args -> args.text("url")?.toHttpUrlOrNull()?.let { it in found } == true },
         covers = { args -> args.text("url")?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty() },
     ) { args ->
         val url = args.text("url")?.toHttpUrlOrNull() ?: return@Tool ToolResult("That isn't a full web address.", failed = true)
-        direct.fetch(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (compatible; Swarm)").build(), "The site") { response ->
+        val listed = url in found
+        (if (listed) public else direct).fetch(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (compatible; Swarm)").build(), "The site") { response ->
             val moved = response.header("Location")?.let(url::resolve)
             val type = response.body.contentType()
             when {
-                response.code in 300..399 && moved != null -> ToolResult("This page has moved to $moved. Read that address instead.")
+                response.code in 300..399 && moved != null -> {
+                    // The site chose where to go on to, not the model.
+                    if (listed) found.add(moved)
+                    ToolResult("This page has moved to $moved. Read that address instead.")
+                }
                 !response.isSuccessful -> ToolResult("The site answered with error ${response.code}.", failed = true)
                 type != null && type.type != "text" && type.subtype.none(listOf("json", "xml", "javascript")) -> ToolResult("That's a $type file, not a page of text.", failed = true)
                 else -> {

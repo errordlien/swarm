@@ -59,6 +59,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
     var changing by remember { mutableStateOf<ToolServer?>(null) }
     var connecting by remember { mutableStateOf(false) }
     var instructions by remember { mutableStateOf(state.settings.instructions) }
+    LaunchedEffect(Unit) { swarm.checkOffers() }
     // Changed on another device while this was open.
     LaunchedEffect(state.settings.instructions) { instructions = swarm.state.value.settings.instructions }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -88,8 +89,26 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
             Text("Tools", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             Text("What models can do besides talk, if they support it." + if (platform.isDesktop) " To let one work with files and run commands on this PC, pick a folder beside the message box." else "", color = quiet)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Read web pages, asking first for each site", Modifier.weight(1f))
+                Text("Read web pages, asking first for each site unless a search found it", Modifier.weight(1f))
                 Switch(state.settings.webPages, swarm::allowWebPages)
+            }
+            val offers = listOfNotNull("run code".takeIf { state.offers.code }, "search the web".takeIf { state.offers.search }).joinToString(" and ")
+            if (offers.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Use your Honeycomb to $offers")
+                        Text(
+                            listOfNotNull(
+                                "Code, and the files it works on, are sent there without the encryption your saved chats have, and deleted afterwards.".takeIf { state.offers.code },
+                                "Searches go through it to several search engines.".takeIf { state.offers.search },
+                            ).joinToString(" "),
+                            style = MaterialTheme.typography.bodySmall, color = quiet,
+                        )
+                    }
+                    Switch(state.settings.serverTools, swarm::useServerTools)
+                }
+            } else if (!state.searches) {
+                Text("To search the web, turn on AI tools in your Honeycomb and sign in with Matrix above, or add Exa or Tavily below.", color = quiet, style = MaterialTheme.typography.bodySmall)
             }
             state.settings.servers.forEach { server ->
                 Card(Modifier.fillMaxWidth().clickable { changing = server }) {
