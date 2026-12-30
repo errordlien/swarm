@@ -32,16 +32,20 @@ data class HiveCopy(
     val userId: String,
     /** By section, as they're stored there. */
     val sections: Map<String, JsonObject> = emptyMap(),
-    /** A fingerprint of each setting as last synced, to tell what the person changed here since. */
-    val seen: Map<String, String> = emptyMap(),
+    /** Each setting as last synced, to tell what the person changed here since, and what's new there. */
+    val seen: Map<String, Seen> = emptyMap(),
     /** The plain, and the encrypted, settings have been fetched at least once. Until then nothing here counts as a change. */
     val plain: Boolean = false,
     val sealed: Boolean = false,
-    /** This device synced with another account before, so what's here already isn't added to this one. */
-    val stranger: Boolean = false,
     /** A fingerprint of the stored settings key, to tell if it's replaced. */
     val key: String? = null,
+    /** Which settings key [seen] goes with. It's known even while the key itself isn't here. */
+    val keyId: String? = null,
 )
+
+/** A setting as last synced: a fingerprint of what this device had, null for nothing, and which stored entry that was. */
+@Serializable
+data class Seen(val print: String?, val entry: String)
 
 /** What stands between this device and the encrypted settings. */
 enum class SettingsLock {
@@ -121,7 +125,15 @@ internal class SettingsSync(
     suspend fun signedIn(new: MatrixAccount) = withContext(NonCancellable) {
         secrets[ACCOUNT] = Json.encodeToString(MatrixAccount.serializer(), new)
         mutable.update { s ->
-            s.copy(settings = s.settings.copy(hive = HiveCopy(new.userId, stranger = s.settings.lastAccount.let { it != null && it != new.userId }), lastAccount = new.userId), sync = SyncStatus())
+            val old = s.settings
+            val same = old.lastAccount == null || old.lastAccount == new.userId
+            s.copy(
+                settings = old.copy(
+                    hive = old.paused?.takeIf { it.userId == new.userId } ?: HiveCopy(new.userId), paused = null, lastAccount = new.userId,
+                    apart = if (same) old.apart else mine(old).mapValues { fingerprint(it.value) },
+                ),
+                sync = SyncStatus(),
+            )
         }
         host.save()
         start()
@@ -130,18 +142,19 @@ internal class SettingsSync(
     /** Settings stay as they are on this device. */
     suspend fun signOut() {
         val old = account
-        forget()
+        forget(ended = false)
         if (old != null) try { matrix.signOut(old) } catch (_: ChatException) { /* The person can end it from another Matrix app. */ }
     }
 
-    private suspend fun forget() = withContext(NonCancellable) {
+    /** Signed out by the person, or [ended] by the server. */
+    private suspend fun forget(ended: Boolean) = withContext(NonCancellable) {
         job?.cancel()
         job = null
         // Not halfway through taking something in.
         synchronized(this@SettingsSync) {
             secrets.remove(ACCOUNT)
             secrets.remove(KEY)
-            mutable.update { it.copy(settings = it.settings.copy(hive = null), sync = SyncStatus()) }
+            mutable.update { it.copy(settings = it.settings.copy(hive = null, paused = it.settings.hive.takeIf { ended }), sync = SyncStatus()) }
         }
         host.save()
     }
@@ -149,6 +162,8 @@ internal class SettingsSync(
     fun start() {
         val account = account
         if (account == null || copy?.userId != account.userId) return
+        // Only half of it was saved last time, so what's here can't be told from a change. The account's is right.
+        if (mutable.value.settings.keysPrint != keysPrint(secrets)) edit { it.forgetSealed() }
         job?.cancel()
         job = scope.launch {
             launch { sendChanges() }
@@ -198,7 +213,7 @@ internal class SettingsSync(
         action()
     } catch (e: SignedOutException) {
         scope.launch {
-            forget()
+            forget(ended = true)
             mutable.update { it.copy(alert = "Your homeserver signed Swarm out, so settings stopped syncing. Sign in again in Settings.") }
         }
         throw kotlinx.coroutines.CancellationException("Signed out", e)
@@ -217,7 +232,7 @@ internal class SettingsSync(
             // Another device stored one since. It may be a different key, so this one can't be used until that's known.
             if (secrets[KEY] != null && stored != null && fingerprint(stored) != copy?.key) {
                 secrets.remove(KEY)
-                edit { it.copy(sealed = false, key = null, seen = it.seen.filterKeys { name -> !isSealed(name) }) }
+                edit { it.copy(key = null) }
             }
             val lock = when {
                 current == null -> SettingsLock.NO_RECOVERY
@@ -260,9 +275,9 @@ internal class SettingsSync(
                 synchronized(this@SettingsSync) {
                     // Signed out meanwhile.
                     if (this@SettingsSync.account != account) return@withContext
-                    val same = settingsKey?.id == key.id
                     secrets[KEY] = text64(key.bytes)
-                    edit { copy -> if (same) copy.copy(key = fingerprint(stored!!)) else copy.copy(key = fingerprint(stored!!), sealed = false, seen = copy.seen.filterKeys { !isSealed(it) }) }
+                    // With the same key as before, what was changed here meanwhile still counts.
+                    edit { copy -> (if (copy.keyId == key.id) copy else copy.forgetSealed()).copy(key = fingerprint(stored!!), keyId = key.id) }
                     tell { it.copy(lock = SettingsLock.OPEN) }
                 }
                 host.save()
@@ -295,11 +310,21 @@ internal class SettingsSync(
         }
     }
 
+    /** Something that's here under this name, but only for this device. */
+    private fun isOnlyHere(s: Settings, name: String): Boolean {
+        val id = name.substringAfter('/', "")
+        return (name.startsWith(PROVIDER) && s.providers.any { it.id == id && isThisDevice(it.baseUrl) }) || (name.startsWith(SERVER) && s.servers.any { it.id == id && isThisDevice(it.url) })
+    }
+
+    /** Runs [change] with nothing being synced halfway through it, so a key can't be paired with an address it isn't for. */
+    @Synchronized fun <T> whole(change: () -> T): T = change()
+
     /** Puts what the person changed here into the copy. False if nothing. */
     @Synchronized private fun notice(): Boolean {
         val copy = copy ?: return false
         val key = settingsKey
-        val mine = mine(mutable.value.settings)
+        val settings = mutable.value.settings
+        val mine = mine(settings)
         var sections = copy.sections
         val seen = copy.seen.toMutableMap()
         for (name in mine.keys + copy.seen.keys) {
@@ -307,16 +332,23 @@ internal class SettingsSync(
             if (if (sealed) !copy.sealed || key == null else !copy.plain) continue
             val value = mine[name]
             val print = value?.let(::fingerprint)
-            if (print == seen[name]) continue
-            if (print == null) seen.remove(name) else seen[name] = print
+            if (print == seen[name]?.print) continue
+            if (value == null && isOnlyHere(settings, name)) {
+                // Moved to localhost here. The others keep theirs.
+                seen[name] = seen.getValue(name).copy(print = null)
+                continue
+            }
             val type = if (name == THEME) SHARED else SWARM
-            sections = sections + (type to HiveSection.with(sections[type] ?: HiveSection.EMPTY, name, now(), value?.let {
-                { at, by -> if (sealed) key!!.seal(it, copy.userId, type, name, at, by) else JsonObject(mapOf("value" to it)) }
-            }))
+            val section = HiveSection.with(sections[type] ?: HiveSection.EMPTY, name, now()) { at, by ->
+                // Sealed even when it's nothing, or the server could take settings away.
+                if (sealed) key!!.seal(value ?: JsonNull, copy.userId, type, name, at, by) else JsonObject(value?.let { mapOf("value" to it) }.orEmpty())
+            }
+            sections = sections + (type to section)
+            seen[name] = Seen(print, mark(HiveSection.entries(section).getValue(name)))
         }
-        if (sections == copy.sections) return false
+        if (seen == copy.seen) return false
         edit { it.copy(sections = sections, seen = seen) }
-        return true
+        return sections != copy.sections
     }
 
     /** Makes the server and this device the same. When [prompted] by a change there, it waits its turn before writing. */
@@ -347,10 +379,9 @@ internal class SettingsSync(
 
     /** What an entry says, or null when it can't be used. A default is a [Read] with no value. */
     private fun read(entry: JsonObject, user: String, type: String, name: String, key: SettingsKey?): Read? {
-        if (!isSealed(name)) return Read(entry["value"]?.takeIf { it != JsonNull })
-        if (entry["sealed"] != null) return key?.open(entry, user, type, name)?.let(::Read)
-        // Anyone who can write to the server could put a plain one here.
-        return if (entry["value"].let { it == null || it == JsonNull }) Read(null) else null
+        // Anyone who can write to the server could put a plain one where a sealed one belongs, or take one out.
+        val value = if (isSealed(name)) key?.open(entry, user, type, name) ?: return null else entry["value"]
+        return Read(value?.takeIf { it != JsonNull })
     }
 
     /** Joins what the server has into the copy, uses what's new, and gives the result. Null if the person signed out. */
@@ -360,29 +391,23 @@ internal class SettingsSync(
         val key = settingsKey
         val joined = SECTIONS.associateWith { HiveSection.join(before.sections[it] ?: HiveSection.EMPTY, stored.getValue(it)) }
         val news = LinkedHashMap<String, JsonElement?>()
-        for ((type, section) in joined) {
-            val old = HiveSection.entries(before.sections[type] ?: HiveSection.EMPTY)
-            for ((name, entry) in HiveSection.entries(section)) {
-                if (!isKnown(type, name)) continue
-                val sealed = isSealed(name)
-                if (sealed && key == null) continue
-                if ((if (sealed) before.sealed else before.plain) && old[name] == entry) continue
-                read(entry, user, type, name, key)?.let { news[name] = it.value }
-            }
+        val marks = HashMap<String, String>()
+        for ((type, section) in joined) for ((name, entry) in HiveSection.entries(section)) {
+            if (!isKnown(type, name) || (isSealed(name) && key == null) || before.seen[name]?.entry == mark(entry)) continue
+            val read = read(entry, user, type, name, key) ?: continue
+            marks[name] = mark(entry)
+            if (!isOnlyHere(mutable.value.settings, name)) news[name] = read.value
         }
         val used = use(news, matching = key != null && !before.sealed)
-        val here = mine(mutable.value.settings)
+        val settings = mutable.value.settings
+        val here = mine(settings).mapValues { fingerprint(it.value) }
         edit { copy ->
             val seen = copy.seen.toMutableMap()
-            for (name in used) {
-                val value = here[name]
-                if (value == null) seen.remove(name) else seen[name] = fingerprint(value)
-            }
-            // Whatever's left without one counts as changed here, and gets added next. Not from another account's days.
-            if (before.stranger) here.forEach { (name, value) -> if (name !in seen && (if (isSealed(name)) key != null && !before.sealed else !before.plain)) seen[name] = fingerprint(value) }
+            for ((name, mark) in marks) if (name in used || name !in news) seen[name] = Seen(here[name], mark)
+            // The first time, whatever's here and not there gets added next, except what's from another account's days.
+            for ((name, print) in here) if (name !in seen && settings.apart[name] == print && (if (isSealed(name)) key != null else true)) seen[name] = Seen(print, "")
             copy.copy(sections = joined, seen = seen, plain = true, sealed = copy.sealed || key != null)
         }
-        // The first time, that's everything the account didn't have.
         notice()
         return copy?.sections
     }
@@ -468,6 +493,14 @@ internal class SettingsSync(
         private const val INSTRUCTIONS = "instructions"
         private const val PROVIDER = "provider/"
         private const val SERVER = "server/"
+
+        /** Which entry it is, without keeping what's in it. */
+        private fun mark(entry: JsonObject) = "${HiveSection.at(entry)} ${HiveSection.by(entry)}"
+
+        private fun HiveCopy.forgetSealed() = copy(sealed = false, seen = seen.filterKeys { !isSealed(it) })
+
+        /** Of the keys that go with settings, and not Swarm's own. */
+        fun keysPrint(secrets: Map<String, String>): String = fingerprint(JsonObject(secrets.filterKeys { '#' !in it }.mapValues { JsonPrimitive(it.value) }))
 
         private fun isSealed(name: String) = name == INSTRUCTIONS || name.startsWith(PROVIDER) || name.startsWith(SERVER)
 

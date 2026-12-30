@@ -3,7 +3,6 @@ package app.swarm.core
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -97,7 +96,7 @@ internal class SettingsKey(val bytes: ByteArray) {
         val sealed = entry.text("sealed")?.let(::bytes64)?.takeIf { it.size > 28 } ?: return null
         return try {
             val plain = cipher(Cipher.DECRYPT_MODE, sealed.copyOf(12), user, type, name, HiveSection.at(entry) ?: return null, HiveSection.by(entry) ?: return null).doFinal(sealed, 12, sealed.size - 12)
-            Json.parseToJsonElement(plain.decodeToString(throwOnInvalidSequence = true)).takeIf { it != JsonNull }
+            Json.parseToJsonElement(plain.decodeToString(throwOnInvalidSequence = true))
         } catch (_: GeneralSecurityException) {
             null
         } catch (_: IllegalArgumentException) {

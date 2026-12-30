@@ -82,7 +82,7 @@ account, on your own homeserver, and the same on every device signed in to it.
 This is optional.
 
 - Providers with their API keys, tool servers and your instructions are encrypted
-  on the device first. Your homeserver can't read or change them. Your account's
+  on the device first. Your homeserver can't read them or slip in its own. Your account's
   recovery key, from Nectar or Element, opens them on a new device.
 - Light or dark, reading web pages and whether memory is on are stored as they
   are, because they're harmless. Light or dark is shared with the other Hive apps.

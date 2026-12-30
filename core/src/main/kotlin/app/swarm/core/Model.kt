@@ -261,6 +261,12 @@ data class Settings(
     val theme: String? = null,
     /** This device's copy of the settings in the person's Matrix account, while signed in to one. */
     val hive: HiveCopy? = null,
-    /** The last account settings were synced with. One account's settings don't belong in another's. */
+    /** The last account settings were synced with. */
     val lastAccount: String? = null,
+    /** What was here already from before [lastAccount], as fingerprints by name. One account's settings don't belong in another's. */
+    val apart: Map<String, String> = emptyMap(),
+    /** The copy from a sign-in that the server ended, so changes made since aren't lost when the same person signs in again. */
+    val paused: HiveCopy? = null,
+    /** A fingerprint of the saved keys these settings go with. The two are saved one after the other, so one can be missing. */
+    val keysPrint: String? = null,
 )

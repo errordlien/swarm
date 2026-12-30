@@ -808,12 +808,14 @@ class SwarmController(
         } catch (e: NoModelListException) {
             if (unlisted) emptyList() else throw e
         }
-        if (use.isNullOrEmpty()) keys.remove(provider.id) else keys[provider.id] = use
-        mutable.update { s ->
-            val known = s.settings.providers.any { it.id == provider.id }
-            val providers = if (known) s.settings.providers.map { if (it.id == provider.id) provider else it } else s.settings.providers + provider
-            val model = s.settings.model ?: models.singleOrNull()?.let { ModelRef(provider.id, it) }
-            s.copy(settings = s.settings.copy(providers = providers, model = model, models = s.settings.models + (provider.id to models)), withKey = keys.keys.toSet())
+        account.whole {
+            if (use.isNullOrEmpty()) keys.remove(provider.id) else keys[provider.id] = use
+            mutable.update { s ->
+                val known = s.settings.providers.any { it.id == provider.id }
+                val providers = if (known) s.settings.providers.map { if (it.id == provider.id) provider else it } else s.settings.providers + provider
+                val model = s.settings.model ?: models.singleOrNull()?.let { ModelRef(provider.id, it) }
+                s.copy(settings = s.settings.copy(providers = providers, model = model, models = s.settings.models + (provider.id to models)), withKey = keys.keys.toSet())
+            }
         }
         // Closing the dialog now mustn't leave the key behind.
         withContext(NonCancellable) { saveKeys() }
@@ -828,16 +830,18 @@ class SwarmController(
     }
 
     fun removeProvider(id: String) {
-        keys.remove(id)
-        mutable.update { s ->
-            s.copy(
-                settings = s.settings.copy(
-                    providers = s.settings.providers.filter { it.id != id },
-                    models = s.settings.models - id,
-                    model = s.settings.model?.takeIf { it.providerId != id },
-                ),
-                withKey = keys.keys.toSet(),
-            )
+        account.whole {
+            keys.remove(id)
+            mutable.update { s ->
+                s.copy(
+                    settings = s.settings.copy(
+                        providers = s.settings.providers.filter { it.id != id },
+                        models = s.settings.models - id,
+                        model = s.settings.model?.takeIf { it.providerId != id },
+                    ),
+                    withKey = keys.keys.toSet(),
+                )
+            }
         }
         scope.launch { saveKeys() }
         saveSettings()
@@ -883,17 +887,19 @@ class SwarmController(
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
             var gone = false
-            mutable.update { s ->
-                val servers = s.settings.servers
-                gone = before != null && servers.none { it.id == server.id }
-                val saved = server.copy(tools = tools)
-                if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
+            account.whole {
+                mutable.update { s ->
+                    val servers = s.settings.servers
+                    gone = before != null && servers.none { it.id == server.id }
+                    val saved = server.copy(tools = tools)
+                    if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
+                }
+                if (!gone) { if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use }
             }
             if (gone) {
                 tokens?.let { signIn.revoke(it) }
                 return@withContext
             }
-            if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use
             if (tokens != null || use != null || moved) signIn.replace(server.id, tokens)?.let { old ->
                 // For one app, a service may end the new sign-in along with the old.
                 if (old.clientId != tokens?.clientId) scope.launch { signIn.revoke(old) }
@@ -945,7 +951,11 @@ class SwarmController(
     suspend fun unlockSettings(recoveryKey: String, startOver: Boolean = false) = account.unlock(recoveryKey, startOver)
 
     /** Stops syncing. The settings stay here as they are. */
-    fun signOutOfMatrix() { scope.launch { account.signOut() } }
+    fun signOutOfMatrix() {
+        // It saves the keys, and there are none here to save.
+        if (keysUnreadable) { alert("Your saved keys couldn't be read, so signing out now would lose them. Restart Swarm first."); return }
+        scope.launch { account.signOut() }
+    }
 
     fun setTheme(theme: String?) {
         mutable.update { it.copy(settings = it.settings.copy(theme = theme)) }
@@ -955,7 +965,7 @@ class SwarmController(
     private inner class Synced : SettingsSync.Host {
         override suspend fun save() {
             writeKeys()
-            guarded { store.saveSettings(state.value.settings) }
+            guarded { store.saveSettings(state.value.settings.copy(keysPrint = SettingsSync.keysPrint(keys))) }
         }
 
         override fun removeProvider(id: String) = this@SwarmController.removeProvider(id)
@@ -1009,10 +1019,12 @@ class SwarmController(
     }
 
     fun removeServer(id: String) {
-        keys.remove(id)
         engine.forget(id)
         scope.launch { signIn.replace(id, null)?.let { signIn.revoke(it) } }
-        mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.filter { it.id != id }), withKey = keys.keys.toSet()) }
+        account.whole {
+            keys.remove(id)
+            mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.filter { it.id != id }), withKey = keys.keys.toSet()) }
+        }
         scope.launch { saveKeys() }
         saveSettings()
     }
@@ -1029,7 +1041,7 @@ class SwarmController(
         val chats = replies.keys.toList()
         running.forEach { it.cancelAndJoin() }
         chats.forEach { save(it) }
-        guarded { store.saveSettings(state.value.settings) }
+        guarded { store.saveSettings(state.value.settings.copy(keysPrint = SettingsSync.keysPrint(keys))) }
         host.stop()
         // Anything queued before this has had its turn once the last write is done.
         unsaved.toList().forEach { save(it) }
@@ -1061,7 +1073,7 @@ class SwarmController(
     private suspend fun keep(id: String) = guarded { state.value.chats[id]?.let(store::saveChat) ?: store.deleteChat(id) }
 
     private fun saveSettings() {
-        scope.launch { guarded { store.saveSettings(state.value.settings) } }
+        scope.launch { guarded { store.saveSettings(state.value.settings.copy(keysPrint = SettingsSync.keysPrint(keys))) } }
         account.poke()
     }
 

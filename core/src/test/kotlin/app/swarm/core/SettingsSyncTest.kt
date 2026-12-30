@@ -150,7 +150,7 @@ class SettingsSyncTest {
 
         val section = HiveSection.with(HiveSection.EMPTY, "x", 5) { at, by -> key.seal(JsonPrimitive("hi"), "u", "t", "x", at, by) }
         assertEquals(JsonPrimitive("hi"), key.open(HiveSection.entries(section)["x"]!!, "u", "t", "x"))
-        assertEquals(6L, HiveSection.at(HiveSection.entries(HiveSection.with(section, "x", 1, null))["x"]!!))
+        assertEquals(6L, HiveSection.at(HiveSection.entries(HiveSection.with(section, "x", 1) { _, _ -> HiveSection.EMPTY })["x"]!!))
     }
 
     @Test fun `opens secret storage`() {
@@ -214,6 +214,11 @@ class SettingsSyncTest {
         store(SettingsSync.SHARED, HiveSection.with(stored["ada ${SettingsSync.SHARED}"]!!, "theme", 0) { _, _ -> JsonObject(mapOf("value" to JsonPrimitive("dark"))) })
         pc.until("dark") { it.settings.theme == "dark" }
         assertEquals("Be long.", pc.settings.instructions)
+        // Nor take one away.
+        store(SettingsSync.SWARM, HiveSection.with(stored["ada ${SettingsSync.SWARM}"]!!, "instructions", 0) { _, _ -> HiveSection.EMPTY })
+        store(SettingsSync.SHARED, HiveSection.with(stored["ada ${SettingsSync.SHARED}"]!!, "theme", 0) { _, _ -> HiveSection.EMPTY })
+        pc.until("no theme") { it.settings.theme == null }
+        assertEquals("Be long.", pc.settings.instructions)
 
         // Signing out leaves the settings, and nothing to open the account with.
         pc.swarm.signOutOfMatrix()
@@ -249,6 +254,53 @@ class SettingsSyncTest {
         eventually("change") { stored["bob ${SettingsSync.SWARM}"] != null }
         assertNull(stored["bob ${SettingsSync.SHARED}"])
         assertEquals("dark", phone.settings.theme)
+
+        // Nor the second time, nor once it's unlocked. What Bob adds before unlocking does get there.
+        phone.swarm.signOutOfMatrix()
+        phone.until("out") { it.settings.hive == null }
+        phone.swarm.setInstructions("Bob's.")
+        phone.signIn("bob")
+        phone.until("fetched") { it.settings.hive?.plain == true }
+        listOf("m.secret_storage.default_key", "m.secret_storage.key." + storage.text("keyId")).forEach { store(it, stored["ada $it"]!!, "bob") }
+        phone.unlock()
+        eventually("Bob's") { stored["bob ${SettingsSync.SWARM}"]?.let(HiveSection::entries)?.containsKey("instructions") == true }
+        assertNull(stored["bob ${SettingsSync.SHARED}"])
+        assertFalse("provider/prov-pc" in stored["bob ${SettingsSync.SWARM}"].toString())
+    }
+
+    @Test fun `keeps changes made while it couldn't sync`() = runBlocking {
+        recoverable()
+        val pc = Device("pc")
+        pc.swarm.state.first { it.loaded }
+        pc.swarm.saveProvider(Provider("prov-1", "Mine", away), "sk")
+        pc.swarm.saveProvider(Provider("prov-3", "Other", away), "sk-3")
+        pc.swarm.setInstructions("One.")
+        pc.signIn(); pc.unlock()
+        val phone = Device("phone")
+        phone.signIn(); phone.unlock()
+        phone.until("all") { it.settings.providers.size == 2 && it.settings.instructions == "One." }
+
+        // Moved to localhost on one: the other keeps its own.
+        pc.swarm.saveProvider(Provider("prov-3", "Other", "$base/v1"), null)
+        // The settings key is stored again for a new recovery key.
+        store(SettingsSync.KEY_TYPE, JsonObject(stored["ada ${SettingsSync.KEY_TYPE}"]!! + ("again" to JsonPrimitive(1))))
+        phone.until("locked") { it.sync.lock == SettingsLock.LOCKED }
+        phone.swarm.setInstructions("Two.")
+        phone.swarm.removeProvider("prov-1")
+        phone.unlock()
+        pc.unlock()
+        pc.until("both changes") { s -> s.settings.instructions == "Two." && s.settings.providers.map { it.id } == listOf("prov-3") }
+        assertEquals(listOf(away), phone.settings.providers.map { it.baseUrl })
+        assertEquals("$base/v1", pc.settings.providers.single().baseUrl)
+
+        // Signed out by the server in the middle of a change.
+        dead = true
+        phone.swarm.setInstructions("Three.")
+        phone.until("signed out") { it.settings.hive == null }
+        dead = false
+        phone.signIn(); phone.unlock()
+        eventually("three") { phone.settings.instructions == "Three." }
+        pc.until("out too, or changed") { it.settings.hive == null || it.settings.instructions == "Three." }
     }
 
     @Test fun `waits when the server can't be trusted to answer`() = runBlocking {
