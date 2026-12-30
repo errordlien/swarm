@@ -18,14 +18,26 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 
-/** An address on this device where the browser comes back after the person signs in somewhere. */
-internal class BrowserReturn private constructor(private val door: ServerSocket) : Closeable {
-    val port: Int get() = door.localPort
+/** Where the browser comes back to after the person signs in somewhere. */
+interface Door : Closeable {
+    /** For services that let any new app in. */
+    val address: String
+    /** For an app the person registered with the service themselves. Null where that can't work. */
+    val ownAddress: String?
+    /** Waits for the browser to come back with [state], and gives the address it came to. */
+    suspend fun wait(state: String): HttpUrl
+}
+
+/** An address on this device. */
+internal class BrowserReturn private constructor(private val door: ServerSocket) : Door {
+    override val address get() = "http://127.0.0.1:${door.localPort}/callback"
+    // Microsoft only takes "localhost" from an app the person registered, and then any port.
+    override val ownAddress get() = "http://localhost:${door.localPort}"
 
     override fun close() = door.close()
 
-    /** Waits for the browser to come back with [state]. Browsers also open spare connections and ask for icons. */
-    suspend fun wait(state: String): HttpUrl = coroutineScope {
+    /** Browsers also open spare connections and ask for icons. */
+    override suspend fun wait(state: String): HttpUrl = coroutineScope {
         val found = CompletableDeferred<HttpUrl>()
         val visitors = ConcurrentHashMap.newKeySet<Socket>()
         val listening = launch(Dispatchers.IO) {

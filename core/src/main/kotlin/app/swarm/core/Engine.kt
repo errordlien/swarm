@@ -39,6 +39,16 @@ internal data class Work(
     val notes: Map<String, String>? = null,
     /** Whether [instructions] has files in it. */
     val files: Boolean = false,
+    /** Set when nobody is there watching it work. */
+    val alone: Alone? = null,
+)
+
+/** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
+class Alone(
+    /** Asked before each turn of the model: why it has to stop there, or null. */
+    val stop: () -> String?,
+    /** Told roughly how many tokens each turn took. */
+    val spent: (Long) -> Unit,
 )
 
 /** Writes replies: talks to the model, runs its tools, and asks the person when it should. */
@@ -49,6 +59,10 @@ internal class Engine(
     private val settings: () -> Settings,
     private val key: (String) -> String?,
     private val signIn: SignIn,
+    /** More tools, for the chat with this id. */
+    private val more: (String) -> List<Tool> = { emptyList() },
+    /** What "always in this chat" was said to. Forgotten when Swarm closes, unless this set keeps it. */
+    private val allowed: MutableSet<List<String>> = ConcurrentHashMap.newKeySet(),
 ) {
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
@@ -56,8 +70,6 @@ internal class Engine(
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
     /** Questions on screen, by [place]. */
     private val questions = ConcurrentHashMap<String, CompletableDeferred<Answer>>()
-    /** What "always in this chat" was said to. Forgotten when Swarm closes. */
-    private val allowed: MutableSet<List<String>> = ConcurrentHashMap.newKeySet()
     private val withoutTools: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
     private val withoutSystem: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
@@ -94,8 +106,9 @@ internal class Engine(
             checkpoint()
             var tools = if (model in withoutTools) emptyList() else toolsFor(work)
             var notice: String? = null
+            val own = more(work.chatId).mapTo(hashSetOf(REMEMBER, FORGET)) { it.name }
             // The web page and memory tools aren't something the person set up, so don't fuss about it.
-            val wanted = toolsFor(work).any { it.name !in setOf(WEB_PAGE, REMEMBER, FORGET) }
+            val wanted = toolsFor(work).any { it.name != WEB_PAGE && it.name !in own }
             if (tools.isEmpty() && wanted) notice = NO_TOOLS
             while (true) {
                 val soFar = synchronized(lock) { steps.toList() }
@@ -103,8 +116,10 @@ internal class Engine(
                 val messages = withContext(Dispatchers.IO) {
                     payload(work, tools, asSystem, if (soFar.isEmpty()) history else history + blank.copy(steps = soFar))
                 }
+                work.alone?.stop?.invoke()?.let { return show(MessageState.STOPPED, it) }
                 var finish: String? = null
                 var calls = emptyList<ToolCall>()
+                var used: Long? = null
                 try {
                     coroutineScope {
                         // Redraw a few times a second, however fast the words arrive.
@@ -121,11 +136,13 @@ internal class Engine(
                                 is ChatEvent.Text -> synchronized(lock) { text.append(event.text) }
                                 is ChatEvent.Reasoning -> synchronized(lock) { reasoning.append(event.text); reasoningField = event.field }
                                 is ChatEvent.Calls -> calls = event.calls
+                                is ChatEvent.Used -> used = event.tokens
                                 is ChatEvent.Finished -> finish = event.reason
                             }
                         }
                         screen.cancel()
                     }
+                    work.alone?.spent?.invoke(used ?: roughly(messages, text.length + reasoning.length + calls.sumOf { it.arguments.length }))
                 } catch (e: NoSystemException) {
                     if (!asSystem) throw e
                     withoutSystem += model
@@ -149,7 +166,7 @@ internal class Engine(
                     reasoningField = null
                 }
                 val step = steps.lastIndex
-                val outside = work.files || history.any { it.attachments.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name != REMEMBER && it.name != FORGET }
+                val outside = work.files || history.any { it.attachments.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name !in own }
                 calls.indices.forEach { at ->
                     fun set(edit: (ToolCall) -> ToolCall) {
                         synchronized(lock) { steps[step] = steps[step].copy(calls = steps[step].calls.mapIndexed { i, c -> if (i == at) edit(c) else c }) }
@@ -205,6 +222,7 @@ internal class Engine(
         if (folder != null && computer != null) tools += computer(File(folder))
         if (settings.webPages) tools += webPageTool(web)
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
+        tools += more(work.chatId)
         // Always taken, as what those two return isn't treated as coming from outside.
         val names = tools.mapTo(hashSetOf(REMEMBER, FORGET)) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
@@ -215,7 +233,7 @@ internal class Engine(
                 val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first(names::add)
                 // OpenAI turns down a schema with no "properties" at all.
                 val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-                tools += Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.asks, covers = { "${server.id} ${server.url}" }) { callServer(server, key, offered, it) }
+                tools += Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.asks || work.alone != null, covers = { "${server.id} ${server.url}" }) { callServer(server, key, offered, it) }
             }
         }
         return tools.take(MAX_TOOLS)
@@ -320,6 +338,13 @@ internal class Engine(
             add(buildJsonObject { put("role", "tool"); put("tool_call_id", idFor(call)); put("content", call.result ?: "The person stopped this before it finished.") })
         }
     }
+
+    /** Tokens, going by four letters each. For providers that don't say. */
+    private fun roughly(messages: List<JsonObject>, written: Int): Long = (written + messages.sumOf { message ->
+        val content = message["content"]
+        // A picture's size says little about its tokens.
+        if (content is JsonArray) content.sumOf { part -> (part as? JsonObject)?.text("text")?.length ?: 4_000 } else message.toString().length
+    }) / 4L
 
     private fun entry(role: String, text: String) = buildJsonObject { put("role", role); put("content", text) }
 

@@ -73,7 +73,10 @@ data class SwarmState(
     val alert: String? = null,
 ) {
     val open: Conversation? get() = openId?.let(chats::get)
-    val model: ModelRef? get() = (open?.model ?: draftModel ?: settings.model)?.let(::reachable)?.takeIf { ref ->
+    val model: ModelRef? get() = usable(open?.model ?: draftModel ?: settings.model)
+
+    /** [ref], or the same model where it can be reached now, or null if it's gone. */
+    fun usable(ref: ModelRef?): ModelRef? = ref?.let(::reachable)?.takeIf { ref ->
         if (ref.device == null) settings.providers.any { it.id == ref.providerId }
         else settings.devices.any { d -> d.id == ref.device && d.offers.any { it.providerId == ref.providerId } }
     }
@@ -117,6 +120,14 @@ class SwarmController(
     private val network: Network = Network.Everywhere,
     /** Shorter in tests. */
     second: Long = 1_000,
+    /** More tools, for the chat with this id. */
+    tools: (String) -> List<Tool> = { emptyList() },
+    /** What was allowed for good in a chat, where that should outlast this run. */
+    allowed: MutableSet<List<String>> = ConcurrentHashMap.newKeySet(),
+    /** Where browsers come back to after signing in, if that isn't a port on this device. */
+    door: suspend () -> Door = { BrowserReturn.open() },
+    /** Whether chats can be kept on the person's own server, and fetched from there. */
+    private val keepsChats: Boolean = true,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -126,10 +137,10 @@ class SwarmController(
     private val unsaved: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val disk = Mutex()
 
-    private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
+    private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now, door)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, allowed)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
-    private val matrix = Matrix(baseHttp)
+    private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
@@ -155,7 +166,7 @@ class SwarmController(
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 account.loaded()
-                serverChats.start()
+                if (keepsChats) serverChats.start()
                 // Even with no devices left, so it ends rather than waiting for good.
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
             }
@@ -320,7 +331,79 @@ class SwarmController(
         job?.cancel()
     }
 
-    private fun ask(chat: Conversation, message: Message?, model: ModelRef): Boolean {
+    // For Swarm on a server, where nothing is on screen
+
+    /** Something the person said in a chat. */
+    class Turn(
+        val chatId: String,
+        val title: String,
+        val text: String,
+        val attachments: List<Attachment> = emptyList(),
+        /** What else to tell the model ahead of this one reply. */
+        val aside: String = "",
+        /** What "always" is remembered by, instead of the chat. */
+        val grants: String = chatId,
+    )
+
+    private fun modelFor(chat: Conversation?): ModelRef = state.value.run { usable(settings.model) ?: usable(chat?.model) } ?: throw ChatException("No model is set up yet.")
+
+    /** Asks something in a chat, starting it if it's new, and returns the id of the reply. Throws a [ChatException] when it can't be asked. */
+    fun say(turn: Turn): String {
+        val before = state.value.chats[turn.chatId]
+        val model = modelFor(before)
+        val chat = before ?: Conversation(id = turn.chatId, title = turn.title, createdAt = now(), updatedAt = now(), model = model)
+        val message = Message(parentId = chat.leafId, role = Role.USER, text = turn.text.trim(), attachments = turn.attachments, createdAt = now())
+        if (!ask(chat, message, model, turn)) throw ChatException("I'm still busy with the last thing in this chat.")
+        return state.value.chats.getValue(turn.chatId).leafId!!
+    }
+
+    /** Puts something in a chat that didn't come from asking there: what it was about, and what came of it. */
+    fun record(chatId: String, title: String, about: String, result: String) {
+        val at = now()
+        val question = Message(parentId = state.value.chats[chatId]?.leafId, role = Role.USER, text = about, createdAt = at)
+        val answer = Message(parentId = question.id, role = Role.ASSISTANT, text = result, model = state.value.settings.model, createdAt = at + 1)
+        mutable.update { s ->
+            val chat = s.chats[chatId] ?: Conversation(id = chatId, title = title, createdAt = at, updatedAt = at, model = s.settings.model)
+            val first = question.copy(parentId = chat.leafId)
+            s.copy(chats = s.chats + (chatId to chat.copy(messages = chat.messages + first + answer, leafId = answer.id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1))))
+        }
+        unsaved += chatId
+        scope.launch { save(chatId) }
+        links.changed()
+    }
+
+    /**
+     * Has the model do something outside any chat, calling [onChange] as it
+     * goes, and returns how it ended. It knows the person's notes but can't
+     * change them. Questions its tools ask are answered with [answer].
+     */
+    suspend fun work(text: String, aside: String, grants: String, alone: Alone, onChange: (Message) -> Unit): Message {
+        val s = state.value
+        val model = modelFor(null)
+        val provider = s.settings.providers.firstOrNull { it.id == model.providerId && model.device == null }
+            ?: throw ChatException("This needs a model that's set up here. The one that's picked runs on another device.")
+        val question = Message(parentId = null, role = Role.USER, text = text, createdAt = now())
+        val blank = Message(parentId = question.id, role = Role.ASSISTANT, text = "", model = model, createdAt = now() + 1, state = MessageState.STREAMING)
+        val told = listOf(instructions(s.settings.instructions, null), aside).joinToString("\n\n")
+        var last = blank
+        engine.reply(Work(grants, null, blank, provider, keys[provider.id], model, listOf(question), told, alone = alone), checkpoint = {}) { last = it; onChange(it) }
+        return last
+    }
+
+    /** Stops the reply being written in a chat, if there is one. */
+    fun stop(chatId: String) = halt(chatId)
+
+    /** The newest part of a chat that never ends, so it keeps fitting in what a model can take. */
+    private fun recent(history: List<Message>): List<Message> {
+        var size = 0
+        val some = history.takeLastWhile { m ->
+            size += m.text.length + m.steps.sumOf { step -> step.text.length + step.calls.sumOf { it.arguments.length + (it.result?.length ?: 0) } }
+            size <= MAX_RECENT
+        }.takeLast(MAX_RECENT_MESSAGES)
+        return some.dropWhile { it.role != Role.USER }.ifEmpty { history.takeLast(1) }
+    }
+
+    private fun ask(chat: Conversation, message: Message?, model: ModelRef, turn: Turn? = null): Boolean {
         val settings = state.value.settings
         val provider = settings.providers.firstOrNull { it.id == model.providerId }
         if (provider == null && model.device == null) return alert("Pick a model first.")
@@ -335,13 +418,13 @@ class SwarmController(
         val started = chat.copy(
             messages = chat.messages + listOfNotNull(message, reply), leafId = reply.id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1), model = model,
         )
-        val history = started.path(reply.parentId)
+        val history = started.path(reply.parentId).let { if (turn == null) it else recent(it) }
         val folder = state.value.allowed(started.folder, model.device)
-        mutable.update { it.copy(chats = it.chats + (started.id to started), openId = started.id, draftModel = null, draftFolder = null) }
+        mutable.update { if (turn != null) it.copy(chats = it.chats + (started.id to started)) else it.copy(chats = it.chats + (started.id to started), openId = started.id, draftModel = null, draftFolder = null) }
         val project = state.value.project(started.projectId)
         suspend fun prepare(): String? = try {
             links.bring(history.flatMap { it.attachments } + project?.files.orEmpty())
-            instructions(settings.instructions, project)
+            listOf(instructions(settings.instructions, project), turn?.aside.orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n")
         } catch (e: Exception) {
             if (stopped(e)) throw e
             show(started.id, reply.copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Couldn't read this project's files: ${e.message}"))
@@ -352,7 +435,7 @@ class SwarmController(
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.notesById(), !project?.files.isNullOrEmpty())
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.notesById(), !project?.files.isNullOrEmpty())
         start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }
@@ -1140,6 +1223,9 @@ class SwarmController(
     companion object {
         private val KEYS = MapSerializer(String.serializer(), String.serializer())
         const val MAX_TOOLS = Engine.MAX_TOOLS
+        /** About 15,000 tokens, which fits most local models. */
+        private const val MAX_RECENT = 60_000
+        private const val MAX_RECENT_MESSAGES = 60
         private const val MAX_IMAGE = 20 * 1024 * 1024
         private const val MAX_TEXT = 1024 * 1024
         private const val MAX_PROJECT = 2 * 1024 * 1024

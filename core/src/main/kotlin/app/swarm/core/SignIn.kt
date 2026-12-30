@@ -62,6 +62,7 @@ internal class SignIn(
     private val load: (String) -> Tokens?,
     private val save: suspend (String, Tokens?) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
+    private val door: suspend () -> Door = { BrowserReturn.open() },
 ) {
     // A code or token must only ever go to the address we chose.
     private val http = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -141,9 +142,9 @@ internal class SignIn(
         if (microsoft || "offline_access" in meta.list("scopes_supported").orEmpty()) scopes += "offline_access"
         val scope = scopes.joinToString(" ").ifEmpty { null }
 
-        return BrowserReturn.open().use { door ->
-            // Microsoft only takes "localhost" from an app the person registered, and then any port.
-            val back = if (server.client != null) "http://localhost:${door.port}" else "http://127.0.0.1:${door.port}/callback"
+        return door().use { door ->
+            val back = if (server.client == null) door.address else door.ownAddress
+                ?: throw ChatException("Signing in to ${server.name} with your own app only works in Swarm on your phone or PC, not on a server.")
             val client = server.client?.let { buildJsonObject { put("client_id", it.id) } }
                 ?: register(server, safe(meta.text("registration_endpoint") ?: throw NeedsClientException("${server.name} only lets in apps it knows, so it needs a key, or a client ID from an app you register there."), "sign-in service"), back, scope)
             val verifier = random()
@@ -182,7 +183,7 @@ internal class SignIn(
             put("grant_types", JsonArray(listOf("authorization_code", "refresh_token").map(::JsonPrimitive)))
             put("response_types", JsonArray(listOf(JsonPrimitive("code"))))
             put("token_endpoint_auth_method", "none")
-            put("application_type", "native")
+            put("application_type", if (back.startsWith("https://")) "web" else "native")
             if (scope != null) put("scope", scope)
         }
         val answer = send(Request.Builder().url(url).header("Accept", "application/json").post(body.toString().toRequestBody("application/json".toMediaType())).build())
