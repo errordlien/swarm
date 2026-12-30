@@ -161,7 +161,7 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
             query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(if (project == null) "Search chats" else "Search this project") },
             leadingIcon = { Icon(Icons.Outlined.Search, null) }, shape = RoundedCornerShape(24.dp),
         )
-        val synced = state.settings.devices.any { it.chats }
+        val synced = state.synced
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (query.isBlank()) {
                 if (project == null) {
@@ -236,7 +236,7 @@ private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, syn
         AlertDialog(
             onDismissRequest = { deleting = false },
             title = { Text("Delete this chat?") },
-            text = { Text("\"${chat.title}\" will be gone for good${if (synced) ", here and on your linked devices" else ""}.") },
+            text = { Text("\"${chat.title}\" will be gone for good${if (synced) ", here and on your other devices" else ""}.") },
             confirmButton = { TextButton({ swarm.delete(chat.id); deleting = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         )

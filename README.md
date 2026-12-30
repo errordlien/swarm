@@ -97,19 +97,38 @@ This is optional.
   recovery key, from Nectar or Element, opens them on a new device.
 - Light or dark, reading web pages and whether memory is on are stored as they
   are, because they're harmless. Light or dark is shared with the other Hive apps.
-- Anything at `localhost`, folders, linked devices, chats, projects and memory
-  notes don't go there. You sign in to tool servers on each device.
+- Anything at `localhost`, folders and linked devices don't go there. You sign in
+  to tool servers on each device.
 - Signing out leaves the settings on the device.
 
 All Hive apps store settings [the same way](https://github.com/errordlien/Honeycomb/blob/main/docs/SETTINGS-SYNC.md).
 
+### Chats on your own server
+
+If your homeserver runs a recent [Honeycomb](https://github.com/errordlien/Honeycomb),
+**Keep chats on your server** in the same place stores your chats, their files,
+projects and memory there too. They come back after a reinstall, and stay the same
+on your devices without linking them or having both open.
+
+- Sign in and enter your recovery key. A new install with no chats of its own
+  then gets everything back by itself. On a device that already has chats you
+  turn it on, because all of them are added to that account.
+- Everything is encrypted on the device first, with the same key as your settings.
+  The server sees how many chats and files there are, their sizes and when they
+  change, not their names or contents. If you lose the recovery key and every
+  device, nobody can open them.
+- Deleting a chat deletes it from the server and your other devices. Files that no
+  chat uses any more go a week later, or an hour later if the server is full.
+- Turning it off, or signing out, leaves what's on the server there.
+
 ## Your data
 
-Chats stay on the device in plain files. API keys are encrypted with the Android
+Chats are kept on the device in plain files. API keys are encrypted with the Android
 Keystore or Windows DPAPI. Messages go only to the
 provider you pick, to a tool server when the model
 uses it, and to a linked device when you pick a model there. If you sign in with
-Matrix, settings go to your homeserver as described above.
+Matrix, settings go to your homeserver as described above, and so do encrypted chats if
+you turn that on.
 
 ## Releases
 

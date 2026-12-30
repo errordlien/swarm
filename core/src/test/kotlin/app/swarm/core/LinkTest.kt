@@ -99,7 +99,11 @@ class LinkTest {
         val sent = model.takeRequest()
         assertEquals("Bearer pc-key", sent.headers["Authorization"])
         assertTrue("remember milk" in sent.body!!.utf8())
-        assertFalse(phone.dir.walk().filter { it.isFile }.any { "pc-key" in it.readText() })
+        // It may still be saving, and then a temporary file goes while this looks.
+        assertFalse(phone.dir.walk().filter { it.isFile }.any { file ->
+            val text = generateSequence { try { file.readText() } catch (e: java.io.IOException) { Thread.sleep(50); if (file.exists()) null else "" } }
+            "pc-key" in (text.firstOrNull() ?: file.takeIf { it.exists() }?.readText().orEmpty())
+        })
         pc.until { it.hosting == 0 }
         Unit
     }
