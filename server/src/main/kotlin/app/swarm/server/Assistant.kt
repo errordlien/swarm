@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl
 import java.io.File
@@ -125,6 +127,7 @@ class Assistant(
     val questions = MutableStateFlow<List<Question>>(emptyList())
     /** Questions by the message that asked them. */
     private val asked = ConcurrentHashMap<String, String>()
+    private val asking = Mutex()
     /** The last thing said in the Matrix chat, by either. */
     @Volatile private var last: String? = null
     /** Whether the reply being written is for the Matrix chat, not the page. */
@@ -157,7 +160,8 @@ class Assistant(
     /** Sends something to the Matrix chat, if there is one. */
     suspend fun say(markdown: String): String? {
         var id: String? = null
-        parts(markdown).forEach { id = post(it, html(it)) }
+        // Matrix takes 64 KB at once, and holds this twice.
+        parts(markdown).flatMap { if (it.encodeToByteArray().size + html(it).encodeToByteArray().size > 50_000) parts(it, 3_000) else listOf(it) }.forEach { id = post(it, html(it)) }
         return id
     }
 
@@ -178,10 +182,11 @@ class Assistant(
         val word = text.trim().lowercase().trimEnd('.', '!', '?')
         val answer = if (files.isEmpty()) ANSWERS[word] else null
         val open = questions.value
+        val question = if (answer != null) questionFor(replyTo ?: before.orEmpty()) else null
         when {
             files.isNotEmpty() -> Unit
             word in STOP -> { if (!stop()) say("I'm not doing anything right now."); return }
-            answer != null && asked[replyTo ?: before.orEmpty()] != null -> { answered(asked.getValue(replyTo ?: before.orEmpty()), answer); return }
+            answer != null && question != null -> { answered(question, answer); return }
             answer != null && open.isNotEmpty() -> { say("Reply to the question you mean, so I don't get it wrong."); return }
             word in SETTINGS -> { say("Here's your page, for models, connections, tasks and settings. The link works once, for ten minutes, and is only for you:\n\n${mouth.link(person.value.userId)}"); return }
             word in NEW -> { fresh(); say("Done. I've started a new chat, and still have my notes about you."); return }
@@ -194,7 +199,7 @@ class Assistant(
 
     /** An emoji on one of the assistant's messages. */
     suspend fun react(to: String, emoji: String) {
-        val key = asked[to] ?: return
+        val key = questionFor(to) ?: return
         when {
             emoji.startsWith("👍") || emoji.startsWith("✅") -> answered(key, Answer.ONCE)
             emoji.startsWith("👎") || emoji.startsWith("❌") -> answered(key, Answer.NO)
@@ -305,8 +310,11 @@ class Assistant(
         val list = if (q.long) emptyList() else q.arguments.map { (name, value) -> "$name: ${value.replace("\n", "\n    ")}" }
         val body = listOf(start, visible(q.what.title), list.joinToString("\n"), how).filter { it.isNotEmpty() }.joinToString("\n\n")
         val html = "<p>${escape(start)}</p><p><strong>${escape(visible(q.what.title))}</strong></p>" + (if (list.isEmpty()) "" else "<pre><code>${escape(list.joinToString("\n"))}</code></pre>") + "<p>${escape(how)}</p>"
-        post(body, html)?.let { asked[it] = q.key }
+        asking.withLock { post(body, html)?.let { asked[it] = q.key } }
     }
+
+    /** The question a message asked. An answer can come before Synapse has said what the message is called. */
+    private suspend fun questionFor(message: String): String? = asking.withLock { asked[message] }
 
     private suspend fun answered(key: String, answer: Answer) {
         val q = questions.value.firstOrNull { it.key == key }
@@ -384,7 +392,8 @@ class Assistant(
             }
             if (broke && !late && p.toldOn != today(at, zone).toString()) {
                 change { it.copy(toldOn = today(at, zone).toString()) }
-                say("Your tasks have used today's limit of ${"%,d".format(p.limit)} tokens, so they'll wait until tomorrow. You can change the limit on your page.")
+                // By itself, as it waits if Synapse is away.
+                scope.launch { say("Your tasks have used today's limit of ${"%,d".format(p.limit)} tokens, so they'll wait until tomorrow. You can change the limit on your page.") }
             }
         }
     }

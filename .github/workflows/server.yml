@@ -1,0 +1,43 @@
+name: Server image
+
+# Publishes Swarm for a server, which Honeycomb runs, whenever something in it
+# has changed on main. Honeycomb names an exact version, so each one is only
+# ever published once. ci.yml tests the same thing on pull requests.
+on:
+  push:
+    branches: [main]
+    paths: [core/**, server/**, gradle/**, desktop/*.kts, desktop/scripts/**, .github/workflows/server.yml, .github/actions/server-image/**]
+  workflow_dispatch:  # merge-updates.yml, whose own merges don't start this
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/server-image
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish exactly what was tested
+        env:
+          IMAGE: ghcr.io/errordlien/swarm:0.1.${{ github.run_number }}
+        run: |
+          docker tag honeycomb-swarm:test "$IMAGE"
+          docker push "$IMAGE"
+          echo "Published \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"

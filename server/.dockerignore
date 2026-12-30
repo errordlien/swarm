@@ -2,3 +2,4 @@
 !build/install/swarm/lib
 !build/crypto/*.so
 !docker-run.sh
+!build/LICENSE

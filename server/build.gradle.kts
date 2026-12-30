@@ -44,3 +44,11 @@ tasks.test {
     System.getenv("SWARM_CRYPTO_DIR")?.let { systemProperty("jna.library.path", it) }
     testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
 }
+
+// The Dockerfile can only see this folder.
+tasks.installDist {
+    val licence = rootDir.resolve("../LICENSE")
+    val to = layout.buildDirectory.file("LICENSE")
+    inputs.file(licence)
+    doLast { licence.copyTo(to.get().asFile, overwrite = true) }
+}

@@ -71,6 +71,7 @@ function ask({ title, body = [], yes = 'Save', danger, work }) {
 const confirm = (title, text, yes, what, body) => () => ask({ title, body: h('p', {}, text), yes, danger: true, work: async () => { await send(what, body) } })
 const tell = text => { dialog.replaceChildren(h('form', { method: 'dialog' }, h('p', {}, text), h('.end', {}, h('button.main', {}, 'OK')))); if (!dialog.open) dialog.showModal() }
 const field = (label, name, props = {}, hint) => h('label', {}, label, h(props.rows ? 'textarea' : 'input', { name, autocomplete: 'off', ...props }), hint && h('span.quiet', {}, hint))
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
 const toggle = (label, checked, onchange) => h('label.switch', {}, h('input', { type: 'checkbox', checked, onchange: e => onchange(e.target.checked).catch(problem => tell(problem.message)) }), label)
 
 /** For things that may need a sign-in on someone else's page. */
@@ -293,13 +294,13 @@ function connectionsView() {
     h('h2', {}, 'Model'),
     state.providers.length || state.devices.length ? h('.card', {}, h('label', {}, 'I think with', h('select', { onchange(e) { const m = state.models[e.target.value]; if (m) act('model', m)() } },
       !listed && h('option', { value: '', selected: true }, model ? model.model : 'Pick a model'), state.models.map((m, i) => h('option', { value: i, selected: same(m, model) }, `${m.model} (${m.from})`)))), h('.row', {}, other)) : h('p.quiet', {}, 'Add a provider and I can start.'),
-    state.providers.map(p => h('.card', {}, h('.row', {}, h('h3.grow', {}, p.name), h('span.quiet', {}, `${p.models.length} models`)), h('p.quiet', {}, p.url),
+    state.providers.map(p => h('.card', {}, h('.row', {}, h('h3.grow', {}, p.name), h('span.quiet', {}, count(p.models.length, 'model'))), h('p.quiet', {}, p.url),
       h('.row', {}, h('button', { onclick: () => provider(p) }, 'Change'), h('button', { onclick: act('provider/refresh', { id: p.id }) }, 'Refresh models'), h('button.danger', { onclick: confirm(`Remove ${p.name}?`, 'Its key is deleted from this server.', 'Remove', 'provider/remove', { id: p.id }) }, 'Remove')))),
     h('.row', {}, h('button', { onclick: () => provider() }, 'Add a model provider')),
 
     h('h2', {}, 'Tools'),
     h('p.quiet', {}, 'Services I can look things up in or do things with, through MCP.'),
-    state.servers.map(s => h('.card', {}, h('.row', {}, h('h3.grow', {}, s.name), toggle('On', s.on, on => send('server/switch', { id: s.id, on }))), h('p.quiet', {}, `${s.url} · ${s.tools} tools`),
+    state.servers.map(s => h('.card', {}, h('.row', {}, h('h3.grow', {}, s.name), toggle('On', s.on, on => send('server/switch', { id: s.id, on }))), h('p.quiet', {}, `${s.url} · ${count(s.tools, 'tool')}`),
       h('.row', {}, h('button', { onclick: () => server(s) }, 'Change'), s.signedIn && h('button', { onclick: async () => { try { await connect('server', { ...s, key: undefined, again: true }) && dialog.showModal() } catch (e) { tell(e.message) } } }, 'Sign in again'),
         h('button.danger', { onclick: confirm(`Disconnect ${s.name}?`, 'Its key or sign-in is deleted from this server.', 'Disconnect', 'server/remove', { id: s.id }) }, 'Disconnect')))),
     h('details', { open: state.servers.length === 0 || opened.has('presets'), ontoggle() { this.open ? opened.add('presets') : opened.delete('presets') } }, h('summary', {}, 'Connect a service'),
