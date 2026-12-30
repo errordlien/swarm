@@ -10,7 +10,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** What a tool sends back to the model. */
-data class ToolResult(val text: String, val failed: Boolean = false)
+data class ToolResult(val text: String, val failed: Boolean = false, val files: List<MadeFile> = emptyList())
+
+/** Something a tool made for the person to keep. */
+class MadeFile(val name: String, val mime: String, val bytes: ByteArray)
 
 /** Something a model can do besides talk. */
 class Tool(
@@ -23,6 +26,8 @@ class Tool(
     val schema: JsonObject,
     /** Ask the person before each use. */
     val asks: Boolean = true,
+    /** Comes with Swarm, so nobody needs telling when a model can't use it. */
+    val extra: Boolean = false,
     /** Ask once the chat has something in it the person may not have written, which could be what's behind it. */
     val wary: Boolean = false,
     /** What "always in this chat" covers. Calls with the same answer here are allowed together. */
@@ -100,6 +105,7 @@ internal fun webPageTool(http: OkHttpClient): Tool {
         title = "Read a web page",
         description = "Fetches one web page and returns its text. Needs a full address. It can't search the web or sign in.",
         schema = schema(Triple("url", "string", "Full address, starting with https://")),
+        extra = true,
         covers = { args -> args.text("url")?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty() },
     ) { args ->
         val url = args.text("url")?.toHttpUrlOrNull() ?: return@Tool ToolResult("That isn't a full web address.", failed = true)

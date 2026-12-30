@@ -19,6 +19,7 @@ import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.net.URI
+import java.nio.file.Files
 import javax.swing.JFileChooser
 import javax.swing.UIManager
 
@@ -59,8 +60,27 @@ class DesktopPlatform : Platform {
         dialog.dispose()
         if (file == null) return
         withContext(NonCancellable + Dispatchers.IO) {
-            try { file.writeBytes(bytes) } catch (e: java.io.IOException) { throw ChatException("Couldn't save \"${file.name}\" there.", e) }
+            try { file.writeBytes(bytes); markAsDownloaded(file) } catch (e: java.io.IOException) { throw ChatException("Couldn't save \"${file.name}\" there.", e) }
         }
+    }
+
+    override suspend fun openFile(name: String, mime: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
+        try {
+            val folder = Files.createTempDirectory(PAGE).toFile().apply { deleteOnExit() }
+            val file = File(folder, name.replace(Regex("[\\\\/:*?\"<>|]"), "_")).apply { deleteOnExit(); writeBytes(bytes) }
+            markAsDownloaded(file)
+            Desktop.getDesktop().open(file)
+        } catch (e: Exception) {
+            throw ChatException("Couldn't open \"$name\". Save it and open it from there.", e)
+        }
+    }
+
+    /**
+     * What browsers do with downloads: Office then opens it without running
+     * anything in it. A model made the file, perhaps from something a stranger wrote.
+     */
+    private fun markAsDownloaded(file: File) {
+        if (System.getProperty("os.name").startsWith("Windows")) runCatching { File(file.path + ":Zone.Identifier").writeText("[ZoneTransfer]\r\nZoneId=3\r\n") }
     }
 
     /** Compose has no web view on Windows. */
@@ -83,7 +103,7 @@ class DesktopPlatform : Platform {
         runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }
     }
 
-    override fun decodeImage(bytes: ByteArray): ImageBitmap? = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+    override fun decodeImage(bytes: ByteArray, side: Int): ImageBitmap? = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
 
     @Composable
     override fun OnBack(enabled: Boolean, action: () -> Unit) = Unit
@@ -91,7 +111,7 @@ class DesktopPlatform : Platform {
 
 private const val PAGE = "swarm-page-"
 
-/** Pages opened in the browser, left behind when Swarm didn't close properly. */
+/** Pages and files opened in other programs, left behind when Swarm didn't close properly. */
 internal fun clearPages() {
-    File(System.getProperty("java.io.tmpdir")).listFiles { f -> f.name.startsWith(PAGE) && f.name.endsWith(".html") }?.forEach { it.delete() }
+    File(System.getProperty("java.io.tmpdir")).listFiles { f -> f.name.startsWith(PAGE) }?.forEach { it.deleteRecursively() }
 }

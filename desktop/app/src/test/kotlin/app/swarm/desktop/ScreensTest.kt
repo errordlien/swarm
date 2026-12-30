@@ -3,6 +3,8 @@ package app.swarm.desktop
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import app.swarm.core.Attachment
+import app.swarm.core.AttachmentKind
 import app.swarm.core.CheckEmoji
 import app.swarm.core.DeviceCheck
 import app.swarm.ui.DeviceCheckDialog
@@ -31,7 +33,9 @@ import app.swarm.core.SwarmController
 import app.swarm.core.artifacts
 import app.swarm.core.ToolCall
 import app.swarm.ui.ArtifactPanel
+import app.swarm.ui.IconPicker
 import app.swarm.ui.OpenArtifact
+import app.swarm.ui.ProjectDialog
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
@@ -146,6 +150,24 @@ class ScreensTest {
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
     }
 
+    @Test fun `draws projects`() {
+        val garden = Project(id = "garden", name = "Garden", icon = "🌱", color = "green", group = "Personal")
+        val projects = listOf(
+            garden, Project(id = "ideas", name = "Ideas", icon = "idea"), Project(id = "energy", name = "Home energy", icon = "home", color = "teal", group = "Personal"),
+            Project(id = "rollout", name = "Windows rollout", icon = "server", color = "blue", group = "Work"), Project(id = "hiring", name = "Hiring", icon = "people", color = "purple", group = "Work"),
+            Project(id = "old", name = "Old", group = "Archive"),
+        )
+        ChatStore(folder.root).saveSettings(Settings(projects = projects, foldedGroups = setOf("archive")))
+        draw("projects-dark", 1000, 760, dark = true, open = null)
+        draw("projects-light", 1000, 760, dark = false, open = null)
+        val scope = CoroutineScope(Dispatchers.Default)
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
+        runBlocking { swarm.state.first { it.loaded } }
+        draw("project-dialog", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(garden, swarm, DesktopPlatform()) {} } }
+        draw("project-icons", 400, 560, dark = false, open = null) { IconPicker(garden) {} }
+        scope.cancel()
+    }
+
     @Test fun `draws comparing emoji`() {
         val emoji = listOf("🐶" to "Dog", "☂️" to "Umbrella", "🔧" to "Spanner", "💡" to "Light Bulb", "👍" to "Thumbs Up", "🚲" to "Bicycle", "⚓" to "Anchor").map { CheckEmoji(it.first, it.second) }
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
@@ -162,6 +184,25 @@ class ScreensTest {
     @Test fun `can verify devices`() {
         assumeTrue(System.getenv("SWARM_CRYPTO_DIR") != null)
         assertTrue(org.matrix.rustcomponents.sdk.crypto.version().isNotBlank())
+    }
+
+    @Test fun `draws files that tools made`() {
+        val store = ChatStore(folder.root)
+        val picture = java.io.ByteArrayOutputStream().also { out ->
+            val image = java.awt.image.BufferedImage(800, 420, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            image.createGraphics().run { color = java.awt.Color.WHITE; fillRect(0, 0, 800, 420); color = java.awt.Color(0x2E86AB); listOf(120, 260, 190, 330).forEachIndexed { i, h -> fillRect(80 + i * 170, 400 - h, 110, h) } }
+            javax.imageio.ImageIO.write(image, "png", out)
+        }.toByteArray()
+        val chart = store.addFile("sales.png", "image/png", picture, AttachmentKind.IMAGE)
+        val report = Attachment("0".repeat(64), "Quarterly report.docx", "x", 48_000, AttachmentKind.FILE)
+        val steps = listOf(
+            Step(calls = listOf(ToolCall("1", "run_code", "Run code", """{"code":"plot()"}""", CallState.DONE, result = "Done", files = listOf(chart)))),
+            Step(calls = listOf(ToolCall("2", "make_document", "Make a Word document or PDF", """{"file_name":"Quarterly report.docx"}""", CallState.DONE, result = "Made", files = listOf(report)))),
+        )
+        val sheet = Attachment("1".repeat(64), "figures.xlsx", "x", 1_400_000, AttachmentKind.FILE)
+        store.saveChat(Conversation("files", "Report", 1, 1, listOf(Message("a", null, Role.USER, "Write it up", attachments = listOf(sheet), createdAt = 1), Message("b", "a", Role.ASSISTANT, "Here's the report.", steps = steps, createdAt = 2)), "b"))
+        draw("files-wide", 1180, 1100, dark = true, open = "files")
+        draw("files-phone", 400, 860, dark = false, open = "files")
     }
 
     @Test fun `draws what a model made`() {

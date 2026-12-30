@@ -37,7 +37,11 @@ enum class MessageState {
 }
 
 @Serializable
-enum class AttachmentKind { IMAGE, TEXT }
+enum class AttachmentKind {
+    IMAGE, TEXT,
+    /** Anything else, like a PDF or a Word document. Models get the words in it, if there are any. */
+    FILE,
+}
 
 /** A file sent with a message. The bytes live in [ChatStore] under [id], their SHA-256. */
 @Serializable
@@ -67,6 +71,8 @@ data class ToolCall(
     /** What the arguments don't show, like the note an id stands for. */
     val about: String? = null,
     val result: String? = null,
+    /** What it made for the person. */
+    val files: List<Attachment> = emptyList(),
     /** Google's own marks on a call, which it wants back unchanged. */
     val extra: JsonObject? = null,
 )
@@ -105,6 +111,9 @@ data class Message(
 ) {
     /** Everything the reply said, including between tools. */
     val fullText: String get() = (steps.map { it.text } + text).filter { it.isNotBlank() }.joinToString("\n\n")
+
+    /** Everything that came with it or that its tools made, in order. */
+    val files: List<Attachment> get() = if (steps.isEmpty()) attachments else attachments + steps.flatMap { it.calls }.flatMap { it.files }
 
     /** This reply, cut off where it was. */
     fun stopped(why: String): Message = copy(
@@ -189,6 +198,15 @@ data class Project(
     val filesAt: Map<String, Long> = emptyMap(),
     /** Only kept so that linked devices delete it too. */
     val deleted: Boolean = false,
+    /** An emoji, or the name of one of Swarm's own symbols. */
+    val icon: String = "",
+    /** The name of one of Swarm's colours. */
+    val color: String = "",
+    val iconAt: Long = 0,
+    val colorAt: Long = 0,
+    /** The heading it's under in the sidebar, like "Work". */
+    val group: String = "",
+    val groupAt: Long = 0,
 ) {
     /** This project with only what the person changed between [before] and [after]. */
     fun changed(before: Project?, after: Project, now: Long): Project {
@@ -205,6 +223,12 @@ data class Project(
             files = (files.filter { it.id !in gone } + added).distinctBy { it.id },
             // In order, so both devices write it the same.
             filesAt = (filesAt + (added + removed).associate { it.id to later(filesAt[it.id] ?: 0) }).toSortedMap(),
+            icon = if (after.icon != before?.icon) after.icon else icon,
+            iconAt = if (after.icon != before?.icon.orEmpty()) later(iconAt) else iconAt,
+            color = if (after.color != before?.color) after.color else color,
+            colorAt = if (after.color != before?.color.orEmpty()) later(colorAt) else colorAt,
+            group = if (after.group != before?.group) after.group.trim().take(MAX_GROUP) else group,
+            groupAt = if (after.group != before?.group.orEmpty()) later(groupAt) else groupAt,
         )
     }
 
@@ -215,6 +239,9 @@ data class Project(
         fun pick(a: Pair<Long, String>, b: Pair<Long, String>) = maxOf(a, b, compareBy({ it.first }, { it.second }))
         val (namedAt, name) = pick(namedAt to name, other.namedAt to other.name)
         val (instructedAt, instructions) = pick(instructedAt to instructions, other.instructedAt to other.instructions)
+        val (iconAt, icon) = pick(iconAt to icon, other.iconAt to other.icon)
+        val (colorAt, color) = pick(colorAt to color, other.colorAt to other.color)
+        val (groupAt, group) = pick(groupAt to group, other.groupAt to other.group)
         val files = (files + other.files).sortedWith(compareBy({ it.name }, { it.id }, { it.mime })).distinctBy { it.id }.filter { file ->
             val here = filesAt[file.id] ?: 0
             val there = other.filesAt[file.id] ?: 0
@@ -222,8 +249,25 @@ data class Project(
             (here >= there && this.files.any { it.id == file.id }) || (there >= here && other.files.any { it.id == file.id })
         }
         val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
-        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt)
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt)
     }
+
+    companion object {
+        const val MAX_GROUP = 40
+    }
+}
+
+/** Projects under one heading in the sidebar. */
+data class ProjectGroup(val name: String, val projects: List<Project>)
+
+/** The first whole character in [text] if it's an emoji, however many parts it's made of. */
+fun emojiIn(text: String): String? {
+    val clean = text.trim()
+    val end = java.text.BreakIterator.getCharacterInstance().run { setText(clean); next() }
+    if (end <= 0) return null
+    val first = clean.substring(0, end)
+    // Letters and digits are left out, but not a digit in a box, or a flag.
+    return first.takeIf { it.length <= 32 && it.codePoints().anyMatch { c -> c >= 0x2190 && !Character.isLetter(c) } }
 }
 
 @Serializable
@@ -257,6 +301,8 @@ data class Settings(
     val notes: List<Note> = emptyList(),
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
+    /** Project groups that are closed in this device's sidebar, in lower case. */
+    val foldedGroups: Set<String> = emptySet(),
     /** "light" or "dark", or null to go by the device. */
     val theme: String? = null,
     /** This device's copy of the settings in the person's Matrix account, while signed in to one. */

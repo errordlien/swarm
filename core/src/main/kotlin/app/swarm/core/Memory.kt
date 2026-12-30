@@ -58,7 +58,7 @@ internal fun memoryTools(messageId: String, notes: Map<String, String>): List<To
             "Keeps a short fact about the person for every future chat. Use it when they ask you to remember something, or tell you something lasting that will clearly help later, like a preference or what they work on. " +
                 "Not for things that only matter in this chat, passwords or keys, or anything private they didn't ask you to keep.",
             schema(Triple("text", "string", "One fact, in a short sentence"), Triple("id?", "string", "Only to correct a note you already have: its id")),
-            asks = false, wary = true, about = ::about,
+            asks = false, extra = true, wary = true, about = ::about,
         ) { args ->
             val (id, text) = change(messageId, done, REMEMBER, args) ?: return@Tool ToolResult("There was nothing to remember.", failed = true)
             val same = known.entries.firstOrNull { it.value == text }?.key
@@ -72,7 +72,7 @@ internal fun memoryTools(messageId: String, notes: Map<String, String>): List<To
         },
         Tool(
             FORGET, "Forget this", "Deletes a note about the person, when they ask or it's no longer true.",
-            schema(Triple("id", "string", "The note's id")), asks = false, wary = true, about = ::about,
+            schema(Triple("id", "string", "The note's id")), asks = false, extra = true, wary = true, about = ::about,
         ) { args ->
             val id = args.noteId() ?: return@Tool ToolResult("Say which note.", failed = true)
             if (known.remove(id) == null) unknown(id) else { done++; ToolResult("Deleted.") }
