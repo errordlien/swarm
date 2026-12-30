@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,8 +47,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import app.swarm.core.Attachment
 import app.swarm.core.AttachmentKind
 import app.swarm.core.CallState
+import app.swarm.core.Block
 import app.swarm.core.ChatException
 import app.swarm.core.Conversation
 import app.swarm.core.Device
@@ -88,6 +92,7 @@ import app.swarm.core.Offer
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.artifacts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,30 +106,53 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
     val place = state.openId.orEmpty()
     val draft = drafts[place] ?: Draft()
     val chat = state.open
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(chat?.title ?: "New chat", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                val project = if (chat == null) state.project else state.project(chat.projectId)
-                if (project != null) Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    var open by remember(place) { mutableStateOf<OpenArtifact?>(null) }
+    val made = open?.let { now -> remember(chat) { artifacts(chat?.path().orEmpty()) }.firstOrNull { it.key == now.key } }
+    platform.OnBack(made != null) { open = null }
+    fun show(message: Message, block: Block.Code) {
+        for (artifact in artifacts(chat?.path().orEmpty())) {
+            val at = artifact.versions.indexOfLast { it.messageId == message.id && it.code == block.code }
+            if (at >= 0) { open = OpenArtifact(artifact.key, at.takeIf { it < artifact.versions.lastIndex }); return }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val panel: @Composable () -> Unit = { made?.let { ArtifactPanel(it, open?.version, platform, { v -> open = OpenArtifact(it.key, v) }) { open = null } } }
+        val beside = maxWidth >= 800.dp
+        // On a phone it covers the chat, which stays where it was underneath.
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
+                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                            Text(chat?.title ?: "New chat", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                            val project = if (chat == null) state.project else state.project(chat.projectId)
+                            if (project != null) Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        when {
+                            state.settings.providers.isEmpty() && state.settings.devices.isEmpty() && chat == null -> Welcome(onSettings)
+                            chat == null -> Text("What are we working on?", style = MaterialTheme.typography.headlineSmall)
+                            else -> Messages(chat, state, swarm, platform, ::show)
+                        }
+                    }
+                    Composer(
+                        draft, state, swarm, platform, onSettings,
+                        onChange = { change -> drafts[place] = change(drafts[place] ?: Draft()) },
+                        onSend = {
+                            val now = drafts[place] ?: Draft()
+                            if (swarm.send(now.text, now.files)) drafts.remove(place)
+                        },
+                    )
+                }
+            }
+            if (beside && made != null) {
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Box(Modifier.weight(1.1f)) { panel() }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            when {
-                state.settings.providers.isEmpty() && state.settings.devices.isEmpty() && chat == null -> Welcome(onSettings)
-                chat == null -> Text("What are we working on?", style = MaterialTheme.typography.headlineSmall)
-                else -> Messages(chat, state, swarm, platform)
-            }
-        }
-        Composer(
-            draft, state, swarm, platform, onSettings,
-            onChange = { change -> drafts[place] = change(drafts[place] ?: Draft()) },
-            onSend = {
-                val now = drafts[place] ?: Draft()
-                if (swarm.send(now.text, now.files)) drafts.remove(place)
-            },
-        )
+        if (!beside && made != null) Surface(Modifier.fillMaxSize()) { panel() }
     }
 }
 
@@ -141,7 +169,7 @@ private fun Welcome(onSettings: () -> Unit) {
 }
 
 @Composable
-private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmController, platform: Platform) {
+private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (Message, Block.Code) -> Unit) {
     val path = remember(chat) { chat.path() }
     val list = rememberLazyListState()
     // Follow the reply as it's written, until the person scrolls up to read.
@@ -164,7 +192,7 @@ private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmControll
         items(path, key = { it.id }) { message ->
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
                 if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
-                else Reply(chat, message, state, swarm, platform)
+                else Reply(chat, message, state, swarm, platform) { onOpen(message, it) }
             }
         }
         item(key = "end") { Spacer(Modifier.size(1.dp)) }
@@ -204,13 +232,13 @@ private fun UserMessage(chat: Conversation, message: Message, busy: Boolean, swa
 }
 
 @Composable
-private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm: SwarmController, platform: Platform) {
+private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (Block.Code) -> Unit) {
     val busy = state.replying
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val streaming = message.state == MessageState.STREAMING
         message.steps.forEachIndexed { at, step ->
             if (step.reasoning.isNotBlank()) Thinking(step.reasoning, false)
-            if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform) }
+            if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform, onOpen = onOpen) }
             step.calls.forEachIndexed { i, call -> ToolView(call) { swarm.answer(message, at, i, it) } }
         }
         // While a tool runs or waits for an answer, that's what's being waited for.
@@ -222,7 +250,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
                 Text("Waiting for ${writer(message, state)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform) }
+        if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform, onOpen = onOpen) }
         message.notice?.let {
             val failed = message.state == MessageState.FAILED
             Text(

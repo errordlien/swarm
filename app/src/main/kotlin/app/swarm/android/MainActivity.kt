@@ -1,5 +1,6 @@
 package app.swarm.android
 
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -11,14 +12,21 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.viewinterop.AndroidView
 import app.swarm.BuildConfig
 import app.swarm.core.ChatException
 import app.swarm.core.SwarmController
@@ -34,6 +42,9 @@ import java.io.ByteArrayOutputStream
 class MainActivity : ComponentActivity(), Platform {
     private var waiting: CompletableDeferred<List<Uri>>? = null
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { waiting?.complete(it) }
+
+    private var saving: CompletableDeferred<Uri?>? = null
+    private val saver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { saving?.complete(it) }
 
     override val version: String = BuildConfig.VERSION_NAME
     override val isDesktop = false
@@ -126,6 +137,48 @@ class MainActivity : ComponentActivity(), Platform {
     override fun openUrl(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
+
+    override suspend fun saveFile(name: String, bytes: ByteArray) {
+        val result = CompletableDeferred<Uri?>().also { saving = it }
+        try {
+            saver.launch(name)
+        } catch (e: ActivityNotFoundException) {
+            throw ChatException("This device has nowhere to save files.", e)
+        }
+        val uri = result.await() ?: return
+        withContext(Dispatchers.IO) {
+            try {
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
+            } catch (e: Exception) {
+                throw ChatException("Couldn't save \"$name\" there.", e)
+            }
+        }
+    }
+
+    override val showsPages = true
+
+    // The page is boxed in by its own wrapper, and nothing of the app's is offered to it.
+    @SuppressLint("SetJavaScriptEnabled")
+    @Composable
+    override fun Page(html: String, modifier: Modifier) = AndroidView(
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                    // A page that uses too much memory only takes itself down.
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail) = true.also { (view.parent as? ViewGroup)?.removeView(view); view.destroy() }
+                }
+            }
+        },
+        modifier = modifier,
+        update = { view -> if (view.tag != html) { view.tag = html; view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null) } },
+        onRelease = { it.destroy() },
+    )
+
+    override suspend fun openPage(html: String) = Unit
 
     override fun copy(text: String) {
         // Android refuses very long clips.

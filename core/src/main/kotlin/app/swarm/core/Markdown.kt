@@ -4,7 +4,8 @@ package app.swarm.core
 sealed interface Block {
     data class Paragraph(val text: String) : Block
     data class Heading(val level: Int, val text: String) : Block
-    data class Code(val language: String, val code: String) : Block
+    /** [name] is the file name some models put after the language. It's not [closed] while it's still being written. */
+    data class Code(val language: String, val code: String, val name: String? = null, val closed: Boolean = true) : Block
     data class Quote(val blocks: List<Block>) : Block
     /** [marker] is a bullet or the number as written; [depth] starts at 0. */
     data class Item(val marker: String, val depth: Int, val text: String) : Block
@@ -22,6 +23,7 @@ data class Span(
 )
 
 private val FENCE = Regex("^(\\s*)(`{3,}|~{3,})\\s*([^`]*)$")
+private val CODE_NAME = Regex("(?:^|\\s)(?:name|title|file|filename)\\s*=\\s*(?:\"([^\"]+)\"|'([^']+)'|(\\S+))", RegexOption.IGNORE_CASE)
 private val HEADING = Regex("^ {0,3}(#{1,6})\\s+(.*?)\\s*#*$")
 private val ITEM = Regex("^(\\s*)([-*+]|\\d{1,9}[.)])\\s+(.*)$")
 private val RULE = Regex("^ {0,3}([-*_])(\\s*\\1){2,}\\s*$")
@@ -45,14 +47,17 @@ fun parseMarkdown(text: String, quoteDepth: Int = 0): List<Block> {
         when {
             fence != null -> {
                 flush()
-                val (indent, mark, language) = fence.destructured
+                val (indent, mark, info) = fence.destructured
                 val code = mutableListOf<String>()
                 i++
                 while (i < lines.size && !(lines[i].trim().let { it.length >= mark.length && it.all { c -> c == mark[0] } })) {
                     code += lines[i].let { l -> l.drop(l.takeWhile { it == ' ' }.length.coerceAtMost(indent.length)) }
                     i++
                 }
-                out += Block.Code(language.trim().substringBefore(' '), code.joinToString("\n"))
+                val first = info.trim().substringBefore(' ').takeIf { '=' !in it }.orEmpty()
+                // Some write ```html:index.html instead.
+                val name = CODE_NAME.find(info)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() } ?: first.substringAfter(':', "")
+                out += Block.Code(first.substringBefore(':'), code.joinToString("\n"), name.trim().take(120).ifEmpty { null }, closed = i < lines.size)
             }
             line.isBlank() -> flush()
             HEADING.matches(line) -> {

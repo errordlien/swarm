@@ -1,5 +1,7 @@
 package app.swarm.desktop
 
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
@@ -18,7 +20,9 @@ import app.swarm.core.SecretStore
 import app.swarm.core.Settings
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
+import app.swarm.core.artifacts
 import app.swarm.core.ToolCall
+import app.swarm.ui.ArtifactPanel
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
@@ -47,7 +51,7 @@ class ScreensTest {
         override fun write(text: String) = Unit
     }
 
-    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false) {
+    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
@@ -58,7 +62,7 @@ class ScreensTest {
             runBlocking(ui) {
                 val scene = ImageComposeScene(width * 2, height * 2, Density(2f), ui) { 
                     SwarmTheme(dark) {
-                        if (settings) SettingsScreen(swarm.state.collectAsState().value, swarm, DesktopPlatform()) {} else SwarmApp(swarm, DesktopPlatform())
+                        if (content != null) Surface { content() } else if (settings) SettingsScreen(swarm.state.collectAsState().value, swarm, DesktopPlatform()) {} else SwarmApp(swarm, DesktopPlatform())
                     }
                 }
                 try {
@@ -131,5 +135,18 @@ class ScreensTest {
         draw("tools-wide", 1180, 900, dark = true, open = "work")
         draw("tools-phone", 400, 860, dark = false, open = "work")
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
+    }
+
+    @Test fun `draws what a model made`() {
+        val document = "Here you go.\n\n```markdown name=quotes.md\n# Solar quotes\n\n| Installer | Price |\n|---|---|\n| A | ${'$'}7,900 |\n| B | ${'$'}8,400 |\n\nAsk both about **warranty** and switchboard work before you sign anything.\n```\n\n```html name=calculator.html\n<!doctype html><title>Calculator</title><p>Hi\n```"
+        val messages = listOf(
+            Message("a", null, Role.USER, "Compare the quotes", createdAt = 1), Message("b", "a", Role.ASSISTANT, document, createdAt = 2),
+            Message("c", "b", Role.USER, "Add C", createdAt = 3), Message("d", "c", Role.ASSISTANT, document.replace("8,400 |", "8,400 |\n| C | 9,100 |"), createdAt = 4),
+        )
+        ChatStore(folder.root).saveChat(Conversation("made", "Quotes", 1, 1, messages, "d"))
+        draw("cards-phone", 400, 860, dark = true, open = "made")
+        val (quotes, page) = artifacts(messages)
+        draw("artifact-document", 620, 700, dark = false, open = null) { ArtifactPanel(quotes, null, DesktopPlatform(), {}) {} }
+        draw("artifact-page", 620, 700, dark = true, open = null) { ArtifactPanel(page, 0, DesktopPlatform(), {}) {} }
     }
 }

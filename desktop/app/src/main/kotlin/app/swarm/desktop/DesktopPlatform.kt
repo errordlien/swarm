@@ -1,6 +1,7 @@
 package app.swarm.desktop
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.swarm.core.ChatException
@@ -15,6 +16,7 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import java.io.File
 import java.net.URI
 import javax.swing.JFileChooser
 import javax.swing.UIManager
@@ -50,6 +52,31 @@ class DesktopPlatform : Platform {
 
     override fun openUrl(url: String) {
         runCatching { Desktop.getDesktop().browse(URI(url)) }
+    }
+
+    override suspend fun saveFile(name: String, bytes: ByteArray) {
+        val dialog = FileDialog(null as Frame?, "Save as", FileDialog.SAVE).apply { file = name; isVisible = true }
+        val file = dialog.files.firstOrNull()
+        dialog.dispose()
+        if (file == null) return
+        withContext(Dispatchers.IO) {
+            try { file.writeBytes(bytes) } catch (e: java.io.IOException) { throw ChatException("Couldn't save \"${file.name}\" there.", e) }
+        }
+    }
+
+    /** Compose has no web view on Windows. */
+    override val showsPages = false
+
+    @Composable
+    override fun Page(html: String, modifier: Modifier) = Unit
+
+    override suspend fun openPage(html: String) = withContext(Dispatchers.IO) {
+        try {
+            val file = File.createTempFile("swarm-", ".html").apply { deleteOnExit(); writeText(html) }
+            Desktop.getDesktop().browse(file.toURI())
+        } catch (e: Exception) {
+            throw ChatException("Couldn't open your browser.", e)
+        }
     }
 
     override fun copy(text: String) {
