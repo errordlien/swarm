@@ -55,6 +55,8 @@ internal class Engine(
     private val signIn: SignIn,
     private val pdf: PdfTools? = null,
     private val server: ServerTools? = null,
+    /** Runs code on this device, when no server does. */
+    private val local: LocalCode? = null,
 ) {
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
@@ -243,7 +245,7 @@ internal class Engine(
         val offers = if (settings.serverTools) server?.offers() else null
         if (offers?.search == true) tools += server!!.searchTool(pages)
         if (settings.webPages) tools += webPageTool(web, pages)
-        if (offers?.code == true) tools += server!!.codeTool(files)
+        if (offers?.code == true) tools += server!!.codeTool(files) else if (settings.localCode) local?.let { tools += it.tool(files) }
         tools += makeTools(pdf, files)
         settings.imageModel?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
         work.notes?.let { tools += memoryTools(work.blank.id, it) }

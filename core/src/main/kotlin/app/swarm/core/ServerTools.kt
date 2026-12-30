@@ -73,40 +73,16 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     }
 
     /** Runs code there. The files it needs go with it, and what it makes comes back. Nothing stays. */
-    fun codeTool(files: ChatFiles): Tool = Tool(
-        CODE, "Run code",
-        "Runs Python, JavaScript or shell code in a sandbox and returns what it prints. Use it for calculations, working with data, making charts and pictures, converting files, and checking code before you hand it over. " +
-            "Python has pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, openpyxl, python-docx, python-pptx, pypdf, reportlab and Pillow. There's no internet, and nothing can be installed. " +
-            "Files the person attached, or that tools made, can be used by naming them in files; they're then in the current folder. Anything the code saves there goes into the chat for the person, so only save what they should get. " +
-            "Each run starts afresh: variables are gone, and files from an earlier run have to be named again.",
-        parse(CODE_SCHEMA) as JsonObject, asks = false, extra = true,
-    ) { args ->
-        val code = args.text("code")?.takeIf { it.isNotBlank() } ?: return@Tool ToolResult("There was no code to run.", failed = true)
-        val language = args.text("language")?.lowercase()?.let { ALIASES[it] ?: it } ?: "python"
-        val sent = linkedMapOf<String, ByteArray>()
-        for (name in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
-            val file = files.find(name) ?: return@Tool ToolResult("There's no file called \"$name\" in this chat. It has: ${files.list().joinToString { it.name }.ifEmpty { "none" }}.", failed = true)
-            sent[file.name] = files.bytes(file.name) ?: return@Tool ToolResult("\"$name\" isn't on this device.", failed = true)
-        }
-        if (sent.values.sumOf { it.size.toLong() } > MAX_SENT) return@Tool ToolResult("Those files are over 24 MB together, which is more than the sandbox takes.", failed = true)
-        val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, 300) ?: 60
+    fun codeTool(files: ChatFiles): Tool = codeTool(
+        files, "Python has pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, openpyxl, python-docx, python-pptx, pypdf, reportlab and Pillow. There's no internet, and nothing can be installed.",
+        listOf("python", "javascript", "bash"),
+    ) { language, code, seconds, sent ->
         val answer = ask("sandbox/run") { post(JobBody(language, code, seconds, sent)) }
-        val left = answer.list("leftOut").mapNotNull { (it as? JsonPrimitive)?.content }.toMutableList()
         val made = answer.list("files").filterIsInstance<JsonObject>().mapNotNull { file ->
-            val name = madeName(file.text("name") ?: return@mapNotNull null)
-            val bytes = try { Base64.getDecoder().decode(file.text("data").orEmpty()) } catch (_: IllegalArgumentException) { return@mapNotNull null }
-            if (bytes.size > SwarmController.MAX_FILE) { left += name; null } else MadeFile(name, mimeOf(name), bytes)
+            val name = file.text("name") ?: return@mapNotNull null
+            try { name to Base64.getDecoder().decode(file.text("data").orEmpty()) } catch (_: IllegalArgumentException) { null }
         }
-        val exit = answer.text("exitCode")?.toIntOrNull() ?: 0
-        ToolResult(
-            listOfNotNull(
-                answer.text("output").orEmpty().trimEnd().ifEmpty { "[It printed nothing.]" },
-                if (answer.text("timedOut") == "true") "[Stopped: it was still running after $seconds seconds.]" else if (exit != 0) "[It ended with error code $exit.]" else null,
-                made.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[The person now has: ", postfix = "]") { it.name },
-                left.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[Too big or too many to keep: ", postfix = "]"),
-            ).joinToString("\n\n"),
-            failed = exit != 0, files = made,
-        )
+        Ran(answer.text("output").orEmpty(), answer.text("exitCode")?.toIntOrNull() ?: 0, answer.text("timedOut") == "true", made, answer.list("leftOut").mapNotNull { (it as? JsonPrimitive)?.content })
     }
 
     /** Looks something up, and remembers in [found] which pages came back. */
@@ -155,15 +131,8 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         const val SEARCH = "web_search"
         private const val WHO = "Your Honeycomb"
         private const val MAX_ANSWER = 48L * 1024 * 1024
-        private const val MAX_SENT = 24L * 1024 * 1024
         /** Divides by three, so the pieces join up as base64. */
         private const val PIECE = 48 * 1024
-        private val ALIASES = mapOf("py" to "python", "python3" to "python", "js" to "javascript", "node" to "javascript", "sh" to "bash", "shell" to "bash")
-        private const val CODE_SCHEMA = """{"type":"object","properties":{
-"code":{"type":"string","description":"What to run. In Python, the value of the last line is shown too, and plt.show() saves the chart."},
-"language":{"type":"string","enum":["python","javascript","bash"]},
-"files":{"type":"array","items":{"type":"string"},"description":"Names of files in this chat that the code needs. Optional."},
-"seconds":{"type":"integer","description":"How long it may take, up to 300. Optional, 60 unless you say."}},"required":["code","language"]}"""
         private const val SEARCH_SCHEMA = """{"type":"object","properties":{
 "query":{"type":"string","description":"A few words, as for any search engine"},
 "since":{"type":"string","enum":["day","month","year"],"description":"Only pages from the last day, month or year. Optional."},
@@ -171,6 +140,48 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
 "page":{"type":"integer","description":"2 for the next results, and so on. Optional."}},"required":["query"]}"""
     }
 }
+
+/** For running code wherever [run] does that. [about] says what's there. */
+internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, run: suspend (language: String, code: String, seconds: Int, files: Map<String, ByteArray>) -> Ran): Tool = Tool(
+    ServerTools.CODE, "Run code",
+    "Runs ${languages.dropLast(1).joinToString().replace("python", "Python").replace("javascript", "JavaScript")} or ${languages.last().replace("javascript", "JavaScript").replace("bash", "shell")} code in a sandbox and returns what it prints. Use it for calculations, working with data, making charts and pictures, converting files, and checking code before you hand it over. " +
+        "$about Files the person attached, or that tools made, can be used by naming them in files; they're then in the current folder. Anything the code saves there goes into the chat for the person, so only save what they should get. " +
+        "Each run starts afresh: variables are gone, and files from an earlier run have to be named again.",
+    parse(CODE_SCHEMA.replace("LANGUAGES", languages.joinToString(",") { "\"$it\"" })) as JsonObject, asks = false, extra = true,
+) { args ->
+    val code = args.text("code")?.takeIf { it.isNotBlank() } ?: return@Tool ToolResult("There was no code to run.", failed = true)
+    val language = args.text("language")?.lowercase()?.let { ALIASES[it] ?: it } ?: "python"
+    val sent = linkedMapOf<String, ByteArray>()
+    for (name in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
+        val file = files.find(name) ?: return@Tool ToolResult("There's no file called \"$name\" in this chat. It has: ${files.list().joinToString { it.name }.ifEmpty { "none" }}.", failed = true)
+        sent[file.name] = files.bytes(file.name) ?: return@Tool ToolResult("\"$name\" isn't on this device.", failed = true)
+    }
+    if (sent.values.sumOf { it.size.toLong() } > MAX_SENT) return@Tool ToolResult("Those files are over 24 MB together, which is more than the sandbox takes.", failed = true)
+    val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, 300) ?: 60
+    val ran = run(language, code, seconds, sent)
+    val left = ran.left.toMutableList()
+    val made = ran.files.mapNotNull { (typed, bytes) ->
+        val name = madeName(typed)
+        if (bytes.size > SwarmController.MAX_FILE) { left += name; null } else MadeFile(name, mimeOf(name), bytes)
+    }
+    ToolResult(
+        listOfNotNull(
+            ran.output.trimEnd().ifEmpty { "[It printed nothing.]" },
+            if (ran.late) "[Stopped: it was still running after $seconds seconds.]" else if (ran.exit != 0) "[It ended with error code ${ran.exit}.]" else null,
+            made.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[The person now has: ", postfix = "]") { it.name },
+            left.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[Too big or too many to keep: ", postfix = "]"),
+        ).joinToString("\n\n"),
+        failed = ran.exit != 0 || ran.late, files = made,
+    )
+}
+
+private const val MAX_SENT = 24L * 1024 * 1024
+private val ALIASES = mapOf("py" to "python", "python3" to "python", "js" to "javascript", "node" to "javascript", "sh" to "bash", "shell" to "bash")
+private const val CODE_SCHEMA = """{"type":"object","properties":{
+"code":{"type":"string","description":"What to run. In Python, the value of the last line is shown too, and plt.show() saves the chart."},
+"language":{"type":"string","enum":[LANGUAGES]},
+"files":{"type":"array","items":{"type":"string"},"description":"Names of files in this chat that the code needs. Optional."},
+"seconds":{"type":"integer","description":"How long it may take, up to 300. Optional, 60 unless you say."}},"required":["code","language"]}"""
 
 /** The name code gave a file, without anything that could make it land somewhere else or look like something it isn't. */
 private fun madeName(typed: String): String {

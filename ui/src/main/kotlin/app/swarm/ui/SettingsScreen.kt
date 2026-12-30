@@ -110,6 +110,18 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
             } else if (!state.searches) {
                 Text("To search the web, turn on AI tools in your Honeycomb and sign in with Matrix above, or add Exa or Tavily below.", color = quiet, style = MaterialTheme.typography.bodySmall)
             }
+            if (swarm.runsCode && !(state.offers.code && state.settings.serverTools)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Run code on this device")
+                        Text(
+                            "For calculations, charts and data. It runs in a sandbox without internet or access to your files. The first time, Swarm downloads Python (about 6 MB), and packages like pandas as they're needed.",
+                            style = MaterialTheme.typography.bodySmall, color = quiet,
+                        )
+                    }
+                    Switch(state.settings.localCode, swarm::runCodeHere)
+                }
+            }
             ImageModelRow(state, swarm)
             state.settings.servers.forEach { server ->
                 Card(Modifier.fillMaxWidth().clickable { changing = server }) {

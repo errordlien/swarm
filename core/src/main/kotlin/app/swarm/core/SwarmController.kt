@@ -133,6 +133,8 @@ class SwarmController(
     private val pdf: PdfTools? = null,
     /** Where code runs and searches go, if that isn't the Honeycomb of the account signed in here. */
     helper: (suspend () -> Helper?)? = null,
+    /** Runs code on this device, where that's possible. */
+    private val localCode: LocalCode? = null,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -144,7 +146,7 @@ class SwarmController(
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
     private val serverTools = ServerTools(baseHttp, helper ?: { account.helper() }, now) { offers -> mutable.update { it.copy(offers = offers) } }
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, pdf, serverTools)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, pdf, serverTools, localCode)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders) { busy -> mutable.update { it.copy(hosting = busy) } }
@@ -1284,6 +1286,14 @@ class SwarmController(
 
     fun useServerTools(on: Boolean) {
         mutable.update { it.copy(settings = it.settings.copy(serverTools = on)) }
+        saveSettings()
+    }
+
+    /** Whether this device can run code by itself. */
+    val runsCode: Boolean get() = localCode != null
+
+    fun runCodeHere(on: Boolean) {
+        mutable.update { it.copy(settings = it.settings.copy(localCode = on)) }
         saveSettings()
     }
 
