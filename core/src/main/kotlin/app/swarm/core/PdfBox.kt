@@ -21,7 +21,7 @@ import javax.imageio.ImageIO
 object PdfBox : PdfTools {
     override fun text(bytes: ByteArray, pages: Int): List<String> = Loader.loadPDF(bytes).use { file ->
         val stripper = PDFTextStripper().apply { sortByPosition = true }
-        (1..minOf(pages, file.numberOfPages)).map { page ->
+        readPages(minOf(pages, file.numberOfPages)) { page ->
             stripper.startPage = page
             stripper.endPage = page
             stripper.getText(file)

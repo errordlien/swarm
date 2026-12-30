@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import app.swarm.core.PdfCanvas
 import app.swarm.core.PdfFont
 import app.swarm.core.PdfTools
+import app.swarm.core.readPages
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -30,7 +31,7 @@ class PdfBoxAndroid(private val context: Context) : PdfTools {
 
     override fun text(bytes: ByteArray, pages: Int): List<String> = ready.let { PDDocument.load(bytes) }.use { file ->
         val stripper = PDFTextStripper().apply { sortByPosition = true }
-        (1..minOf(pages, file.numberOfPages)).map { page ->
+        readPages(minOf(pages, file.numberOfPages)) { page ->
             stripper.startPage = page
             stripper.endPage = page
             stripper.getText(file)

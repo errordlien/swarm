@@ -119,4 +119,47 @@ class DocumentsTest {
         assertNull(documentText("c.zip", zip("a.txt" to "x"), null))
         assertThrows(ChatException::class.java) { documentText("d.pdf", "%PDF-1.7 nonsense".encodeToByteArray(), PdfBox) }
     }
+
+    private val rels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    private fun sheet(cells: String, styles: String = "<styleSheet/>", strings: String = "<sst/>", names: Int = 1) = zip(
+        "xl/workbook.xml" to "<workbook xmlns:r=\"$rels\"><sheets>" + (1..names).joinToString("") { "<sheet name=\"S$it\" r:id=\"r1\"/>" } + "</sheets></workbook>",
+        "xl/_rels/workbook.xml.rels" to "<Relationships><Relationship Id=\"r1\" Target=\"worksheets/a.xml\"/></Relationships>",
+        "xl/worksheets/a.xml" to "<worksheet><sheetData><row>$cells</row></sheetData></worksheet>", "xl/styles.xml" to styles, "xl/sharedStrings.xml" to strings,
+    )
+
+    @Test(timeout = 20_000) fun `reads files made to take forever in moments`() {
+        val long = 3_000_000
+        fun read(bytes: ByteArray) = documentText("x", bytes, PdfBox)!!.also { assertTrue(it.length < MAX_DOCUMENT_TEXT + 1000) }
+        // A number format that a pattern goes over again and again.
+        read(sheet("<c s=\"0\"><v>1</v></c>", styles = "<styleSheet><numFmts><numFmt numFmtId=\"170\" formatCode=\"${"[".repeat(long)}\"/></numFmts><cellXfs>${"<xf numFmtId=\"170\"/>".repeat(100_000)}</cellXfs></styleSheet>"))
+        // The same for a tag.
+        read(sheet("<c ${"a".repeat(long)} =1><v>1</v></c>"))
+        read(sheet("<c ${"a=".repeat(long / 2)}><v>1</v></c>"))
+        // A million cells of one long text, and one sheet under a great many names.
+        assertTrue(read(sheet("<c t=\"s\"><v>0</v></c>".repeat(500_000), strings = "<sst><si><t>${"x".repeat(1_000_000)}</t></si></sst>")).contains("Cut short"))
+        read(sheet("<c><v></v></c>".repeat(200_000), names = 20_000))
+        // One text in very many pieces.
+        read(sheet("<c t=\"inlineStr\"><is>${"<r><t>ab</t></r>".repeat(400_000)}</is></c>"))
+        val deep = zip("word/document.xml" to "<w:document><w:body>${"<w:tbl><w:tr><w:tc>".repeat(50_000)}<w:p><w:r><w:t>x</w:t></w:r></w:p>")
+        assertThrows(ChatException::class.java) { read(deep) }
+        val slides = zip(
+            "ppt/presentation.xml" to "<p:presentation xmlns:r=\"$rels\">${"<p:sldId r:id=\"r1\"/>".repeat(100_000)}</p:presentation>",
+            "ppt/_rels/presentation.xml.rels" to "<Relationships><Relationship Id=\"r1\" Target=\"slides/a.xml\"/></Relationships>",
+            "ppt/slides/a.xml" to "<p:sld>${"<a:p><a:r><a:t>word</a:t></a:r></a:p>".repeat(20_000)}</p:sld>",
+        )
+        assertTrue(read(slides).startsWith("[Slide 1]"))
+    }
+
+    @Test(timeout = 20_000) fun `won't unpack without end`() {
+        val zeros = ByteArray(1 shl 20)
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("media/a.bin"))
+            repeat(600) { zip.write(zeros) }
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            zip.write("<w:document/>".encodeToByteArray())
+        }
+        assertNull(documentKind(out.toByteArray()))
+    }
 }

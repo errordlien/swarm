@@ -8,12 +8,18 @@ import java.util.zip.ZipInputStream
 
 /** Works with PDFs, which each device does with its own library. */
 interface PdfTools {
-    /** The text of each page, up to [pages] of them. Throws when it's damaged or needs a password. */
+    /** The text of each page, up to [pages] of them, by way of [readPages]. Throws when it's damaged or needs a password. */
     fun text(bytes: ByteArray, pages: Int): List<String>
     /** The first [pages] pages as JPEG pictures. */
     fun pictures(bytes: ByteArray, pages: Int): List<ByteArray>
     /** Somewhere to draw a new PDF. */
     fun canvas(): PdfCanvas
+}
+
+/** Reads pages from 1 to [count] until there's more text than would be used. Many pages can share the same enormous one. */
+fun readPages(count: Int, read: (Int) -> String): List<String> {
+    var length = 0
+    return (1..count).asSequence().takeWhile { length <= MAX_DOCUMENT_TEXT }.map(read).onEach { length += it.length }.toList()
 }
 
 /** The kinds of document Swarm can read the words of. */
@@ -29,22 +35,54 @@ fun documentKind(bytes: ByteArray): DocumentKind? {
     if (bytes.decodeStart(1024).contains("%PDF-")) return DocumentKind.PDF
     if (!bytes.decodeStart(2).startsWith("PK")) return null
     return try {
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            generateSequence { zip.nextEntry }.take(MAX_PARTS).firstNotNullOfOrNull {
-                when (it.name) {
-                    "word/document.xml" -> DocumentKind.WORD
-                    "xl/workbook.xml" -> DocumentKind.SHEET
-                    "ppt/presentation.xml" -> DocumentKind.SLIDES
-                    else -> null
-                }
+        var kind: DocumentKind? = null
+        unzip(bytes, { false }) { name, _ ->
+            kind = when (name) {
+                "word/document.xml" -> DocumentKind.WORD
+                "xl/workbook.xml" -> DocumentKind.SHEET
+                "ppt/presentation.xml" -> DocumentKind.SLIDES
+                else -> null
             }
+            kind == null
         }
+        kind
+    } catch (_: ChatException) {
+        null
     } catch (_: IOException) {
         null
     } catch (_: IllegalArgumentException) {
         // A name in it isn't text.
         null
     }
+}
+
+/**
+ * Goes through a zip, unpacking what's [wanted], for as long as [each] says to go
+ * on. Skipping a file unpacks it too, so all of it counts: a small zip can hold an
+ * enormous amount.
+ */
+private fun unzip(bytes: ByteArray, wanted: (String) -> Boolean, each: (String, ByteArray?) -> Boolean) = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+    var room = MAX_UNPACKED
+    var skipping = MAX_SKIPPED
+    val buffer = ByteArray(16 * 1024)
+    for (entry in generateSequence { zip.nextEntry }.take(MAX_PARTS)) {
+        val out = if (wanted(entry.name)) ByteArrayOutputStream() else null
+        // Not unpacked yet, so knowing the name can be enough.
+        if (out == null && !each(entry.name, null)) return@use
+        while (true) {
+            val count = zip.read(buffer)
+            if (count < 0) break
+            if (out != null) room -= count else skipping -= count
+            if (room < 0 || skipping < 0) throw ChatException("It's too big once unpacked.")
+            out?.write(buffer, 0, count)
+        }
+        if (out != null && !each(entry.name, out.toByteArray())) return@use
+    }
+}
+
+/** Thrown to stop reading once there's as much text as will be used. */
+private class Enough : RuntimeException() {
+    override fun fillInStackTrace() = this
 }
 
 private fun ByteArray.decodeStart(count: Int) = String(this, 0, minOf(size, count), Charsets.ISO_8859_1)
@@ -58,9 +96,9 @@ fun documentText(name: String, bytes: ByteArray, pdf: PdfTools?, limit: Int = MA
     val text = try {
         when (kind) {
             DocumentKind.PDF -> pdfText(pdf ?: throw ChatException("This device can't read PDFs."), bytes)
-            DocumentKind.WORD -> Parts(bytes).word()
+            DocumentKind.WORD -> Parts(bytes).word(limit)
             DocumentKind.SHEET -> Parts(bytes).sheets(limit)
-            DocumentKind.SLIDES -> Parts(bytes).slides()
+            DocumentKind.SLIDES -> Parts(bytes).slides(limit)
         }
     } catch (e: ChatException) {
         throw ChatException("Couldn't read \"$name\". ${e.message}", e)
@@ -68,13 +106,22 @@ fun documentText(name: String, bytes: ByteArray, pdf: PdfTools?, limit: Int = MA
         throw ChatException("Couldn't read \"$name\". It may be damaged, or need a password.", e)
     } catch (e: StackOverflowError) {
         throw ChatException("Couldn't read \"$name\". It may be damaged.", e)
+    } catch (e: OutOfMemoryError) {
+        throw ChatException("Couldn't read \"$name\". It's too big for this device.", e)
     }
-    return if (text.length <= limit) text else text.take(limit) + "\n\n[Cut short here. The whole document has ${text.length} characters or more.]"
+    return if (text.length <= limit) text else text.take(limit) + "\n\n[Cut short here. The document goes on.]"
 }
 
 internal const val MAX_DOCUMENT_TEXT = 400_000
 private const val MAX_PAGES = 1000
 private const val MAX_PARTS = 5000
+private const val MAX_UNPACKED = 48L * 1024 * 1024
+private const val MAX_SKIPPED = 256L * 1024 * 1024
+/** Tables in tables. */
+private const val MAX_DEPTH = 8
+/** Excel's own limit. */
+private const val MAX_FORMAT = 255
+private const val MAX_CELL = 32_767
 
 private fun pdfText(pdf: PdfTools, bytes: ByteArray): String {
     val pages = pdf.text(bytes, MAX_PAGES)
@@ -87,23 +134,11 @@ private class Parts(bytes: ByteArray) {
     private val parts = HashMap<String, ByteArray>()
 
     init {
-        var room = MAX_UNPACKED
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            generateSequence { zip.nextEntry }.take(MAX_PARTS).filter { it.name.endsWith(".xml") || it.name.endsWith(".rels") }.forEach { entry ->
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(16 * 1024)
-                while (true) {
-                    val count = zip.read(buffer)
-                    if (count < 0) break
-                    room -= count
-                    // A small file can unpack to an enormous one.
-                    if (room < 0) throw ChatException("It's too big once unpacked.")
-                    out.write(buffer, 0, count)
-                }
-                parts[entry.name] = out.toByteArray()
-            }
-        }
+        unzip(bytes, { it.endsWith(".xml") || it.endsWith(".rels") }) { name, part -> if (part != null) parts[name] = part; true }
     }
+
+    /** Runs [work], which may stop early by throwing [Enough]. */
+    private fun upToEnough(work: () -> Unit) = try { work() } catch (_: Enough) { }
 
     private fun read(name: String, each: (Xml) -> Unit): Boolean {
         val bytes = parts[name] ?: return false
@@ -135,7 +170,7 @@ private class Parts(bytes: ByteArray) {
 
     // Word
 
-    fun word(): String {
+    fun word(limit: Int): String {
         val styles = HashMap<String, Int>()
         var style = ""
         read("word/styles.xml") {
@@ -144,14 +179,14 @@ private class Parts(bytes: ByteArray) {
                 "outlineLvl" -> it.attributes["val"]?.toIntOrNull()?.takeIf { level -> level in 0..5 }?.let { level -> styles[style] = level + 1 }
             }
         }
-        val out = StringBuilder(body("word/document.xml", styles))
+        val out = StringBuilder(body("word/document.xml", styles, limit))
         listOf("word/footnotes.xml" to "Footnotes", "word/endnotes.xml" to "Endnotes", "word/comments.xml" to "Comments").forEach { (part, title) ->
-            body(part, emptyMap()).trim().ifEmpty { null }?.let { out.append("\n\n[$title]\n").append(it) }
+            if (out.length <= limit) body(part, emptyMap(), limit).trim().ifEmpty { null }?.let { out.append("\n\n[$title]\n").append(it) }
         }
         return out.toString().trim()
     }
 
-    private fun body(part: String, headings: Map<String, Int>): String {
+    private fun body(part: String, headings: Map<String, Int>, limit: Int): String {
         val out = StringBuilder()
         val line = StringBuilder()
         // For each table being read, one in another included.
@@ -160,7 +195,8 @@ private class Parts(bytes: ByteArray) {
         var level = 0
         var bullet: Int? = null
         var inText = false
-        read(part) {
+        upToEnough { read(part) {
+            if (out.length > limit) throw Enough()
             when (it) {
                 is Xml.Open -> when (it.name) {
                     "p" -> { level = 0; bullet = null; line.clear() }
@@ -172,7 +208,7 @@ private class Parts(bytes: ByteArray) {
                     "tab" -> if (line.isNotEmpty()) line.append('\t')
                     "br", "cr" -> line.append('\n')
                     "tr" -> rows.addLast(mutableListOf())
-                    "tc" -> cells.addLast(StringBuilder())
+                    "tc" -> { if (cells.size >= MAX_DEPTH) throw ChatException("It has too many tables inside tables."); cells.addLast(StringBuilder()) }
                 }
                 is Xml.Close -> when (it.name) {
                     "t" -> inText = false
@@ -194,7 +230,7 @@ private class Parts(bytes: ByteArray) {
                 }
                 is Xml.Text -> if (inText) line.append(it.text)
             }
-        }
+        } }
         return out.toString()
     }
 
@@ -223,10 +259,11 @@ private class Parts(bytes: ByteArray) {
             }
         }
         val out = StringBuilder()
-        for ((name, part, hidden) in sheets) {
+        // By the part, as many names for one big sheet would be read over and over.
+        for ((name, part, hidden) in sheets.distinctBy { it.second }) {
             if (out.length > limit) break
             out.append("[Sheet: $name${if (hidden) ", hidden" else ""}]\n")
-            sheet(part, strings, dates, from1904, out, limit)
+            upToEnough { sheet(part, strings, dates, from1904, out, limit) }
             out.append('\n')
         }
         return out.toString().trim()
@@ -239,11 +276,11 @@ private class Parts(bytes: ByteArray) {
         var style = 0
         var at = ""
         var into: StringBuilder? = null
-        val cells = mutableListOf<String>()
+        val row = StringBuilder()
         read(part) {
             when (it) {
                 is Xml.Open -> when (it.name) {
-                    "row" -> cells.clear()
+                    "row" -> row.clear()
                     "c" -> { value.clear(); formula.clear(); type = it.attributes["t"].orEmpty(); style = it.attributes["s"]?.toIntOrNull() ?: 0; at = it.attributes["r"].orEmpty() }
                     "v", "t" -> into = value
                     "f" -> into = formula
@@ -253,15 +290,21 @@ private class Parts(bytes: ByteArray) {
                     "c" -> {
                         val raw = value.toString()
                         val shown = when {
-                            type == "s" -> raw.trim().toIntOrNull()?.let(strings::getOrNull) ?: raw
+                            type == "s" -> raw.trim().toIntOrNull()?.let(strings::getOrNull)?.take(MAX_CELL) ?: raw
                             type == "b" -> if (raw == "1") "TRUE" else "FALSE"
                             type.isEmpty() || type == "n" -> dates[style]?.let { time -> date(raw, time, from1904) } ?: raw
                             else -> raw
                         }.replace(Regex("\\s+"), " ")
                         // Each with its place, so the model can say which cell it means.
-                        if (shown.isNotEmpty() || formula.isNotEmpty()) cells += "$at: $shown" + if (formula.isEmpty()) "" else " (=${formula.toString().trim()})"
+                        if (shown.isNotEmpty() || formula.isNotEmpty()) {
+                            if (row.isNotEmpty()) row.append(" | ")
+                            row.append(at).append(": ").append(shown)
+                            if (formula.isNotEmpty()) row.append(" (=").append(formula.trim()).append(')')
+                        }
+                        // A small file can have a million cells that all show the same long text.
+                        if (out.length + row.length > limit) { out.append(row); throw Enough() }
                     }
-                    "row" -> if (cells.isNotEmpty() && out.length <= limit) out.append(cells.joinToString(" | ")).append('\n')
+                    "row" -> if (row.isNotEmpty()) out.append(row).append('\n')
                 }
                 is Xml.Text -> into?.append(it.text)
             }
@@ -270,19 +313,18 @@ private class Parts(bytes: ByteArray) {
 
     /** Which cell styles show a number as a date, and whether with the time. */
     private fun dateStyles(): Map<Int, Boolean> {
-        val formats = HashMap<Int, String>()
+        val formats = HashMap<Int, Boolean?>()
         val found = HashMap<Int, Boolean>()
         var inCells = false
         var count = 0
         read("xl/styles.xml") {
             when (it) {
                 is Xml.Open -> when (it.name) {
-                    "numFmt" -> it.attributes["numFmtId"]?.toIntOrNull()?.let { id -> formats[id] = it.attributes["formatCode"].orEmpty() }
+                    "numFmt" -> it.attributes["numFmtId"]?.toIntOrNull()?.let { id -> formats[id] = dated(it.attributes["formatCode"].orEmpty()) }
                     "cellXfs" -> inCells = true
                     "xf" -> if (inCells) {
                         val id = it.attributes["numFmtId"]?.toIntOrNull() ?: 0
-                        val code = formats[id]?.replace(Regex("\"[^\"]*\"|\\[[^\\]]*]|\\\\."), "")?.lowercase()
-                        if (id in 14..17 || (code != null && code.any { c -> c in "yd" })) found[count] = code?.contains('h') == true
+                        (if (id in 14..17) false else formats[id])?.let { time -> found[count] = time }
                         if (id == 22) found[count] = true
                         count++
                     }
@@ -292,6 +334,12 @@ private class Parts(bytes: ByteArray) {
             }
         }
         return found
+    }
+
+    /** Null if a number format isn't a date's, or whether it has the time. */
+    private fun dated(format: String): Boolean? {
+        val code = format.take(MAX_FORMAT).replace(Regex("\"[^\"]*\"|\\[[^\\]]*]|\\\\."), "").lowercase()
+        return if (code.any { it in "yd" }) 'h' in code else null
     }
 
     private fun date(raw: String, time: Boolean, from1904: Boolean): String? {
@@ -304,14 +352,21 @@ private class Parts(bytes: ByteArray) {
 
     // PowerPoint
 
-    fun slides(): String {
+    fun slides(limit: Int): String {
         val links = links("ppt/presentation.xml")
         val order = mutableListOf<String>()
         read("ppt/presentation.xml") { if (it is Xml.Open && it.name == "sldId") it.attributes.entries.firstOrNull { a -> a.key.endsWith(":id") }?.let { a -> links[a.value] }?.let(order::add) }
-        return order.mapIndexed { i, slide ->
-            val notes = links(slide).values.firstOrNull { "/notesSlides/" in "/$it" }?.let { words(it, notes = true) }.orEmpty()
-            "[Slide ${i + 1}]\n${words(slide)}" + if (notes.isEmpty()) "" else "\n[Notes]\n$notes"
-        }.joinToString("\n\n")
+        // Each part once, as with the sheets.
+        val seen = HashSet<String>()
+        val out = StringBuilder()
+        order.forEachIndexed { i, slide ->
+            if (out.length > limit || !seen.add(slide)) return@forEachIndexed
+            val notes = links(slide).values.firstOrNull { "/notesSlides/" in "/$it" && seen.add(it) }?.let { words(it, notes = true) }.orEmpty()
+            out.append("[Slide ${i + 1}]\n").append(words(slide))
+            if (notes.isNotEmpty()) out.append("\n[Notes]\n").append(notes)
+            out.append("\n\n")
+        }
+        return out.toString().trim()
     }
 
     private fun words(part: String, notes: Boolean = false): String {
@@ -338,8 +393,6 @@ private class Parts(bytes: ByteArray) {
         }
         return out.toString().trim()
     }
-
-    private companion object { const val MAX_UNPACKED = 80L * 1024 * 1024 }
 }
 
 /** What a model gets of a document: its words, or for a scan, pictures of its first pages. */

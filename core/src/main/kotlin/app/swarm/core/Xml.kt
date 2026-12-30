@@ -8,7 +8,6 @@ internal sealed interface Xml {
     data class Text(val text: String) : Xml
 }
 
-private val ATTRIBUTE = Regex("([^\\s=/]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
 private val REFERENCE = Regex("&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|lt|gt|amp|quot|apos);")
 
 private fun plain(text: String): String = if ('&' !in text) text else REFERENCE.replace(text) { match ->
@@ -30,6 +29,23 @@ private fun endOfTag(text: String, open: Int): Int {
         if (quote != ' ') { if (c == quote) quote = ' ' } else if (c == '"' || c == '\'') quote = c else if (c == '>') return i
     }
     return text.length
+}
+
+/** What's in a tag after its name. Goes through it once: a pattern can take forever on a tag made for that. */
+private fun attributes(tag: String, from: Int): List<Pair<String, String>> {
+    val found = mutableListOf<Pair<String, String>>()
+    var at = from
+    while (true) {
+        val equals = tag.indexOf('=', at)
+        if (equals < 0) return found
+        val name = tag.substring(at, equals).trim().substringAfterLast(' ')
+        val open = (equals + 1 until tag.length).firstOrNull { !tag[it].isWhitespace() } ?: return found
+        if (tag[open] != '"' && tag[open] != '\'') { at = open; continue }
+        val close = tag.indexOf(tag[open], open + 1)
+        if (close < 0) return found
+        found += name to plain(tag.substring(open + 1, close))
+        at = close + 1
+    }
 }
 
 /**
@@ -60,7 +76,7 @@ internal fun readXml(text: String, each: (Xml) -> Unit) {
                 } else {
                     val name = tag.takeWhile { !it.isWhitespace() && it != '/' }
                     val attributes = if ('=' !in tag) emptyMap() else HashMap<String, String>().also { all ->
-                        val found = ATTRIBUTE.findAll(tag, name.length).map { it.groupValues[1] to plain(it.groupValues[2] + it.groupValues[3]) }.toList()
+                        val found = attributes(tag, name.length)
                         all.putAll(found)
                         found.forEach { (long, value) -> all.putIfAbsent(long.substringAfter(':'), value) }
                     }
