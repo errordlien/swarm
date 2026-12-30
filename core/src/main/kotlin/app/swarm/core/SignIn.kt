@@ -2,6 +2,7 @@ package app.swarm.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -86,31 +87,35 @@ internal class SignIn(
     }
 
     /** A new token in place of [old], or null when they have to sign in again. */
-    suspend fun renew(server: ToolServer, old: String?): String? = turns.getOrPut(server.id) { Mutex() }.withLock {
+    suspend fun renew(server: ToolServer, old: String?): String? = turn(server.id).withLock {
         val tokens = load(server.id)?.takeIf { it.serverUrl == server.url } ?: return null
         // Another reply got there first. Using an old refresh token twice can end the whole sign-in.
         if (tokens.access != old) return tokens.access
         val refresh = tokens.refresh ?: return null
-        val answer = tokenRequest(tokens, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh))
-        val fresh = answer.body?.let { tokens.with(it) }
-        if (fresh == null) {
-            if (answer.status in 400..499 && answer.status != 429) { save(server.id, null); return null }
-            throw ChatException("${server.name}'s sign-in service had a problem (error ${answer.status}). Try again soon.")
+        // Finished even if the reply is stopped: the service may have thrown the old one away by then.
+        withContext(NonCancellable) {
+            val answer = tokenRequest(tokens, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh))
+            val fresh = answer.body?.let { tokens.with(it) }
+            // Anything else, like a firewall's own page, may be different next time.
+            if (fresh == null && answer.error !in OVER) throw ChatException("${server.name}'s sign-in service had a problem (error ${answer.status}). Try again soon, or sign in again in Settings.")
+            save(server.id, fresh)
+            fresh?.access
         }
-        save(server.id, fresh)
-        fresh.access
     }
 
-    /** Tells the service this sign-in is over, if it wants to know. */
-    suspend fun end(serverId: String) {
-        val tokens = load(serverId) ?: return
-        save(serverId, null)
+    private fun turn(serverId: String) = turns.getOrPut(serverId) { Mutex() }
+
+    /** Keeps [tokens] for this server, or with null, none. Returns the ones before, for [revoke]. */
+    suspend fun replace(serverId: String, tokens: Tokens?): Tokens? = turn(serverId).withLock { load(serverId).also { if (it != tokens) save(serverId, tokens) } }
+
+    /** Tells the service a sign-in is over, if it wants to know. */
+    suspend fun revoke(tokens: Tokens) {
         val url = tokens.revokeUrl ?: return
-        runCatching { tokenRequest(tokens, mapOf("token" to (tokens.refresh ?: tokens.access)), url) }
+        try { tokenRequest(tokens, mapOf("token" to (tokens.refresh ?: tokens.access)), url) } catch (_: ChatException) { /* It'll run out by itself. */ }
     }
 
-    /** Takes the person through signing in, with [open] showing a page in their browser. */
-    suspend fun start(server: ToolServer, needed: SignInNeeded, open: (String) -> Unit): Tokens {
+    /** Takes the person through signing in, with [open] showing a page in their browser, or saying it can't. */
+    suspend fun start(server: ToolServer, needed: SignInNeeded, open: (String) -> Boolean): Tokens {
         val home = server.url.toHttpUrlOrNull() ?: throw ChatException("That address isn't valid.")
         val near = isLocalHost(home.host)
         fun safe(url: String?, what: String): HttpUrl {
@@ -122,7 +127,10 @@ internal class SignIn(
         }
         val said = needed.challenge.orEmpty()
         val about = (listOfNotNull(parameter(said, "resource_metadata")) + wellKnown(home, "oauth-protected-resource"))
-            .firstNotNullOfOrNull { fetch(safe(it, "sign-in information")) }
+            .firstNotNullOfOrNull { url ->
+                // A server behind a proxy can get its own address wrong. The usual places may still work.
+                try { fetch(safe(url, "sign-in information")) } catch (_: ChatException) { null }
+            }
         val resource = about?.text("resource")
         if (resource != null && !covers(resource, home)) throw ChatException("${server.name}'s sign-in is for a different address ($resource), so Swarm stopped.")
 
@@ -145,7 +153,7 @@ internal class SignIn(
         if (microsoft || "offline_access" in meta.list("scopes_supported").orEmpty()) scopes += "offline_access"
         val scope = scopes.joinToString(" ").ifEmpty { null }
 
-        return withContext(Dispatchers.IO) { ServerSocket(0, 20, InetAddress.getByName("127.0.0.1")) }.use { door ->
+        return withContext(Dispatchers.IO) { try { ServerSocket(0, 20, InetAddress.getByName("127.0.0.1")) } catch (e: IOException) { throw deaf(e) } }.use { door ->
             // Microsoft only takes "localhost" from an app the person registered, and then any port.
             val back = if (server.client != null) "http://localhost:${door.localPort}" else "http://127.0.0.1:${door.localPort}/callback"
             val client = server.client?.let { buildJsonObject { put("client_id", it.id) } }
@@ -164,7 +172,7 @@ internal class SignIn(
                     "code_challenge" to encode(MessageDigest.getInstance("SHA-256").digest(verifier.encodeToByteArray())), "code_challenge_method" to "S256",
                 ).forEach { (name, value) -> if (value != null) setQueryParameter(name, value) }
             }.build()
-            open(page.toString())
+            if (!open(page.toString())) throw ChatException("Couldn't open your browser to sign in.")
             val answer = withTimeoutOrNull(PATIENCE_MS) { wait(door, state) } ?: throw ChatException("Signing in to ${server.name} took too long. Try again.")
             val from = answer.queryParameter("iss")
             // Otherwise another service could pass its own code off as this one's.
@@ -196,6 +204,7 @@ internal class SignIn(
 
     private class Answer(val status: Int, all: JsonObject?) {
         val body = all?.takeIf { status in 200..299 }
+        val error = all?.text("error")?.takeIf { status in 400..499 }
         val problem = all?.takeIf { status !in 200..299 }?.let { it.text("error_description") ?: it.text("error") }?.take(300)
     }
 
@@ -230,7 +239,7 @@ internal class SignIn(
         val listening = launch(Dispatchers.IO) {
             door.soTimeout = 300
             while (currentCoroutineContext().isActive) {
-                val visitor = try { door.accept() } catch (_: SocketTimeoutException) { continue }
+                val visitor = try { door.accept() } catch (_: SocketTimeoutException) { continue } catch (e: IOException) { found.completeExceptionally(deaf(e)); break }
                 visitors += visitor
                 launch(Dispatchers.IO) { runCatching { visitor.use { answer(it, state)?.let(found::complete) } }; visitors -= visitor }
             }
@@ -276,10 +285,13 @@ internal class SignIn(
 
     internal companion object {
         private const val MICROSOFT = "login.microsoftonline.com"
+        /** Answers that mean a sign-in is finished for good. */
+        private val OVER = setOf("invalid_grant", "invalid_client", "unauthorized_client")
         private const val EARLY_MS = 60_000L
         private const val PATIENCE_MS = 10 * 60_000L
         private const val MAX_ANSWER = 256L * 1024
 
+        private fun deaf(e: IOException) = ChatException("Swarm couldn't listen for your browser to come back. Something on this device may be blocking it.", e)
         private fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         private fun random() = encode(ByteArray(32).also(SecureRandom()::nextBytes))
 

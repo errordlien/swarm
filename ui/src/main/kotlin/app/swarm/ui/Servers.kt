@@ -18,6 +18,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,7 +30,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import app.swarm.core.ChatException
 import app.swarm.core.NeedsClientException
 import app.swarm.core.OwnClient
 import app.swarm.core.ServerAccess
@@ -88,7 +88,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     var tenant by remember { mutableStateOf(existing?.client?.tenant.orEmpty()) }
     var asks by remember { mutableStateOf(existing?.asks ?: true) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var checking by remember { mutableStateOf(false) }
+    var connecting by remember { mutableStateOf<SwarmController.Connecting?>(null) }
     var browser by remember { mutableStateOf(false) }
     var ownApp by remember { mutableStateOf(preset?.access == ServerAccess.OWN_APP || existing?.client != null) }
     val url = normaliseServerUrl(address)
@@ -96,8 +96,31 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     val takesKey = preset == null || preset.access == ServerAccess.KEY
     val missing = (preset?.access == ServerAccess.OWN_APP && (clientId.isBlank() || tenant.isBlank())) || (preset?.access == ServerAccess.KEY && key.isBlank() && !(hasKey && same))
     val body = MaterialTheme.typography.bodyMedium
+    fun connect(again: Boolean) {
+        problem = null
+        val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
+        val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
+        val server = (existing ?: ToolServer(name = named, url = url!!, preset = preset?.id)).copy(name = named, url = url!!, asks = asks, client = client)
+        val now = swarm.connect(server, key.ifBlank { null }, again) { page -> browser = true; platform.openUrl(page) }
+        connecting = now
+        scope.launch {
+            val failed = now.result()
+            connecting = null
+            browser = false
+            if (failed == null) return@launch onClose()
+            problem = failed.message
+            if (failed is NeedsClientException) ownApp = true
+        }
+    }
+    // Android can close the screen while the person is in their browser. Signing in carries on without it.
+    DisposableEffect(Unit) { onDispose { connecting?.watched = false } }
+    fun leave() {
+        connecting?.cancel()
+        onClose()
+    }
     AlertDialog(
-        onDismissRequest = onClose,
+        // A stray tap shouldn't undo a sign-in that's half done.
+        onDismissRequest = { if (!browser) leave() },
         title = { Text(existing?.name ?: preset?.name ?: "Add your own server") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -137,30 +160,16 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
                 if (!asks) Text("Models will use these tools on their own. A web page or file a model reads could trick it into misusing them.", style = body, color = MaterialTheme.colorScheme.error)
                 if (browser) Text("Finish signing in in your browser, then come back here.", style = body, color = MaterialTheme.colorScheme.primary)
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
-                if (existing != null) TextButton({ swarm.removeServer(existing.id); onClose() }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                // Some let anyone see their tools, and only ask when one is used.
+                if (existing != null && !hasKey && !browser && preset?.access != ServerAccess.OPEN && preset?.access != ServerAccess.KEY) TextButton({ connect(true) }, enabled = connecting == null && url != null && !missing) { Text(if (signedIn) "Sign in again" else "Sign in") }
+                if (existing != null) TextButton({ swarm.removeServer(existing.id); leave() }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
-            TextButton(enabled = !checking && url != null && !missing, onClick = {
-                checking = true
-                problem = null
-                scope.launch {
-                    try {
-                        val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
-                        val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
-                        val server = (existing ?: ToolServer(name = named, url = url!!, preset = preset?.id)).copy(name = named, url = url!!, asks = asks, client = client)
-                        swarm.saveServer(server, key.ifBlank { null }) { page -> browser = true; platform.openUrl(page) }
-                        onClose()
-                    } catch (e: ChatException) {
-                        problem = e.message
-                        if (e is NeedsClientException) ownApp = true
-                    } finally {
-                        checking = false
-                        browser = false
-                    }
-                }
-            }) { Text(if (browser) "Waiting…" else if (checking) "Checking…" else if (existing != null) "Check and save" else if (preset?.access == ServerAccess.SIGN_IN || preset?.access == ServerAccess.OWN_APP) "Sign in" else "Add") }
+            TextButton(enabled = connecting == null && url != null && !missing, onClick = {
+                connect(false)
+            }) { Text(if (browser) "Waiting…" else if (connecting != null) "Checking…" else if (existing != null) "Check and save" else if (preset?.access == ServerAccess.SIGN_IN || preset?.access == ServerAccess.OWN_APP) "Sign in" else "Add") }
         },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
+        dismissButton = { TextButton(::leave) { Text("Cancel") } },
     )
 }

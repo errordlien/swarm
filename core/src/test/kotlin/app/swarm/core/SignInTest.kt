@@ -43,6 +43,8 @@ class SignInTest {
     private var challenge = ""
     private var redirect = ""
     private var registers = true
+    private var blocked = false
+    private var open = false
     private var issuer: String? = null
     private val forms = mutableListOf<HttpUrl>()
     private val service = MockWebServer().apply {
@@ -53,7 +55,7 @@ class SignInTest {
                 return when (request.url.encodedPath) {
                     "/mcp" -> {
                         val ask = parse(body) as JsonObject
-                        if (request.headers["Authorization"] != "Bearer $good" || good.isEmpty()) MockResponse.Builder().code(401).setHeader("WWW-Authenticate", "Bearer resource_metadata=\"$root/.well-known/oauth-protected-resource/mcp\", scope=\"read write\"").build()
+                        if ((request.headers["Authorization"] != "Bearer $good" || good.isEmpty()) && !(open && ask.text("method") == "tools/list")) MockResponse.Builder().code(401).setHeader("WWW-Authenticate", "Bearer resource_metadata=\"$root/.well-known/oauth-protected-resource/mcp\", scope=\"read write\"").build()
                         else if (ask.text("method") == "tools/list") MockResponse(body = "{\"jsonrpc\":\"2.0\",\"id\":${ask.text("id")},\"result\":{\"tools\":[{\"name\":\"look\"}]}}")
                         else MockResponse(body = "{\"jsonrpc\":\"2.0\",\"id\":${ask.text("id")},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"seen with $good\"}]}}")
                     }
@@ -71,7 +73,8 @@ class SignInTest {
                             "refresh_token" -> field("refresh_token") == "r${turn.get()}"
                             else -> true
                         }
-                        if (!ok) MockResponse(code = 400, body = "{\"error\":\"invalid_grant\"}")
+                        if (field("grant_type") == "refresh_token" && blocked) MockResponse(code = 403, body = "<html>Blocked")
+                        else if (!ok) MockResponse(code = 400, body = "{\"error\":\"invalid_grant\"}")
                         else { val n = turn.incrementAndGet(); good = "t$n"; MockResponse(body = "{\"access_token\":\"t$n\",\"refresh_token\":\"r$n\",\"expires_in\":3600}") }
                     }
                     else -> MockResponse(code = 404)
@@ -87,7 +90,7 @@ class SignInTest {
     private fun visit(url: HttpUrl) = browser.newCall(Request.Builder().url(url).build()).execute().use { it.code to it.body.string() }
 
     /** The person, saying yes in their browser. */
-    private fun agree(page: String, change: HttpUrl.Builder.() -> Unit = {}) {
+    private fun agree(page: String, change: HttpUrl.Builder.() -> Unit = {}): Boolean {
         val asked = page.toHttpUrl()
         assertEquals(listOf("1", "code", "S256", "read write", service.url("/mcp").toString()), listOf("kept", "response_type", "code_challenge_method", "scope", "resource").map(asked::queryParameter))
         challenge = asked.queryParameter("code_challenge")!!
@@ -100,6 +103,7 @@ class SignInTest {
             assertEquals(200, status)
             assertTrue("Swarm" in text)
         }
+        return true
     }
 
     @After fun stop() { scope.cancel(); service.close(); model.close() }
@@ -128,6 +132,13 @@ class SignInTest {
         assertTrue("t2" in secrets.text!! && "t1" !in secrets.text!!)
         assertFalse(folder.root.walk().filter { it.isFile }.any { "r2" in it.readText() && it.name == "settings.json" })
 
+        // Something in between refused. The sign-in is still good, and works again later.
+        good = "gone"
+        blocked = true
+        assertTrue("had a problem" in look())
+        blocked = false
+        assertEquals("seen with t3", look())
+
         // Refused for good: it says so, and forgets the sign-in.
         good = "gone"
         turn.set(9)
@@ -140,9 +151,9 @@ class SignInTest {
         assertEquals("r10", forms.last().queryParameter("token"))
     }
 
-    private suspend fun fails(server: ToolServer = this.server, open: (String) -> Unit): String {
+    private suspend fun fails(server: ToolServer = this.server, open: (String) -> Boolean): String {
         swarm.state.first { it.loaded }
-        val problem = runCatching { swarm.saveServer(server, null, open) }.exceptionOrNull()
+        val problem = runCatching { swarm.saveServer(server, null, open = open) }.exceptionOrNull()
         assertTrue("$problem", problem is ChatException)
         assertTrue(swarm.state.value.settings.servers.isEmpty())
         assertEquals(0, swarm.state.value.signingIn)
@@ -178,5 +189,33 @@ class SignInTest {
             assertEquals(preset.name, preset.url == null, preset.example.isNotEmpty())
             assertEquals(preset.name, preset.access in setOf(ServerAccess.KEY, ServerAccess.OWN_APP), preset.setup.isNotEmpty() && preset.help != null)
         }
+    }
+
+    @Test fun `signs in where only using a tool needs it`() = runBlocking {
+        open = true
+        swarm.state.first { it.loaded }
+        swarm.saveServer(server, null)
+        assertTrue("sign in" in look())
+        // This one answers without its extra scopes, as there was no refusal to read them from.
+        swarm.saveServer(server, null, again = true) { page -> agree(page.toHttpUrl().newBuilder().setQueryParameter("scope", "read write").build().toString()) }
+        assertEquals("seen with t1", look())
+    }
+
+    @Test fun `gives up cleanly`() = runBlocking {
+        assertTrue("open your browser" in fails { false })
+        // Removed while it was signing in again: it stays removed.
+        swarm.saveServer(server, null, open = ::agree)
+        good = "gone"; turn.set(9)
+        val again = swarm.connect(server, null) { page -> swarm.removeServer("s"); agree(page) }
+        assertNull(again.result())
+        assertTrue(swarm.state.value.settings.servers.isEmpty())
+        assertTrue(swarm.state.value.withKey.isEmpty())
+        // Cancelled in the middle.
+        val waiting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val left = swarm.connect(server.copy(id = "n"), null) { waiting.complete(Unit) }
+        waiting.await()
+        left.cancel()
+        swarm.state.first { it.signingIn == 0 }
+        assertTrue(swarm.state.value.settings.servers.isEmpty())
     }
 }

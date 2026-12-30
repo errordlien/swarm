@@ -51,9 +51,7 @@ class DesktopPlatform : Platform {
         return if (chooser.showDialog(null, "Work here") == JFileChooser.APPROVE_OPTION) chooser.selectedFile?.path else null
     }
 
-    override fun openUrl(url: String) {
-        runCatching { Desktop.getDesktop().browse(URI(url)) }
-    }
+    override fun openUrl(url: String): Boolean = runCatching { Desktop.getDesktop().browse(URI(url)) }.isSuccess
 
     override suspend fun saveFile(name: String, bytes: ByteArray) {
         val dialog = FileDialog(null as Frame?, "Save as", FileDialog.SAVE).apply { file = name; isVisible = true }

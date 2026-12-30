@@ -154,9 +154,7 @@ class MainActivity : ComponentActivity(), Platform {
     /** Android keeps apps to their own files, so there's no working in a folder here. */
     override suspend fun pickFolder(): String? = null
 
-    override fun openUrl(url: String) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-    }
+    override fun openUrl(url: String): Boolean = runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
 
     override suspend fun saveFile(name: String, bytes: ByteArray) {
         try {
