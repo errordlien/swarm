@@ -69,7 +69,8 @@ class SwarmControllerTest {
         val third = swarm.settled().open!!
         assertEquals(listOf("Bye", "three"), third.path().map { it.text })
         val saved = File(folder.root, "chats/${third.id}.json")
-        withTimeout(5_000) { while ("three" !in saved.readText()) kotlinx.coroutines.delay(20) }
+        // Windows won't open it while it's being swapped for a newer one.
+        withTimeout(5_000) { while (runCatching { "three" in saved.readText() }.getOrDefault(false).not()) kotlinx.coroutines.delay(20) }
 
         val again = create()
         val state = again.until { it.loaded }

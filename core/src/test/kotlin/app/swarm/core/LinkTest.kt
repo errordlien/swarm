@@ -146,7 +146,7 @@ class LinkTest {
         phone.swarm.send("Hi")
         phone.until { it.open?.path()?.last()?.text == "again" }
         // What arrived is on the phone's disk before the end.
-        withTimeout(10_000) { while (phone.dir.resolve("chats").walk().none { it.isFile && "again" in it.readText() }) delay(50) }
+        withTimeout(10_000) { while (phone.dir.resolve("chats").walk().none { it.isFile && runCatching { "again" in it.readText() }.getOrDefault(false) }) delay(50) }
         val busy = pc.scope
         pc.swarm.close()
         assertEquals(0, pc.swarm.state.value.hosting)

@@ -4,6 +4,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -37,7 +38,19 @@ abstract class EncryptedFile(private val file: File) : SecretStore {
     }
 }
 
+/** Windows won't swap a file that something else has open, like a virus scanner. That's soon over, so try for a second. */
 private fun replace(from: File, to: File) {
+    repeat(20) {
+        try {
+            return move(from, to)
+        } catch (e: FileSystemException) {
+            Thread.sleep(50)
+        }
+    }
+    move(from, to)
+}
+
+private fun move(from: File, to: File) {
     Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
 }
 
