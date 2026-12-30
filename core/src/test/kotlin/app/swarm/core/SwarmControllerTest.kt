@@ -498,6 +498,7 @@ class SwarmControllerTest {
     }
 
     @Test fun `sets damaged files aside`() {
+        File(apart, "chats").mkdirs()
         File(apart, "chats/bad.json").writeText("{oops")
         assertTrue(ChatStore(apart).loadChats().isEmpty())
         assertTrue(File(apart, "chats/bad.json.unreadable").exists())
