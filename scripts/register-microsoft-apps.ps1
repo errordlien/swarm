@@ -53,7 +53,9 @@ $lines = foreach ($app in $apps) {
         displayName = $app.name
         signInAudience = $app.audience
         # Something only installed apps use: there's no secret to leak, and Swarm proves each sign-in is its own.
-        isFallbackPublicClient = $true
+        # Would allow signing in with a code typed on another device, which Swarm
+        # never uses and phishers do.
+        isFallbackPublicClient = $false
         publicClient = @{ redirectUris = @('http://localhost', 'https://login.microsoftonline.com/common/oauth2/nativeclient') }
         requiredResourceAccess = @(@{ resourceAppId = $app.resource; resourceAccess = $app.permissions })
         info = @{ supportUrl = 'https://github.com/errordlien/swarm/issues' }

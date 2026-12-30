@@ -8,23 +8,43 @@ import java.time.LocalDate
 import java.util.zip.ZipInputStream
 
 /** More than this is a file made to fill up memory, or too much to use anyway. */
-private const val MAX_UNPACKED = 64L * 1024 * 1024
+private const val MAX_UNPACKED = 24L * 1024 * 1024
+/** For the whole file, however many sheets or slides it has. */
 private const val MAX_TEXT = 2_000_000
+/** As much as Excel allows in a cell, and in one format. */
+private const val MAX_CELL = 32_767
+private const val MAX_FORMAT = 255
+/** Nothing Swarm looks for is further into a tag than this. */
+private const val MAX_TAG = 4096
 
 /** The words in a text, Word, Excel or PowerPoint file, or null if it's something else. */
 internal fun documentText(name: String, bytes: ByteArray): String? = when (name.substringAfterLast('.', "").lowercase()) {
-    "docx", "docm", "dotx" -> office(bytes) { it == "word/document.xml" }?.values?.joinToString("\n", transform = ::paragraphs)
+    "docx", "docm", "dotx" -> office(bytes) { it == "word/document.xml" }?.let { parts -> together(parts.keys.toList()) { key, room -> paragraphs(parts.getValue(key), room) } }
     "pptx", "pptm", "ppsx" -> office(bytes) { SLIDE.matches(it) }?.let { slides ->
-        slides.keys.sortedBy(::number).joinToString("\n\n") { "Slide ${number(it)}\n${paragraphs(slides.getValue(it))}" }
+        together(slides.keys.sortedBy(::number)) { key, room -> "Slide ${number(key)}\n${paragraphs(slides.getValue(key), room)}" }
     }
     "xlsx", "xlsm" -> office(bytes) { it in BOOK || SHEET.matches(it) }?.let { parts ->
         val words = parts[SHARED]?.let(::sharedWords).orEmpty()
         val dates = dates(parts[STYLES], parts[WORKBOOK])
-        parts.keys.filter { it !in BOOK }.sortedBy(::number).joinToString("\n\n") { "Sheet ${number(it)}\n${rows(parts.getValue(it), words, dates)}" }
+        together(parts.keys.filter { it !in BOOK }.sortedBy(::number)) { key, room -> "Sheet ${number(key)}\n${rows(parts.getValue(key), words, dates, room)}" }
     }
     "html", "htm" -> plain(bytes)?.let(::htmlToText)
     else -> plain(bytes)
 }
+
+/** Joins the parts of a file until there's [MAX_TEXT] of it. */
+private fun together(parts: List<String>, text: (part: String, room: Int) -> String): String {
+    val out = StringBuilder()
+    for (part in parts) {
+        if (out.length >= MAX_TEXT) break
+        if (out.isNotEmpty()) out.append("\n\n")
+        out.append(text(part, MAX_TEXT - out.length))
+    }
+    return out.toString()
+}
+
+/** Adds as much of [text] as fits in a cell. */
+private fun StringBuilder.addToCell(text: String) = apply { append(text, 0, text.length.coerceAtMost((MAX_CELL - length).coerceAtLeast(0))) }
 
 private const val SHARED = "xl/sharedStrings.xml"
 private const val STYLES = "xl/styles.xml"
@@ -86,7 +106,7 @@ private inline fun tags(xml: String, each: (name: String, tag: String, before: S
         if (open < 0) return
         val close = xml.indexOf('>', open)
         if (close < 0) return
-        val tag = xml.substring(open + 1, close)
+        val tag = xml.substring(open + 1, close.coerceAtMost(open + 1 + MAX_TAG))
         val full = tag.trimStart('/').takeWhile { !it.isWhitespace() && it != '/' }
         each((if (tag.startsWith("/")) "/" else "") + full.substringAfter(':'), tag, xml.substring(at, open))
         at = close + 1
@@ -102,7 +122,7 @@ private fun plainText(xml: String): String = if ('&' !in xml) xml else xml.repla
 }
 
 /** Word and PowerPoint both keep words in `t`, inside paragraphs called `p`. */
-private fun paragraphs(xml: String): String {
+private fun paragraphs(xml: String, room: Int): String {
     val out = StringBuilder()
     tags(xml) { name, _, before ->
         when (name) {
@@ -110,7 +130,7 @@ private fun paragraphs(xml: String): String {
             "tab" -> out.append('\t')
             "br", "cr", "/p" -> out.append('\n')
         }
-        if (out.length > MAX_TEXT) return out.toString()
+        if (out.length > room) return out.substring(0, room)
     }
     return out.toString().replace(Regex("\n{3,}"), "\n\n").trim()
 }
@@ -125,7 +145,7 @@ private fun sharedWords(xml: String): List<String> {
             // How to say the word, in Japanese files. Not part of it.
             "rPh" -> sound = true
             "/rPh" -> sound = false
-            "/t" -> if (!sound) word.append(plainText(before))
+            "/t" -> if (!sound) word.addToCell(plainText(before))
             "/si" -> all += word.toString()
         }
     }
@@ -160,7 +180,7 @@ private fun dates(styles: String?, book: String?): Dates {
         when (name) {
             "numFmt" -> {
                 // What's in quotes or brackets is shown as it is, or is a colour.
-                val code = CODE.find(tag)?.groupValues?.get(1).orEmpty().let(::plainText).replace(Regex("\"[^\"]*\"|\\[[^]]*]|\\\\."), "").lowercase()
+                val code = CODE.find(tag)?.groupValues?.get(1).orEmpty().take(MAX_FORMAT).let(::plainText).replace(Regex("\"[^\"]*\"|\\[[^]]*]|\\\\."), "").lowercase()
                 if (code.any { it in "ymdhs" } && "general" !in code) FORMAT.find(tag)?.let { own += it.groupValues[1].toInt() }
             }
             "cellXfs" -> inside = true
@@ -175,7 +195,7 @@ private fun dates(styles: String?, book: String?): Dates {
     return Dates(shown, Regex("\\bdate1904=\"(1|true)\"").containsMatchIn(book.orEmpty()))
 }
 
-private fun rows(xml: String, words: List<String>, dates: Dates): String {
+private fun rows(xml: String, words: List<String>, dates: Dates, room: Int): String {
     val out = StringBuilder()
     // Where the text has got to, and where the next cell goes if it doesn't say.
     var column = 0
@@ -183,7 +203,7 @@ private fun rows(xml: String, words: List<String>, dates: Dates): String {
     var at = 0
     var type = ""
     var style: Int? = null
-    var value = ""
+    val value = StringBuilder()
     tags(xml) { name, tag, before ->
         when (name) {
             "row" -> { column = 0; next = 0 }
@@ -193,18 +213,18 @@ private fun rows(xml: String, words: List<String>, dates: Dates): String {
                 next = at + 1
                 type = TYPE.find(tag)?.groupValues?.get(1).orEmpty()
                 style = STYLE.find(tag)?.groupValues?.get(1)?.toInt()
-                value = ""
+                value.clear()
             }
-            "/v" -> value = plainText(before).let { if (type == "s") it.trim().toIntOrNull()?.let(words::getOrNull).orEmpty() else if (type.isEmpty() || type == "n") dates.show(it, style) ?: it else it }
-            "/t" -> value += plainText(before)
+            "/v" -> value.clear().addToCell(plainText(before).let { if (type == "s") it.trim().toIntOrNull()?.let(words::getOrNull).orEmpty() else if (type.isEmpty() || type == "n") dates.show(it, style) ?: it else it })
+            "/t" -> value.addToCell(plainText(before))
             "/c" -> if (value.isNotEmpty()) {
                 if (at > column) out.append("\t".repeat((at - column).coerceAtMost(100)))
                 column = maxOf(at, column)
-                out.append(value.replace('\n', ' '))
+                out.append(value.toString().replace('\n', ' '))
             }
             "/row" -> if (out.isNotEmpty() && out.last() != '\n') out.append('\n')
         }
-        if (out.length > MAX_TEXT) return out.toString()
+        if (out.length > room) return out.substring(0, room)
     }
     return out.toString().trim('\n')
 }

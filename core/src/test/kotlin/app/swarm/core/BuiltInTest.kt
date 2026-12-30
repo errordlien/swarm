@@ -150,6 +150,19 @@ class BuiltInTest {
         assertTrue("far more" in fails { documentText("a.docx", bomb) })
     }
 
+    @Test(timeout = 20_000) fun `files made to be hard to read don't stop it`() {
+        fun sheet(cells: String) = "<worksheet><sheetData><row>$cells</row></sheetData></worksheet>"
+        val brackets = zip("xl/styles.xml" to "<styleSheet><numFmt numFmtId=\"164\" formatCode=\"${"[".repeat(100_000)}\"/></styleSheet>", "xl/worksheets/sheet1.xml" to sheet("<c><v>1</v></c>"))
+        assertEquals("Sheet 1\n1", documentText("a.xlsx", brackets))
+        val word = "<sst><si><t>${"a".repeat(5_000_000)}</t></si></sst>"
+        val repeats = zip("xl/sharedStrings.xml" to word, *Array(2_000) { "xl/worksheets/sheet${it + 1}.xml" to sheet("<c t=\"s\"><v>0</v></c>") })
+        assertTrue(documentText("a.xlsx", repeats)!!.length < 2_000_100)
+        val pieces = zip("xl/worksheets/sheet1.xml" to sheet("<c t=\"inlineStr\">${"<t>a</t>".repeat(2_500_000)}</c>"))
+        assertEquals(32_767 + "Sheet 1\n".length, documentText("a.xlsx", pieces)!!.length)
+        val slides = zip(*Array(20) { "ppt/slides/slide${it + 1}.xml" to "<p><t>${"a".repeat(500_000)}</t></p>" })
+        assertTrue(documentText("a.pptx", slides)!!.length < 2_000_100)
+    }
+
     @Test fun `reads long things a part at a time`() {
         val long = (1..9000).joinToString(" ")
         val first = piece(long, args("{}")).text
