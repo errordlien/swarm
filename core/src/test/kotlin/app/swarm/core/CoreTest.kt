@@ -53,7 +53,7 @@ class CoreTest {
                 Block.Heading(1, "Hi"), Block.Paragraph("One\ntwo"),
                 Block.Item("•", 0, "a\nmore"), Block.Item("•", 1, "b"), Block.Item("•", 0, "c"), Block.Item("1.", 0, "d"),
                 Block.Code("kotlin", "val x = 1\n"), Block.Quote(listOf(Block.Paragraph("q"))),
-                Block.Table(listOf(listOf("A", "B"), listOf("1", "2 | 3"))), Block.Rule, Block.Code("", "open"),
+                Block.Table(listOf(listOf("A", "B"), listOf("1", "2 | 3"))), Block.Rule, Block.Code("", "open", closed = false),
             ),
             blocks,
         )

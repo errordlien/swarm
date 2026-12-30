@@ -40,17 +40,19 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Block
+import app.swarm.core.artifactKind
 import app.swarm.core.parseInline
 import app.swarm.core.parseMarkdown
 
+/** With [onOpen], a page, document or long code shows as a card, which says which code block it was. */
 @Composable
-fun MarkdownView(text: String, platform: Platform, modifier: Modifier = Modifier) {
+fun MarkdownView(text: String, platform: Platform, modifier: Modifier = Modifier, onOpen: ((Int) -> Unit)? = null) {
     val blocks = remember(text) { parseMarkdown(text) }
-    Blocks(blocks, platform, modifier)
+    Blocks(blocks, platform, modifier, onOpen)
 }
 
 @Composable
-private fun Blocks(blocks: List<Block>, platform: Platform, modifier: Modifier = Modifier) {
+private fun Blocks(blocks: List<Block>, platform: Platform, modifier: Modifier = Modifier, onOpen: ((Int) -> Unit)? = null) {
     val type = MaterialTheme.typography
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEach { block ->
@@ -65,7 +67,7 @@ private fun Blocks(blocks: List<Block>, platform: Platform, modifier: Modifier =
                     Text(block.marker, Modifier.widthIn(min = 22.dp).padding(end = 6.dp), style = type.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Inline(block.text, type.bodyLarge, platform, Modifier.weight(1f))
                 }
-                is Block.Code -> CodeBlock(block, platform)
+                is Block.Code -> if (onOpen != null && block.artifactKind() != null) DisableSelection { ArtifactCard(block) { onOpen(blocks.filterIsInstance<Block.Code>().indexOfFirst { it === block }) } } else CodeBlock(block, platform)
                 is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
                     Spacer(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                     // Tables and code scroll sideways, which can't be measured in advance, so quotes show them as text.

@@ -1,6 +1,7 @@
 package app.swarm.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 
 class PickedFile(val name: String, val mime: String?, val bytes: ByteArray)
@@ -19,6 +20,19 @@ interface Platform {
     suspend fun pickFolder(): String?
 
     fun openUrl(url: String)
+
+    /** Asks where to keep a file, and writes it there, even if whoever asked has gone by then. Throws a ChatException if that fails while they're still waiting. */
+    suspend fun saveFile(name: String, bytes: ByteArray)
+
+    /** Whether [Page] works. If not, [openPage] does. */
+    val showsPages: Boolean
+
+    /** Shows and runs a page from `boxedPage`. */
+    @Composable
+    fun Page(html: String, modifier: Modifier)
+
+    /** Opens a page from `boxedPage` in the person's browser. */
+    suspend fun openPage(html: String)
 
     fun copy(text: String)
 

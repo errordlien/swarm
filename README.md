@@ -7,7 +7,7 @@ running models.
 **Early days.** Swarm can chat, stream, edit, retry, keep every version, search,
 take pictures and text files, use tools, group chats into projects with their own
 instructions and files, link your devices and keep the same chats on each.
-Artifacts and pooling aren't built yet.
+Pooling isn't built yet.
 
 ## Connecting a model
 
@@ -32,6 +32,15 @@ that changes something.
   don't work yet.
 - **Web pages** can be read, asking once per site. There's no web search yet; a
   tool server can add one.
+
+## Pages, documents and code
+
+When a model writes a web page, drawing, document or longer code, it shows as a
+card in the chat. Open it to read, run, copy or save it, and to go back to
+earlier versions. Pages can't see your chats, keys or files, and are kept from
+going online except to load libraries from cdnjs. Browsers have no airtight way
+to do that last part, so treat a page's own contents as you would on any web
+page. On Windows they open in your browser.
 
 ## Linking devices
 

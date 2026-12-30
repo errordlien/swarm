@@ -189,10 +189,11 @@ class SwarmController(
 
     /** What the model is told ahead of the chat. */
     private suspend fun instructions(general: String, project: Project?): String {
-        if (project == null) return general
+        if (project == null) return listOf(general.trim(), ARTIFACT_HINT).filter { it.isNotEmpty() }.joinToString("\n\n")
         return withContext(Dispatchers.IO) {
             buildList {
                 add(general)
+                add(ARTIFACT_HINT)
                 add("This chat is part of the person's project \"${project.name}\".")
                 add(project.instructions)
                 project.files.forEach { file ->

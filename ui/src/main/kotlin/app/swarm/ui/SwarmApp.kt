@@ -78,6 +78,9 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     // What's typed in each chat, kept while moving around the app. "" is the new chat.
     val drafts = remember { mutableStateMapOf<String, Draft>() }
     var settings by remember { mutableStateOf(false) }
+    // Here, so it stays open when turning the phone switches between the two layouts.
+    var artifact by remember { mutableStateOf<OpenArtifact?>(null) }
+    LaunchedEffect(state.openId) { artifact = null }
 
     // Something half typed in a chat that was then deleted, here or on another device, moves to the new chat.
     LaunchedEffect(state.openId) {
@@ -107,7 +110,7 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 if (settings) {
                     SettingsScreen(state, swarm, platform, onClose = { settings = false })
                 } else {
-                    ChatScreen(state, swarm, platform, drafts, onMenu = if (wide) null else ({ scope.launch { drawer.open() } }), onSettings = { settings = true })
+                    ChatScreen(state, swarm, platform, drafts, artifact, { artifact = it }, onMenu = if (wide) null else ({ scope.launch { drawer.open() } }), onSettings = { settings = true })
                 }
             }
             platform.OnBack(settings) { settings = false }
@@ -120,6 +123,8 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
             } else {
                 ModalNavigationDrawer(
                     drawerState = drawer,
+                    // Dragging something in a page isn't reaching for the chats.
+                    gesturesEnabled = drawer.isOpen || settings || artifact == null,
                     drawerContent = { ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow, windowInsets = WindowInsets(0, 0, 0, 0)) { sidebar() } },
                     content = content,
                 )
