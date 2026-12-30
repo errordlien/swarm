@@ -144,15 +144,16 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, onSettings: () ->
             query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search chats") },
             leadingIcon = { Icon(Icons.Outlined.Search, null) }, shape = RoundedCornerShape(24.dp),
         )
+        val synced = state.settings.devices.any { it.chats }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (query.isBlank()) {
                 items(state.list, key = { it.id }) { chat ->
-                    ChatRow(chat, chat.id == state.openId, null, swarm) { swarm.open(chat.id); onOpened() }
+                    ChatRow(chat, chat.id == state.openId, null, synced, swarm) { swarm.open(chat.id); onOpened() }
                 }
             } else {
                 if (hits.isEmpty()) item { Text("Nothing found", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(hits, key = { it.chat.id }) { hit ->
-                    ChatRow(hit.chat, hit.chat.id == state.openId, hit.snippet, swarm) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
+                    ChatRow(hit.chat, hit.chat.id == state.openId, hit.snippet, synced, swarm) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
                 }
             }
         }
@@ -161,7 +162,7 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, onSettings: () ->
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, swarm: SwarmController, onClick: () -> Unit) {
+private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, swarm: SwarmController, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -194,7 +195,6 @@ private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, swa
         )
     }
     if (deleting) {
-        val synced = swarm.state.value.settings.devices.any { it.chats }
         AlertDialog(
             onDismissRequest = { deleting = false },
             title = { Text("Delete this chat?") },
