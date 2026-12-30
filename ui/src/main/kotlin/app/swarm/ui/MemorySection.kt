@@ -4,13 +4,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -23,20 +31,31 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.swarm.core.MAX_NOTE
+import app.swarm.core.MAX_NOTES
+import app.swarm.core.MEMORY_PROMPT
+import app.swarm.core.ChatException
+import app.swarm.core.findMemories
+import app.swarm.core.memoryFileText
+import app.swarm.core.memorySources
 import app.swarm.core.Note
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
-internal fun MemorySection(state: SwarmState, swarm: SwarmController) {
+internal fun MemorySection(state: SwarmState, swarm: SwarmController, platform: Platform) {
     var editing by remember { mutableStateOf<Note?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val notes = state.notes
@@ -56,9 +75,11 @@ internal fun MemorySection(state: SwarmState, swarm: SwarmController) {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton({ adding = true }) { Text("Add a note") }
+        TextButton({ importing = true }) { Text("Import") }
         if (notes.isNotEmpty()) TextButton({ clearing = true }) { Text("Delete all", color = MaterialTheme.colorScheme.error) }
     }
     if (adding) NoteDialog(null, swarm) { adding = false }
+    if (importing) ImportDialog(notes, swarm, platform) { importing = false }
     editing?.let { NoteDialog(it, swarm) { editing = null } }
     if (clearing) AlertDialog(
         onDismissRequest = { clearing = false },
@@ -82,5 +103,82 @@ private fun NoteDialog(existing: Note?, swarm: SwarmController, onClose: () -> U
         },
         confirmButton = { TextButton({ swarm.saveNote(text, existing?.id); onClose() }, enabled = text.isNotBlank()) { Text("Save") } },
         dismissButton = { TextButton(onClose) { Text("Cancel") } },
+    )
+}
+
+/** Takes what another assistant remembers: ask it, paste what it says, then pick what to keep. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, start: List<String>? = null, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var pasted by remember { mutableStateOf("") }
+    var found by remember { mutableStateOf(start) }
+    var picked by remember { mutableStateOf(start.orEmpty().indices.toSet()) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val room = (MAX_NOTES - notes.size).coerceAtLeast(0)
+    fun look(read: suspend () -> String?) {
+        problem = null
+        busy = true
+        scope.launch {
+            try {
+                val text = read() ?: return@launch
+                val all = withContext(Dispatchers.Default) { findMemories(text, notes) }
+                if (all.isEmpty()) problem = "Swarm didn't find anything new in that." else {
+                    found = all
+                    picked = all.indices.take(room).toSet()
+                }
+            } catch (e: ChatException) {
+                problem = e.message
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val list = found
+    AlertDialog(
+        onDismissRequest = { if (pasted.isBlank() && list == null) onClose() },
+        title = { Text(if (list == null) "Import memories" else "Choose what to keep") },
+        text = {
+            if (list == null) Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("1. Ask your other assistant what it remembers. This copies the question and opens it, ready for you to paste.")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    memorySources.forEach { (name, address) -> TextButton({ platform.copy(MEMORY_PROMPT); platform.openUrl(address) }) { Text(name) } }
+                    TextButton({ platform.copy(MEMORY_PROMPT) }) { Text("Just copy it") }
+                }
+                Text("2. Copy its answer and paste it here.")
+                OutlinedTextField(pasted, { pasted = it }, Modifier.fillMaxWidth().heightIn(max = 220.dp), placeholder = { Text("- I live in Brisbane.\n- I like short answers.") }, minLines = 4)
+                Text("Claude also puts memories in the export from its privacy settings. You can choose that file, or its memories.json.", style = MaterialTheme.typography.bodySmall, color = quiet)
+                TextButton({
+                    look {
+                        var text: String? = null
+                        platform.pickFiles { file -> text = listOfNotNull(text, withContext(Dispatchers.Default) { memoryFileText(file.name, file.bytes) }).joinToString("\n") }
+                        text
+                    }
+                }, enabled = !busy) { Text("Choose a file") }
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            } else Column {
+                Text("Every model you chat with will see what you keep.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+                if (picked.size > room) Text("There's only room for $room more. Untick some first.", color = MaterialTheme.colorScheme.error)
+                Row {
+                    TextButton({ picked = list.indices.toSet() }) { Text("All") }
+                    TextButton({ picked = emptySet() }) { Text("None") }
+                }
+                LazyColumn(Modifier.weight(1f, fill = false)) {
+                    itemsIndexed(list) { at, text ->
+                        Row(Modifier.fillMaxWidth().toggleable(at in picked, role = Role.Checkbox) { picked = if (it) picked + at else picked - at }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(at in picked, null, Modifier.padding(end = 12.dp))
+                            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (list == null) TextButton({ look { pasted } }, enabled = pasted.isNotBlank() && !busy) { Text("Next") }
+            else TextButton({ swarm.addNotes(list.filterIndexed { at, _ -> at in picked }); onClose() }, enabled = picked.isNotEmpty() && picked.size <= room) { Text("Keep ${picked.size}") }
+        },
+        dismissButton = { TextButton({ if (list == null) onClose() else found = null }) { Text(if (list == null) "Cancel" else "Back") } },
     )
 }

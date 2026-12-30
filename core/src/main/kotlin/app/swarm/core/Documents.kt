@@ -55,7 +55,7 @@ private val SHEET = Regex("xl/worksheets/sheet\\d{1,6}\\.xml")
 private fun number(part: String) = part.filter { it.isDigit() }.toInt()
 
 /** Text only if all of it is, so a picture or program doesn't come out as nonsense. */
-private fun plain(bytes: ByteArray): String? {
+internal fun plain(bytes: ByteArray): String? {
     val wide = when {
         bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
         bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
