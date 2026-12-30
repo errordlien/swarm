@@ -53,6 +53,9 @@ jobs:
       - name: Tests and installer
         shell: bash
         run: ./gradlew -p desktop :core:test :app:test :app:packageMsi --stacktrace -Pswarm.version=0.0.1-ci.${{ github.run_number }} -Pswarm.build=${{ github.run_number }}
+      - name: Draw the screens from a cold start, many times
+        shell: bash
+        run: for i in $(seq 1 25); do ./gradlew -p desktop :app:test --rerun --tests '*ScreensTest' -q || exit 1; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: swarm-windows
