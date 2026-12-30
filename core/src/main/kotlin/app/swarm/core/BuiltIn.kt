@@ -18,6 +18,19 @@ internal interface BuiltIn {
 
 internal fun builtIns(http: OkHttpClient): Map<String, BuiltIn> = mapOf(Microsoft365.URL to Microsoft365(http), TerraformRegistry.URL to TerraformRegistry(http))
 
+/** Long text a piece at a time, from the `start` the model asks for, so no part of it is out of reach. */
+internal fun piece(text: String, args: JsonObject): ToolResult {
+    val from = (args.optional("start")?.toDoubleOrNull()?.toInt() ?: 0).coerceAtLeast(0)
+    if (from > 0 && from >= text.length) return ToolResult("It ends before that. It's ${text.length} characters long.", failed = true)
+    if (from == 0 && text.length <= PIECE) return ToolResult(text)
+    val to = minOf(from + PIECE, text.length)
+    return ToolResult(text.substring(from, to) + "\n\n[Characters $from to $to of ${text.length}.${if (to < text.length) " Use start = $to for the next part." else ""}]")
+}
+
+/** Under what [shorten] allows, with room for the note. */
+private const val PIECE = 29_000
+internal val START = Triple("start?", "integer", "For something long: which character to start from")
+
 /** An argument the tool can't do without. */
 internal fun JsonObject.need(name: String): String = text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("It needs \"$name\".")
 internal fun JsonObject.optional(name: String): String? = text(name)?.trim()?.ifEmpty { null }

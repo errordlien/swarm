@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.time.LocalDate
 import java.util.zip.ZipInputStream
 
 /** More than this is a file made to fill up memory, or too much to use anyway. */
@@ -16,15 +17,19 @@ internal fun documentText(name: String, bytes: ByteArray): String? = when (name.
     "pptx", "pptm", "ppsx" -> office(bytes) { SLIDE.matches(it) }?.let { slides ->
         slides.keys.sortedBy(::number).joinToString("\n\n") { "Slide ${number(it)}\n${paragraphs(slides.getValue(it))}" }
     }
-    "xlsx", "xlsm" -> office(bytes) { it == SHARED || SHEET.matches(it) }?.let { parts ->
+    "xlsx", "xlsm" -> office(bytes) { it in BOOK || SHEET.matches(it) }?.let { parts ->
         val words = parts[SHARED]?.let(::sharedWords).orEmpty()
-        parts.keys.filter { it != SHARED }.sortedBy(::number).joinToString("\n\n") { "Sheet ${number(it)}\n${rows(parts.getValue(it), words)}" }
+        val dates = dates(parts[STYLES], parts[WORKBOOK])
+        parts.keys.filter { it !in BOOK }.sortedBy(::number).joinToString("\n\n") { "Sheet ${number(it)}\n${rows(parts.getValue(it), words, dates)}" }
     }
     "html", "htm" -> plain(bytes)?.let(::htmlToText)
     else -> plain(bytes)
 }
 
 private const val SHARED = "xl/sharedStrings.xml"
+private const val STYLES = "xl/styles.xml"
+private const val WORKBOOK = "xl/workbook.xml"
+private val BOOK = setOf(SHARED, STYLES, WORKBOOK)
 private val SLIDE = Regex("ppt/slides/slide\\d{1,6}\\.xml")
 private val SHEET = Regex("xl/worksheets/sheet\\d{1,6}\\.xml")
 private fun number(part: String) = part.filter { it.isDigit() }.toInt()
@@ -114,9 +119,9 @@ private fun sharedWords(xml: String): List<String> {
     val all = mutableListOf<String>()
     val word = StringBuilder()
     var sound = false
-    tags(xml) { name, _, before ->
+    tags(xml) { name, tag, before ->
         when (name) {
-            "si" -> word.clear()
+            "si" -> if (tag.endsWith("/")) all += "" else word.clear()
             // How to say the word, in Japanese files. Not part of it.
             "rPh" -> sound = true
             "/rPh" -> sound = false
@@ -129,23 +134,68 @@ private fun sharedWords(xml: String): List<String> {
 
 private val CELL = Regex("\\br=\"([A-Z]{1,3})\\d+\"")
 private val TYPE = Regex("\\bt=\"(\\w+)\"")
+private val STYLE = Regex("\\bs=\"(\\d{1,6})\"")
+private val FORMAT = Regex("\\bnumFmtId=\"(\\d{1,9})\"")
+private val CODE = Regex("\\bformatCode=\"([^\"]*)\"")
 
-private fun rows(xml: String, words: List<String>): String {
+/** The numbers Excel shows as dates: which styles do that, and which day it counts from. */
+private class Dates(private val styles: Set<Int>, from1904: Boolean) {
+    private val first = if (from1904) LocalDate.of(1904, 1, 1) else LocalDate.of(1899, 12, 30)
+
+    fun show(value: String, style: Int?): String? {
+        val days = value.toDoubleOrNull()?.takeIf { style in styles && it >= 0 && it < 3_000_000 } ?: return null
+        val seconds = Math.round((days - days.toLong()) * 86_400)
+        val at = first.plusDays(days.toLong()).atStartOfDay().plusSeconds(seconds)
+        val time = at.toLocalTime().toString()
+        return if (days < 1) time else if (seconds == 0L) at.toLocalDate().toString() else "${at.toLocalDate()} $time"
+    }
+}
+
+private fun dates(styles: String?, book: String?): Dates {
+    val shown = hashSetOf<Int>()
+    val own = hashSetOf<Int>()
+    var inside = false
+    var count = 0
+    tags(styles.orEmpty()) { name, tag, _ ->
+        when (name) {
+            "numFmt" -> {
+                // What's in quotes or brackets is shown as it is, or is a colour.
+                val code = CODE.find(tag)?.groupValues?.get(1).orEmpty().let(::plainText).replace(Regex("\"[^\"]*\"|\\[[^]]*]|\\\\."), "").lowercase()
+                if (code.any { it in "ymdhs" } && "general" !in code) FORMAT.find(tag)?.let { own += it.groupValues[1].toInt() }
+            }
+            "cellXfs" -> inside = true
+            "/cellXfs" -> inside = false
+            "xf" -> if (inside) {
+                val format = FORMAT.find(tag)?.groupValues?.get(1)?.toInt()
+                if (format != null && (format in 14..22 || format in 27..36 || format in 45..47 || format in 50..58 || format in own)) shown += count
+                count++
+            }
+        }
+    }
+    return Dates(shown, Regex("\\bdate1904=\"(1|true)\"").containsMatchIn(book.orEmpty()))
+}
+
+private fun rows(xml: String, words: List<String>, dates: Dates): String {
     val out = StringBuilder()
+    // Where the text has got to, and where the next cell goes if it doesn't say.
     var column = 0
+    var next = 0
     var at = 0
     var type = ""
+    var style: Int? = null
     var value = ""
     tags(xml) { name, tag, before ->
         when (name) {
-            "row" -> column = 0
+            "row" -> { column = 0; next = 0 }
             "c" -> {
                 // Empty cells are left out, so go by the cell's own letters.
-                at = CELL.find(tag)?.groupValues?.get(1)?.fold(0) { sum, c -> sum * 26 + (c - 'A' + 1) }?.minus(1) ?: column
+                at = CELL.find(tag)?.groupValues?.get(1)?.fold(0) { sum, c -> sum * 26 + (c - 'A' + 1) }?.minus(1) ?: next
+                next = at + 1
                 type = TYPE.find(tag)?.groupValues?.get(1).orEmpty()
+                style = STYLE.find(tag)?.groupValues?.get(1)?.toInt()
                 value = ""
             }
-            "/v" -> value = plainText(before).let { if (type == "s") it.trim().toIntOrNull()?.let(words::getOrNull).orEmpty() else it }
+            "/v" -> value = plainText(before).let { if (type == "s") it.trim().toIntOrNull()?.let(words::getOrNull).orEmpty() else if (type.isEmpty() || type == "n") dates.show(it, style) ?: it else it }
             "/t" -> value += plainText(before)
             "/c" -> if (value.isNotEmpty()) {
                 if (at > column) out.append("\t".repeat((at - column).coerceAtMost(100)))

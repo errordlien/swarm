@@ -52,15 +52,18 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
                     addQueryParameter("\$top", count())
                 }))
             }
-            "read_mail" -> readMail(access, id(args.need("id")))
+            "read_mail" -> readMail(access, id(args.need("id")), args)
             "read_mail_attachment" -> {
                 val at = arrayOf("me", "messages", id(args.need("mail_id")), "attachments", id(args.need("attachment_id")))
                 val about = get(access, url(*at) { addQueryParameter("\$select", "name,contentType,size") })
-                read(access, url(*at, "\$value"), about.text("name").orEmpty(), about.text("size"))
+                if (about.text("@odata.type") == LINK) throw ChatException("That's a link to a file kept online. If it's in the person's OneDrive, search_files finds it.")
+                read(access, url(*at, "\$value"), about.text("name").orEmpty(), about.text("size"), args)
             }
             "list_events" -> {
                 val from = moment(args.need("from"))
-                val to = args.optional("to")?.let { moment(it, end = true) } ?: from.plusSeconds(24 * 3600)
+                val to = args.optional("to")?.let { moment(it, end = true) } 
+                    // Not always 24 hours: some days the clocks change.
+                    ?: if ('T' in args.need("from")) from.plusSeconds(24 * 3600) else moment(args.need("from"), end = true)
                 if (to <= from) throw ChatException("\"to\" has to be after \"from\".")
                 events(get(access, url("me", "calendarView") {
                     addQueryParameter("startDateTime", from.toString())
@@ -79,7 +82,7 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
                 val id = id(args.need("id"))
                 val about = get(access, url("me", "drive", "items", id) { addQueryParameter("\$select", "name,size,folder") })
                 if ("folder" in about) throw ChatException("That's a folder. Use list_files with its id.")
-                read(access, url("me", "drive", "items", id, "content"), about.text("name").orEmpty(), about.text("size"))
+                read(access, url("me", "drive", "items", id, "content"), about.text("name").orEmpty(), about.text("size"), args)
             }
             else -> ToolResult("There's no tool called $tool.", failed = true)
         }
@@ -95,20 +98,20 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
         ).joinToString("\n")
     }
 
-    private suspend fun readMail(access: String?, id: String): ToolResult {
+    private suspend fun readMail(access: String?, id: String, args: JsonObject): ToolResult {
         val m = get(access, url("me", "messages", id) { addQueryParameter("\$select", "subject,from,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments") }, "outlook.body-content-type=\"text\"")
         // Pictures inside the text don't count as attachments there.
         val attached = if (m.text("hasAttachments") != "true") emptyList() else get(access, url("me", "messages", id, "attachments") { addQueryParameter("\$select", "id,name,contentType,size,isInline") }).all("value").filter { it.text("isInline") != "true" }
         val body = m.obj("body")?.let { b -> b.text("content").orEmpty().let { if (b.text("contentType").equals("html", ignoreCase = true)) htmlToText(it) else it } }.orEmpty()
-        return ToolResult(shorten(buildString {
+        return piece(buildString {
             appendLine("Subject: ${m.text("subject").orEmpty()}")
             appendLine("From: ${person(m.obj("from"))}")
             appendLine("To: ${people(m, "toRecipients")}")
             people(m, "ccRecipients").let { if (it.isNotEmpty()) appendLine("Cc: $it") }
             appendLine("Received: ${local(m.text("receivedDateTime"))}")
-            attached.forEach { appendLine("Attachment: ${it.text("name")} (${size(it.text("size"))}), attachment_id: ${it.text("id")}") }
+            attached.forEach { appendLine("Attachment: ${it.text("name")}" + if (it.text("@odata.type") == LINK) ", a link to a file kept online, so look for it with search_files" else " (${size(it.text("size"))}), attachment_id: ${it.text("id")}") }
             append("\n").append(body.trim())
-        }))
+        }, args)
     }
 
     private fun person(at: JsonObject?): String {
@@ -167,7 +170,7 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
 
     private fun size(bytes: String?): String = (bytes?.toLongOrNull() ?: return "size unknown").let { if (it < 1024) "$it bytes" else if (it < 1024 * 1024) "${it / 1024} KB" else "${it / 1024 / 1024} MB" }
 
-    private suspend fun read(access: String?, from: HttpUrl, name: String, size: String?): ToolResult {
+    private suspend fun read(access: String?, from: HttpUrl, name: String, size: String?, args: JsonObject): ToolResult {
         if ((size?.toLongOrNull() ?: 0) > MAX_FILE) return ToolResult("\"$name\" is ${size(size)}, which is too big to read here.", failed = true)
         // The other address needs no sign-in, and mustn't be given it.
         fun take(it: Response): Any = it.header("Location")?.takeIf { _ -> it.code in 300..399 }?.let { to -> it.request.url.resolve(to) } ?: run {
@@ -180,7 +183,7 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
             still.fetch(Request.Builder().url(first).build(), WHO, ::take)
         }
         val text = documentText(name, bytes as? ByteArray ?: throw ChatException("Microsoft kept passing the file on, so Swarm stopped."))
-        return if (text == null) ToolResult("Swarm can't read \"$name\". It can read text, Word, Excel and PowerPoint files.", failed = true) else ToolResult(shorten(text.ifBlank { "The file has no text in it." }))
+        return if (text == null) ToolResult("Swarm can't read \"$name\". It can read text, Word, Excel and PowerPoint files.", failed = true) else piece(text.ifBlank { "The file has no text in it." }, args)
     }
 
     // Talking to Graph
@@ -219,6 +222,7 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
         const val URL = "https://graph.microsoft.com/v1.0"
         /** Reading only. Asking for less means less for a workplace to approve, and less to lose. */
         val SCOPES = listOf("User.Read", "Mail.Read", "Calendars.Read", "Files.Read")
+        private const val LINK = "#microsoft.graph.referenceAttachment"
         private const val WHO = "Microsoft"
         private const val MAIL_FIELDS = "id,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,bodyPreview"
         private const val MAX_ANSWER = 16L * 1024 * 1024
@@ -235,14 +239,14 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
                 Triple("folder?", "string", "One of ${FOLDERS.keys.joinToString()}. Usually inbox."), Triple("unread_only?", "boolean", "Only unread mail."),
                 Triple("before?", "string", "Only mail from before this date or time, to go further back."), COUNT,
             )),
-            ServerTool("read_mail", "Read a mail", "Returns one mail in full, and what's attached.", schema(Triple("id", "string", "The mail's id, from search_mail or list_mail"))),
-            ServerTool("read_mail_attachment", "Read an attachment", "Returns the text of a file attached to a mail: text, Word, Excel or PowerPoint.", schema(Triple("mail_id", "string", "The mail's id"), Triple("attachment_id", "string", "From read_mail"))),
+            ServerTool("read_mail", "Read a mail", "Returns one mail in full, and what's attached.", schema(Triple("id", "string", "The mail's id, from search_mail or list_mail"), START)),
+            ServerTool("read_mail_attachment", "Read an attachment", "Returns the text of a file attached to a mail: text, Word, Excel or PowerPoint.", schema(Triple("mail_id", "string", "The mail's id"), Triple("attachment_id", "string", "From read_mail"), START)),
             ServerTool("list_events", "Look at the calendar", "Lists what's in the person's main calendar between two dates, in their own time zone.", schema(
                 Triple("from", "string", "First day, like 2026-12-31, or a time, like 2026-12-31T09:00"), Triple("to?", "string", "Last day, or a time. Leave out for one day."),
             )),
             ServerTool("search_files", "Search files", "Searches the names and contents of the person's OneDrive files. Returns ids.", schema(Triple("query", "string", "Words to look for"), COUNT)),
             ServerTool("list_files", "List files", "Lists a folder in the person's OneDrive.", schema(Triple("folder_id?", "string", "The folder's id. Leave out for the top folder."))),
-            ServerTool("read_file", "Read a file", "Returns the text of a OneDrive file: text, Word, Excel or PowerPoint.", schema(Triple("id", "string", "The file's id, from search_files or list_files"))),
+            ServerTool("read_file", "Read a file", "Returns the text of a OneDrive file: text, Word, Excel or PowerPoint.", schema(Triple("id", "string", "The file's id, from search_files or list_files"), START)),
         )
     }
 }

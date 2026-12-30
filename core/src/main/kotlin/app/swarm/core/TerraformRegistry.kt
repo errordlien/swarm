@@ -30,16 +30,21 @@ internal class TerraformRegistry(http: OkHttpClient, private val base: HttpUrl =
                 listOfNotNull("id: ${m.text("id")}${if (m.text("verified") == "true") " [verified]" else ""}", m.text("description")?.ifBlank { null }, "Downloads: ${m.text("downloads")}, published ${m.text("published_at")?.take(10)}").joinToString("\n")
             }.let { if (next == null) it else ToolResult("${it.text}\n\n[There are more, from offset $next.]") }
         }
-        "read_module" -> module(get(url("v1", "modules", *parts(args.need("id"), 3..4))))
+        "read_module" -> module(get(url("v1", "modules", *parts(args.need("id"), 3..4))), args)
         "search_provider_docs" -> providerDocs(args)
         "read_provider_doc" -> {
             val id = args.need("id").takeIf { DIGITS.matches(it) } ?: throw ChatException("The id has to be a number from search_provider_docs.")
             val doc = get(url("v2", "provider-docs", id)).obj("data")?.obj("attributes")
-            ToolResult(shorten(doc?.text("content")?.ifBlank { null } ?: "That page is empty."))
+            piece(doc?.text("content")?.ifBlank { null } ?: "That page is empty.", args)
         }
         "search_policies" -> {
             val words = words(args.need("query"))
-            val all = get(url("v2", "policies") { addQueryParameter("page[size]", "100"); addQueryParameter("include", "latest-version") }).all("data")
+            val all = mutableListOf<JsonObject>()
+            for (page in 1..5) {
+                val answer = get(url("v2", "policies") { addQueryParameter("page[size]", "100"); addQueryParameter("page[number]", "$page"); addQueryParameter("include", "latest-version") })
+                all += answer.all("data")
+                if (answer.obj("meta")?.obj("pagination")?.text("next-page") == null) break
+            }
             val found = all.filter { p -> p.obj("attributes")?.let { a -> words.all { "${a.text("title")} ${a.text("full-name")} ${a.text("name")}".contains(it, ignoreCase = true) } } == true }
             list(found, "No policies found. Try fewer words.") { p ->
                 val about = p.obj("attributes")
@@ -51,16 +56,16 @@ internal class TerraformRegistry(http: OkHttpClient, private val base: HttpUrl =
             val id = parts(args.need("id"), 3..3)
             val answer = get(url("v2", "policies", *id) { addQueryParameter("include", "policies,policy-modules,policy-library") })
             val sums = answer.all("included").mapNotNull { one -> one.obj("attributes")?.takeIf { it.text("shasum") != null }?.let { "${one.text("type")}: ${it.text("name")}, sha256:${it.text("shasum")}" } }
-            ToolResult(shorten(answer.obj("data")?.obj("attributes")?.text("readme").orEmpty() + if (sums.isEmpty()) "" else "\n\nA policy's source is ${url("v2", "policies", *id)}/policy/NAME.sentinel?checksum=CHECKSUM, with:\n${sums.joinToString("\n")}"))
+            ToolResult(shorten(answer.obj("data")?.obj("attributes")?.text("readme").orEmpty() + if (sums.isEmpty()) "" else "\n\nThe source of a policy is ${url("v2", "policies", *id)}/policy/NAME.sentinel?checksum=CHECKSUM. For one of the policy-modules it's /policy-module/ instead of /policy/.\n${sums.joinToString("\n")}"))
         }
         else -> ToolResult("There's no tool called $tool.", failed = true)
     }
 
-    private fun module(m: JsonObject): ToolResult {
+    private fun module(m: JsonObject, args: JsonObject): ToolResult {
         val root = m.obj("root")
         fun lines(title: String, of: List<JsonObject>, show: (JsonObject) -> String) = if (of.isEmpty()) "" else "\n\n$title\n" + of.joinToString("\n") { "- ${show(it)}" }
         fun about(it: JsonObject) = it.text("description")?.ifBlank { null }?.let { d -> ": $d" }.orEmpty()
-        return ToolResult(shorten(
+        return piece(
             "${m.text("namespace")}/${m.text("name")}/${m.text("provider")}, version ${m.text("version")}\n${m.text("description").orEmpty()}\nCode: ${m.text("source")}" +
                 lines("Inputs", root?.all("inputs").orEmpty()) { "${it.text("name")} (${it.text("type")}${if (it.text("required") == "true") ", required" else ", default ${it["default"]}"})${about(it)}" } +
                 lines("Outputs", root?.all("outputs").orEmpty()) { "${it.text("name")}${about(it)}" } +
@@ -68,7 +73,8 @@ internal class TerraformRegistry(http: OkHttpClient, private val base: HttpUrl =
                 lines("Submodules", m.all("submodules")) { it.text("path").orEmpty() } +
                 lines("Examples", m.all("examples")) { it.text("path").orEmpty() } +
                 root?.text("readme")?.ifBlank { null }?.let { "\n\nReadme\n$it" }.orEmpty(),
-        ))
+            args,
+        )
     }
 
     private suspend fun providerDocs(args: JsonObject): ToolResult {
@@ -80,7 +86,7 @@ internal class TerraformRegistry(http: OkHttpClient, private val base: HttpUrl =
         val docs = (newest?.takeIf { "docs" in it } ?: get(url("v1", "providers", owner, name, use))).all("docs").filter { it.text("language").let { l -> l == null || l == "hcl" } }
         val type = args.optional("type")?.lowercase()
         // People and models both write "azurerm_key_vault" for the page called "key_vault".
-        val words = args.optional("query")?.lowercase()?.removePrefix("${name}_")?.let(::words).orEmpty()
+        val words = args.optional("query")?.lowercase()?.removePrefix("${name}_")?.removePrefix("${name.substringBefore('-')}_")?.let(::words).orEmpty()
         val found = docs.filter { d -> (type == null || d.text("category") == type) && words.all { "${d.text("slug")} ${d.text("title")}".contains(it, ignoreCase = true) } }
             .sortedBy { it.text("slug").orEmpty().length }
         val head = "$owner/$name version $use"
@@ -116,9 +122,9 @@ internal class TerraformRegistry(http: OkHttpClient, private val base: HttpUrl =
                 Triple("provider", "string", "Like azurerm, or with its owner, like cloudflare/cloudflare. HashiCorp's if there's no owner."), Triple("query?", "string", "The resource or topic, like key_vault"),
                 Triple("type?", "string", "One of resources, data-sources, functions, guides or overview"), Triple("version?", "string", "Like 4.1.0. Usually the newest."),
             )),
-            ServerTool("read_provider_doc", "Read a provider doc", "Returns one page of a provider's documentation, with examples and arguments.", schema(Triple("id", "string", "From search_provider_docs"))),
+            ServerTool("read_provider_doc", "Read a provider doc", "Returns one page of a provider's documentation, with examples and arguments.", schema(Triple("id", "string", "From search_provider_docs"), START)),
             ServerTool("search_modules", "Search modules", "Searches the public Terraform registry for modules. Returns ids.", schema(Triple("query", "string", "Words to look for"), Triple("offset?", "integer", "To see more results"))),
-            ServerTool("read_module", "Read a module", "Returns a module's newest version, inputs, outputs and readme, or an exact version's.", schema(Triple("id", "string", "owner/name/provider, with /version after it for an exact one"))),
+            ServerTool("read_module", "Read a module", "Returns a module's newest version, inputs, outputs and readme, or an exact version's.", schema(Triple("id", "string", "owner/name/provider, with /version after it for an exact one"), START)),
             ServerTool("search_policies", "Search policies", "Searches the public registry's Sentinel policy sets. Returns ids.", schema(Triple("query", "string", "Words to look for, like CIS or AWS"))),
             ServerTool("read_policy", "Read a policy", "Returns a policy set's readme, and the names and checksums to use it with.", schema(Triple("id", "string", "From search_policies"))),
         )

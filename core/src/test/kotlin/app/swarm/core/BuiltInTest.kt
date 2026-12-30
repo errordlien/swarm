@@ -133,6 +133,13 @@ class BuiltInTest {
             "xl/worksheets/sheet1.xml" to "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"C1\" t=\"s\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>Pie</t></is></c><c r=\"B2\"/><c r=\"C2\"><f>1+1</f><v>2</v></c></row></sheetData>",
         )
         assertEquals("Sheet 1\nName\t\tCost\nPie\t\t2", documentText("a.xlsx", book))
+        // Cells that don't say where they are, an empty shared word, and dates, which are kept as day counts.
+        val plainer = zip(
+            "xl/workbook.xml" to "<workbookPr/>", "xl/sharedStrings.xml" to "<sst><si/><si><t>Due</t></si></sst>",
+            "xl/styles.xml" to "<numFmts><numFmt numFmtId=\"164\" formatCode=\"d mmm yyyy h:mm\"/><numFmt numFmtId=\"165\" formatCode=\"&quot;days&quot; 0.0\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/></cellXfs>",
+            "xl/worksheets/sheet1.xml" to "<row><c t=\"s\"><v>1</v></c><c/><c s=\"1\"><v>46023</v></c><c s=\"2\"><v>46023.5</v></c><c s=\"3\"><v>46023</v></c><c><v>46023</v></c></row>",
+        )
+        assertEquals("Sheet 1\nDue\t\t2026-01-01\t2026-01-01 12:00\t46023\t46023", documentText("b.xlsx", plainer))
         val slides = zip("ppt/slides/slide10.xml" to "<a:p><a:t>Last</a:t></a:p>", "ppt/slides/slide2.xml" to "<a:p><a:t>First</a:t></a:p>")
         assertEquals("Slide 2\nFirst\n\nSlide 10\nLast", documentText("a.pptx", slides))
         assertEquals("Hi", documentText("notes", "\uFEFFHi".encodeToByteArray()))
@@ -141,6 +148,15 @@ class BuiltInTest {
         // 100 MB of nothing packs into a tiny file.
         val bomb = ByteArrayOutputStream().also { out -> ZipOutputStream(out).use { z -> z.putNextEntry(ZipEntry("junk")); repeat(100) { z.write(ByteArray(1024 * 1024)) } } }.toByteArray()
         assertTrue("far more" in fails { documentText("a.docx", bomb) })
+    }
+
+    @Test fun `reads long things a part at a time`() {
+        val long = (1..9000).joinToString(" ")
+        val first = piece(long, args("{}")).text
+        assertTrue(first.endsWith("Use start = 29000 for the next part.]") && shorten(first) == first)
+        val second = piece(long, args("""{"start":29000}""")).text
+        assertEquals(long, first.take(29000) + second.substringBefore("\n\n[Characters 29000"))
+        assertTrue(piece(long, args("""{"start":99999}""")).failed)
     }
 
     @Test fun `reads Terraform's registry`() = runBlocking {
