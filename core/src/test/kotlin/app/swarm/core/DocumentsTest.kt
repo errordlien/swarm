@@ -162,4 +162,36 @@ class DocumentsTest {
         }
         assertNull(documentKind(out.toByteArray()))
     }
+
+    @Test fun `reads cells, dates and plain text`() {
+        val words = "<sst><si/><si><t>Due</t></si><si><r><t>Co</t></r><r><t>st</t></r><rPh><t>x</t></rPh></si></sst>"
+        val styles = "<styleSheet><numFmts><numFmt numFmtId=\"164\" formatCode=\"d mmm yyyy h:mm\"/><numFmt numFmtId=\"165\" formatCode=\"&quot;days&quot; 0.0\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/></cellXfs></styleSheet>"
+        val row = "<c r=\"A1\" t=\"s\"><v>1</v></c><c r=\"B1\" t=\"s\"><v>0</v></c><c r=\"C1\" s=\"1\"><v>46023</v></c><c r=\"D1\" s=\"2\"><v>46023.5</v></c><c r=\"E1\" s=\"3\"><v>46023</v></c><c r=\"F1\" t=\"s\"><v>2</v></c><c r=\"G1\"><f>1+1</f><v>2</v></c>"
+        assertEquals("[Sheet: S1]\nA1: Due | C1: 2026-01-01 | D1: 2026-01-01 12:00 | E1: 46023 | F1: Cost | G1: 2 (=1+1)", documentText("b.xlsx", sheet(row, styles, words), null))
+        assertEquals("Hi", wordsIn("notes", "\uFEFFHi".encodeToByteArray(), null))
+        assertEquals("Hi", wordsIn("page.html", "<p>Hi</p>".encodeToByteArray(), null)!!.trim())
+        assertNull(wordsIn("a.pdf", byteArrayOf(0x25, 0x50, 0, 1), null))
+        assertEquals("not a zip", wordsIn("a.docx", "not a zip".encodeToByteArray(), null))
+    }
+
+    /** From the security review of what read these before. */
+    @Test(timeout = 20_000) fun `files made to be hard to read don't stop it`() {
+        val formats = "<styleSheet><numFmts>${"<numFmt numFmtId=\"164\" formatCode=\"${"[".repeat(240)}\"/>".repeat(80_000)}</numFmts></styleSheet>"
+        assertEquals("[Sheet: S1]\n: 1", documentText("a.xlsx", sheet("<c><v>1</v></c>", formats), null))
+        val sheets = 2_000
+        val repeats = zip(
+            "xl/workbook.xml" to "<workbook xmlns:r=\"$rels\"><sheets>" + (1..sheets).joinToString("") { "<sheet name=\"S$it\" r:id=\"r$it\"/>" } + "</sheets></workbook>",
+            "xl/_rels/workbook.xml.rels" to "<Relationships>" + (1..sheets).joinToString("") { "<Relationship Id=\"r$it\" Target=\"worksheets/sheet$it.xml\"/>" } + "</Relationships>",
+            "xl/sharedStrings.xml" to "<sst><si><t>${"a".repeat(5_000_000)}</t></si></sst>",
+            *Array(sheets) { "xl/worksheets/sheet${it + 1}.xml" to "<row><c t=\"s\"><v>0</v></c></row>" },
+        )
+        assertTrue(documentText("a.xlsx", repeats, null)!!.length < MAX_DOCUMENT_TEXT + 100)
+        assertTrue(documentText("a.xlsx", sheet("<c t=\"inlineStr\">${"<t>a</t>".repeat(2_500_000)}</c>"), null)!!.length < MAX_DOCUMENT_TEXT + 100)
+        val slides = zip(
+            "ppt/presentation.xml" to "<p:presentation xmlns:r=\"$rels\">" + (1..20).joinToString("") { "<p:sldId r:id=\"r$it\"/>" } + "</p:presentation>",
+            "ppt/_rels/presentation.xml.rels" to "<Relationships>" + (1..20).joinToString("") { "<Relationship Id=\"r$it\" Target=\"slides/slide$it.xml\"/>" } + "</Relationships>",
+            *Array(20) { "ppt/slides/slide${it + 1}.xml" to "<p><t>${"a".repeat(500_000)}</t></p>" },
+        )
+        assertTrue(documentText("a.pptx", slides, null)!!.length < MAX_DOCUMENT_TEXT + 100)
+    }
 }

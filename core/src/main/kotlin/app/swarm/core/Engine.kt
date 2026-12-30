@@ -54,7 +54,7 @@ internal class Engine(
 ) {
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
-    private val builtIns = builtIns(web)
+    private val builtIns = builtIns(web, pdf)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
     /** Questions on screen, by [place]. */

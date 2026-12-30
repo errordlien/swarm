@@ -3,6 +3,8 @@ package app.swarm.core
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.time.LocalDateTime
 import java.util.zip.ZipInputStream
 
@@ -86,6 +88,24 @@ private class Enough : RuntimeException() {
 }
 
 private fun ByteArray.decodeStart(count: Int) = String(this, 0, minOf(size, count), Charsets.ISO_8859_1)
+
+/** The words in any file that has some: a document, a web page or plain text. Null for anything else. */
+internal fun wordsIn(name: String, bytes: ByteArray, pdf: PdfTools?, limit: Int = MAX_DOCUMENT_TEXT): String? =
+    documentText(name, bytes, pdf, limit) ?: plain(bytes)?.let { if (name.substringAfterLast('.', "").lowercase() in setOf("html", "htm")) htmlToText(it) else it }
+
+/** Text only if all of it is, so a picture or program doesn't come out as nonsense. */
+internal fun plain(bytes: ByteArray): String? {
+    val wide = when {
+        bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+        bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+        else -> null
+    }
+    return try {
+        (wide ?: Charsets.UTF_8).newDecoder().decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF").takeIf { '\u0000' !in it }
+    } catch (_: CharacterCodingException) {
+        null
+    }
+}
 
 /**
  * The words in a document, laid out so a model can follow them, or null if it
@@ -324,7 +344,7 @@ private class Parts(bytes: ByteArray) {
                     "cellXfs" -> inCells = true
                     "xf" -> if (inCells) {
                         val id = it.attributes["numFmtId"]?.toIntOrNull() ?: 0
-                        (if (id in 14..17) false else formats[id])?.let { time -> found[count] = time }
+                        (if (id in 14..17 || id in 27..36 || id in 50..58) false else formats[id])?.let { time -> found[count] = time }
                         if (id == 22) found[count] = true
                         count++
                     }
@@ -338,7 +358,20 @@ private class Parts(bytes: ByteArray) {
 
     /** Null if a number format isn't a date's, or whether it has the time. */
     private fun dated(format: String): Boolean? {
-        val code = format.take(MAX_FORMAT).replace(Regex("\"[^\"]*\"|\\[[^\\]]*]|\\\\."), "").lowercase()
+        val code = StringBuilder()
+        var at = 0
+        // What's in quotes or brackets is shown as it is, or is a colour.
+        var until: Char? = null
+        while (at < minOf(format.length, MAX_FORMAT)) {
+            val c = format[at++]
+            when {
+                until != null -> if (c == until) until = null
+                c == '"' -> until = '"'
+                c == '[' -> until = ']'
+                c == '\\' -> at++
+                else -> code.append(c.lowercaseChar())
+            }
+        }
         return if (code.any { it in "yd" }) 'h' in code else null
     }
 

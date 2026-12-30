@@ -10,7 +10,7 @@ internal sealed interface Xml {
 
 private val REFERENCE = Regex("&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|lt|gt|amp|quot|apos);")
 
-private fun plain(text: String): String = if ('&' !in text) text else REFERENCE.replace(text) { match ->
+private fun unescape(text: String): String = if ('&' !in text) text else REFERENCE.replace(text) { match ->
     when (val name = match.groupValues[1]) {
         "lt" -> "<"
         "gt" -> ">"
@@ -43,7 +43,7 @@ private fun attributes(tag: String, from: Int): List<Pair<String, String>> {
         if (tag[open] != '"' && tag[open] != '\'') { at = open; continue }
         val close = tag.indexOf(tag[open], open + 1)
         if (close < 0) return found
-        found += name to plain(tag.substring(open + 1, close))
+        found += name to unescape(tag.substring(open + 1, close))
         at = close + 1
     }
 }
@@ -57,7 +57,7 @@ internal fun readXml(text: String, each: (Xml) -> Unit) {
     var at = 0
     while (at < text.length) {
         val open = text.indexOf('<', at).let { if (it < 0) text.length else it }
-        if (open > at) each(Xml.Text(plain(text.substring(at, open))))
+        if (open > at) each(Xml.Text(unescape(text.substring(at, open))))
         if (open == text.length) return
         fun after(end: String, from: Int) = text.indexOf(end, from).let { if (it < 0) text.length else it + end.length }
         when {
