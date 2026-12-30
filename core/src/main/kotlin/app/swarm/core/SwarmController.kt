@@ -424,14 +424,14 @@ class SwarmController(
     }
 
     /** Returns false, leaving what was typed alone, when it can't be sent yet. */
-    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false): Boolean {
+    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false): Boolean {
         val s = state.value
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
         val chat = s.open ?: Conversation(
             title = titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, projectId = s.project?.id, projectAt = now(),
         )
-        return ask(chat, Message(parentId = chat.leafId, role = Role.USER, text = text.trim(), attachments = attachments, research = research, createdAt = now()), model)
+        return ask(chat, Message(parentId = chat.leafId, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, createdAt = now()), model)
     }
 
     /** Sends a changed copy of [message] as a new version. The old one stays, one tap away. */
@@ -440,7 +440,7 @@ class SwarmController(
         val chat = s.open ?: return false
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && message.attachments.isEmpty()) return false
-        return ask(chat, Message(parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, createdAt = now()), model)
+        return ask(chat, Message(parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, createdAt = now()), model)
     }
 
     /** Asks for another version of a reply, from whichever model is picked now. */

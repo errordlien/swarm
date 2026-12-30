@@ -63,6 +63,7 @@ internal fun pathParts(typed: String): List<String> {
 private const val MAX_READ = 5L * 1024 * 1024
 private const val MAX_DOCUMENT = 20L * 1024 * 1024
 private val DOCUMENTS = setOf("pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm")
+private const val MAX_SHOWN = 60_000L
 private const val MAX_SEARCH = 1024L * 1024
 private const val MAX_LIST = 500
 private const val MAX_LINES = 2000
@@ -136,8 +137,8 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
     // What each file was when the model last saw it, so it can't undo someone else's work without knowing.
     val seen = ConcurrentHashMap<Pair<String, String>, String>()
 
-    fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean, run: suspend (JsonObject) -> ToolResult) =
-        Tool(name, title, about, schema, asks, covers = { spotOrNull(it)?.mount?.key.orEmpty() }, about = { args -> if (named && asks) spotOrNull(args)?.mount?.where else null }) { args ->
+    fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean, before: suspend (JsonObject) -> String? = { null }, run: suspend (JsonObject) -> ToolResult) =
+        Tool(name, title, about, schema, asks, covers = { spotOrNull(it)?.mount?.key.orEmpty() }, about = { args -> if (named && asks) spotOrNull(args)?.mount?.where else null }, before = before) { args ->
             try {
                 run(args)
             } catch (e: ChatException) {
@@ -214,6 +215,11 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         return ToolResult(if (now == null) "Created ${spot.shown}." else "Replaced ${spot.shown}.")
     }
 
+    /** What's in a file that's about to be replaced, for the person to compare. */
+    suspend fun now(args: JsonObject): String? = try {
+        spotOrNull(args)?.let { it.mount.files.read(it.path, MAX_SHOWN) }?.bytes?.let(::plain)
+    } catch (_: IOException) { null }
+
     suspend fun edit(args: JsonObject): ToolResult {
         val spot = changeable(spot(args.need("path")))
         val content = spot.mount.files.read(spot.path, MAX_READ)
@@ -241,11 +247,11 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
     val some = "path?"
     val listed = if (named) "Folder to list, $inside. Leave out to see which folders are linked." else "Folder inside the working folder. Leave out for the working folder itself."
     val all = listOf(
-        tool("list_folder", "List a folder", "Lists the files and folders in a folder.", schema(Triple(some, "string", listed)), false, ::list),
-        tool("read_file", "Read a file", "Reads a text file, up to 2000 lines at a time, or the words in a Word, Excel, PowerPoint or PDF file.", schema(path, Triple("start_line?", "integer", "First line to read, from 1")), false, ::read),
-        tool("search_files", "Search files", "Finds lines containing some text, in every text file under a folder. Not case sensitive.", schema(Triple("text", "string", "Text to look for"), Triple(some, "string", "Folder to search. Leave out for everything.")), false, ::search),
-        tool("write_file", "Write a file", "Creates a text file, or replaces everything in it.", schema(path, Triple("content", "string", "The whole new content")), true, ::write),
-        tool("edit_file", "Change a file", "Replaces one piece of a text file. The old text must match exactly and appear only once.", schema(path, Triple("old_text", "string", "Text to replace"), Triple("new_text", "string", "Text to put there")), true, ::edit),
+        tool("list_folder", "List a folder", "Lists the files and folders in a folder.", schema(Triple(some, "string", listed)), false, run = ::list),
+        tool("read_file", "Read a file", "Reads a text file, up to 2000 lines at a time, or the words in a Word, Excel, PowerPoint or PDF file.", schema(path, Triple("start_line?", "integer", "First line to read, from 1")), false, run = ::read),
+        tool("search_files", "Search files", "Finds lines containing some text, in every text file under a folder. Not case sensitive.", schema(Triple("text", "string", "Text to look for"), Triple(some, "string", "Folder to search. Leave out for everything.")), false, run = ::search),
+        tool("write_file", "Write a file", "Creates a text file, or replaces everything in it.", schema(path, Triple("content", "string", "The whole new content")), true, ::now, ::write),
+        tool("edit_file", "Change a file", "Replaces one piece of a text file. The old text must match exactly and appear only once.", schema(path, Triple("old_text", "string", "Text to replace"), Triple("new_text", "string", "Text to put there")), true, run = ::edit),
     )
     return if (mounts.all { it.readOnly }) all.filter { !it.asks } else all
 }

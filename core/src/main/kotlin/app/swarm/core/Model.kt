@@ -70,6 +70,8 @@ data class ToolCall(
     val asking: Boolean = false,
     /** What the arguments don't show, like the note an id stands for. */
     val about: String? = null,
+    /** What the file it writes held before, if that's short enough to keep. */
+    val before: String? = null,
     val result: String? = null,
     /** What it made for the person. */
     val files: List<Attachment> = emptyList(),
@@ -104,6 +106,8 @@ data class Message(
     val attachments: List<Attachment> = emptyList(),
     /** The person wants this looked into properly, with a report. */
     val research: Boolean = false,
+    /** The person wants a code review. */
+    val review: Boolean = false,
     /** What wrote it, for replies. */
     val model: ModelRef? = null,
     val createdAt: Long,

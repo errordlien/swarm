@@ -36,6 +36,8 @@ class Tool(
     val covers: (JsonObject) -> String = { "" },
     /** What the person should see besides the arguments. */
     val about: (JsonObject) -> String? = { null },
+    /** What a file it writes holds now, to show what will change. */
+    val before: suspend (JsonObject) -> String? = { null },
     val run: suspend (JsonObject) -> ToolResult,
 ) {
     fun forModel(): JsonObject = buildJsonObject {
