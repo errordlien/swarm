@@ -154,7 +154,7 @@ class SwarmController(
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
-                account.start()
+                account.loaded()
                 serverChats.start()
                 // Even with no devices left, so it ends rather than waiting for good.
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }

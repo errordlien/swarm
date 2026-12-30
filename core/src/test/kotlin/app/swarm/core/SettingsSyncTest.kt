@@ -326,6 +326,15 @@ class SettingsSyncTest {
         phone.signIn(); phone.unlock()
         eventually("three") { phone.settings.instructions == "Three." }
         pc.until("out too, or changed") { it.settings.hive == null || it.settings.instructions == "Three." }
+
+        // And changed while signed out.
+        dead = true
+        phone.until("signed out again") { it.settings.hive == null }
+        phone.swarm.setInstructions("Four.")
+        dead = false
+        phone.signIn(); phone.unlock()
+        eventually("four is stored") { phone.settings.hive?.seen?.get("instructions")?.print == fingerprint(JsonPrimitive("Four.")) }
+        assertEquals("Four.", phone.settings.instructions)
     }
 
     @Test fun `waits when the server can't be trusted to answer`() = runBlocking {

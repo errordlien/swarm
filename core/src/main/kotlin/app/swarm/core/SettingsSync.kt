@@ -185,11 +185,16 @@ internal class SettingsSync(
     /** The signed-in account, for checking devices. */
     fun signedInAccount(): MatrixAccount = account ?: throw ChatException("Sign in with Matrix first.")
 
-    fun start() {
+    /** Once, with what was just read from the disk. */
+    fun loaded() {
+        // Only half of it was saved last time, so what's here can't be told from a change. The account's is right.
+        if (mutable.value.settings.keysPrint != keysPrint(secrets)) mutable.update { it.copy(settings = it.settings.copy(hive = it.settings.hive?.forgetSealed(), paused = it.settings.paused?.forgetSealed())) }
+        start()
+    }
+
+    private fun start() {
         val account = account
         if (account == null || copy?.userId != account.userId) return
-        // Only half of it was saved last time, so what's here can't be told from a change. The account's is right.
-        if (mutable.value.settings.keysPrint != keysPrint(secrets)) edit { it.forgetSealed() }
         job?.cancel()
         val run = Any()
         this.run = run
