@@ -33,7 +33,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -126,14 +125,14 @@ class SwarmController(
     private val unsaved: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val disk = Mutex()
 
-    private val signIn = SignIn(OkHttpClient(), { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
+    private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
-    private val matrix = Matrix(OkHttpClient())
+    private val matrix = Matrix(baseHttp)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()
-    private val serverChats = ServerChats(mutable, sync, store, scope, OkHttpClient(), now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }, second)
+    private val serverChats = ServerChats(mutable, sync, store, scope, baseHttp, now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }, second)
     @Volatile private var closing = false
     @Volatile private var keysUnreadable = false
 
@@ -153,7 +152,7 @@ class SwarmController(
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
-                account.start()
+                account.loaded()
                 serverChats.start()
                 // Even with no devices left, so it ends rather than waiting for good.
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
@@ -401,7 +400,7 @@ class SwarmController(
     fun deleteNotes(ids: Collection<String>) = note(ids.map { NoteChange(it, null) })
 
     fun useMemory(on: Boolean) {
-        mutable.update { it.copy(settings = it.settings.copy(memory = on)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(memory = on)) } }
         saveSettings()
     }
 
@@ -815,7 +814,7 @@ class SwarmController(
     // Settings
 
     fun setInstructions(text: String) {
-        mutable.update { it.copy(settings = it.settings.copy(instructions = text)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(instructions = text)) } }
         saveSettings()
     }
 
@@ -989,7 +988,7 @@ class SwarmController(
     }
 
     fun setTheme(theme: String?) {
-        mutable.update { it.copy(settings = it.settings.copy(theme = theme)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(theme = theme)) } }
         saveSettings()
     }
 
@@ -1045,7 +1044,7 @@ class SwarmController(
     }
 
     fun switchServer(id: String, on: Boolean) {
-        mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(on = on) else it })) }
+        account.whole { mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(on = on) else it })) } }
         saveSettings()
     }
 
@@ -1061,7 +1060,7 @@ class SwarmController(
     }
 
     fun allowWebPages(on: Boolean) {
-        mutable.update { it.copy(settings = it.settings.copy(webPages = on)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(webPages = on)) } }
         saveSettings()
     }
 

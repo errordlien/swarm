@@ -65,11 +65,32 @@ private class Place(private val folder: Path) {
     private fun resolve(typed: String): Path {
         val root = try { folder.toRealPath() } catch (e: IOException) { throw ChatException("The working folder isn't there any more.", e) }
         val path = try { root.resolve(typed).normalize() } catch (e: InvalidPathException) { throw ChatException("\"$typed\" isn't a valid path.", e) }
+        // Before anything looks at the disk.
+        if (leaves(path, root)) throw ChatException("\"$typed\" is outside the working folder.")
         var known = path
         while (!Files.exists(known) && !Files.isSymbolicLink(known)) known = known.parent ?: break
         val real = try { known.toRealPath() } catch (e: IOException) { throw ChatException("\"$typed\" is a broken link.", e) }
-        if (!path.startsWith(root) || !real.startsWith(root)) throw ChatException("\"$typed\" is outside the working folder.")
+        if (!real.startsWith(root)) throw ChatException("\"$typed\" is outside the working folder.")
         return path
+    }
+
+    /**
+     * Whether [path], or a link on the way to it, points out of [root], going
+     * only by what it says. Just looking at a network address makes Windows
+     * contact that computer, so following it to find out would be too late.
+     */
+    private fun leaves(path: Path, root: Path, links: Int = 0): Boolean {
+        if (!path.startsWith(root) || links > MAX_LINKS) return true
+        var at = root
+        for (part in root.relativize(path)) {
+            at = at.resolve(part)
+            if (!Files.isSymbolicLink(at)) continue
+            val typed = folder.toAbsolutePath().normalize()
+            val to = at.parent.resolve(Files.readSymbolicLink(at)).normalize().let { if (it.startsWith(typed)) root.resolve(typed.relativize(it)).normalize() else it }
+            if (leaves(to, root, links + 1)) return true
+            at = to
+        }
+        return false
     }
 
     private fun name(path: Path) = folder.toRealPath().relativize(path).toString().replace('\\', '/')
@@ -86,7 +107,9 @@ private class Place(private val folder: Path) {
         val typed = args.optional("path") ?: "."
         val dir = resolve(typed)
         if (!Files.isDirectory(dir)) throw ChatException("There's no folder \"$typed\".")
-        val names = Files.newDirectoryStream(dir).use { all -> all.map { it.fileName.toString() + if (Files.isDirectory(it)) "/" else "" } }.sorted()
+        val root = folder.toRealPath()
+        val real = dir.toRealPath()
+        val names = Files.newDirectoryStream(real).use { all -> all.map { it.fileName.toString() + if (!leaves(it, root) && Files.isDirectory(it)) "/" else "" } }.sorted()
         if (names.isEmpty()) return ToolResult("The folder is empty.")
         return ToolResult(names.take(MAX_LIST).joinToString("\n") + if (names.size > MAX_LIST) "\n[${names.size - MAX_LIST} more]" else "")
     }
@@ -111,6 +134,7 @@ private class Place(private val folder: Path) {
         fun look(at: Path) {
             if (hits.size >= MAX_HITS || Thread.currentThread().isInterrupted) return
             // Links and Windows junctions can lead out of the folder, or round in circles.
+            if (Files.isSymbolicLink(at) && leaves(at, root)) return
             val real = runCatching { at.toRealPath() }.getOrNull() ?: return
             if (!real.startsWith(root) || !seen.add(real)) return
             if (Files.isDirectory(real)) {
@@ -182,6 +206,7 @@ private class Place(private val folder: Path) {
         const val MAX_LINES = 2000
         const val MAX_TEXT = 28_000
         const val MAX_HITS = 100
+        const val MAX_LINKS = 20
         val SKIPPED = setOf(".git", "node_modules", ".gradle", "build", "target", "__pycache__", ".venv")
     }
 }

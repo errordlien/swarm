@@ -130,12 +130,20 @@ uses it, and to a linked device when you pick a model there. If you sign in with
 Matrix, settings go to your homeserver as described above, and so do encrypted chats if
 you turn that on.
 
+Web connections use post-quantum key exchange where the server has it. The link
+between devices doesn't yet, because iroh leaves it off.
+
+On Windows everything is in `%LOCALAPPDATA%\SwarmData`.
+
 ## Releases
 
 Every merge to `main` publishes the nightly release. The APK is signed with the
 key in the repository secret `SWARM_SIGNING_KEY`: a PKCS12 file as base64, alias
 `swarm`, password `swarm-release`. Keep a copy somewhere safe. Without it, updates
 stop installing over the app.
+
+New versions of libraries are tested and merged by themselves: see
+[docs/UPDATES.md](docs/UPDATES.md).
 
 ## Building
 

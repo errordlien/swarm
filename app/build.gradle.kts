@@ -69,6 +69,8 @@ dependencies {
     implementation(project(":core"))
     // The encrypted line between linked devices.
     implementation(libs.iroh.android)
+    // Post-quantum key exchange for everything else.
+    implementation(libs.conscrypt.android)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)

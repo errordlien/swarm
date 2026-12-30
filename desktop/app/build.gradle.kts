@@ -20,6 +20,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.swing)
     // The encrypted line between linked devices.
     implementation(libs.iroh)
+    // Post-quantum key exchange for everything else.
+    implementation(libs.conscrypt.openjdk)
     // DPAPI, which encrypts API keys for the signed-in Windows user.
     implementation(libs.jna.platform)
     testImplementation(libs.junit)

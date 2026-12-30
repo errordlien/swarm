@@ -47,7 +47,8 @@ private const val MODERN = "2026-07-28"
 private const val HANDSHAKE = "2025-11-25"
 
 /** Speaks MCP over HTTP, both the 2026 version and the ones before it that start with a handshake. */
-internal class McpClient(private val http: OkHttpClient) {
+internal class McpClient(http: OkHttpClient) {
+    private val http = http.newBuilder().stayPut().build()
     private val ids = AtomicLong()
 
     private class Answer(val status: Int, val message: JsonObject?, val sessionId: String?) {
@@ -150,14 +151,14 @@ internal class McpClient(private val http: OkHttpClient) {
         val message = when {
             id == null -> null
             response.body.contentType()?.subtype == "event-stream" -> readStream(response, id)
-            else -> parse(response.body.string()) as? JsonObject
+            else -> parse(response.source(MAX_ANSWER).readUtf8()) as? JsonObject
         }
         Answer(response.code, message, response.header("Mcp-Session-Id"))
     }
 
     /** Skips progress notes until the answer to [id] comes. */
     private fun readStream(response: Response, id: Long): JsonObject? {
-        val source = response.body.source()
+        val source = response.source(MAX_ANSWER)
         val data = StringBuilder()
         while (true) {
             val line = source.readUtf8Line()
@@ -185,6 +186,7 @@ internal class McpClient(private val http: OkHttpClient) {
     internal companion object {
         private const val META = "io.modelcontextprotocol"
         private const val MAX_PAGES = 20
+        private const val MAX_ANSWER = 32L * 1024 * 1024
         private val CLIENT = buildJsonObject { put("name", "Swarm"); put("version", "0.1") }
         private val TOKEN = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
         private val HEADER_TYPES = setOf("string", "integer", "boolean")

@@ -128,7 +128,7 @@ class ServerChatsTest {
         override fun write(text: String) { this.text = text }
     }
 
-    private inner class Device(name: String, val clock: AtomicLong = AtomicLong(1_000_000)) {
+    private inner class Device(name: String, val clock: AtomicLong = AtomicLong(1_000_000), private val second: Long = 20) {
         val secrets = Secrets()
         val store = ChatStore(folder.newFolder(name))
         private var scope = scope()
@@ -136,7 +136,7 @@ class ServerChatsTest {
         private var opened: SwarmController? = null
         val swarm get() = opened ?: open().also { opened = it }
         private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
-        private fun open() = SwarmController(store, secrets, scope, now = clock::incrementAndGet, second = 20)
+        private fun open() = SwarmController(store, secrets, scope, now = clock::incrementAndGet, second = second)
         val state get() = swarm.state.value
 
         fun stop() = scope.cancel()
@@ -408,7 +408,8 @@ class ServerChatsTest {
     }
 
     @Test fun `says the last word before closing, and clears out after starting over`() = runBlocking {
-        val pc = Device("pc")
+        // Closing waits three of these at most, which has to be enough on a busy machine.
+        val pc = Device("pc", second = 300)
         pc.store.saveChat(chat("a", "x"))
         val old = "ada " + ChatVault(SettingsKey(ByteArray(32)), "@ada:example.org").name('c', "x")
         items[old] = "o" to ByteArray(50) { 1 }
@@ -419,7 +420,7 @@ class ServerChatsTest {
         pc.swarm.unlockSettings(recovery, true)
         pc.on()
         eventually("old ones are gone") { old !in items.keys && items.keys.any { " c-" in it } }
-        delay(300)
+        delay(1_500)
         val name = items.keys.single { " c-" in it }
         val tag = items.getValue(name).first
         pc.swarm.rename("a", "Last thing")

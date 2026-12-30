@@ -48,8 +48,27 @@ internal fun schema(vararg fields: Triple<String, String, String>): JsonObject =
 
 /** A call's arguments for the person to read: names and plain values, or the raw text if it isn't JSON. */
 fun toolArguments(json: String): List<Pair<String, String>> {
-    val all = parse(json) as? JsonObject ?: return listOf("Arguments" to json)
-    return all.map { (name, value) -> name.replace('_', ' ').replaceFirstChar { it.uppercase() } to ((value as? JsonPrimitive)?.content ?: value.toString()) }
+    val all = parse(json) as? JsonObject ?: return listOf("Arguments" to visible(json))
+    return all.map { (name, value) -> visible(name).replace('_', ' ').replaceFirstChar { it.uppercase() } to visible((value as? JsonPrimitive)?.content ?: value.toString()) }
+}
+
+/** Look like nothing, though Unicode doesn't call them invisible. */
+private val BLANKS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
+
+/** Shows characters that hide, or that change the order others appear in, so what the person reads is what will be used. */
+internal fun visible(text: String): String = buildString {
+    var before = 0
+    text.replace("\r\n", "\n").codePoints().forEach { c ->
+        // Joins emoji, and letters in some languages.
+        val joins = (c == 0x200C || c == 0x200D) && before > 0x7F
+        val hides = c in BLANKS || when (Character.getType(c).toByte()) {
+            Character.CONTROL -> c != '\n'.code && c != '\t'.code
+            Character.FORMAT, Character.SURROGATE, Character.PRIVATE_USE, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> !joins
+            else -> false
+        }
+        if (hides) append("⟨U+%04X⟩".format(c)) else appendCodePoint(c)
+        before = c
+    }
 }
 
 /** Too much output would crowd out the chat, so keep both ends. */

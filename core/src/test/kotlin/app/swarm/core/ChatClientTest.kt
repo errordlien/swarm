@@ -56,6 +56,33 @@ class ChatClientTest {
         assertEquals("/v1/chat/completions", sent.url.encodedPath)
     }
 
+    @Test fun `follows a move on the same server, but takes nothing elsewhere`() {
+        fun moved(code: Int, to: String) = server.enqueue(MockResponse.Builder().code(code).setHeader("Location", to).build())
+        moved(307, "/v2/chat/completions?a=b")
+        reply("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        assertEquals(ChatEvent.Text("Hi"), chat().first())
+        server.takeRequest()
+        val again = server.takeRequest()
+        assertEquals("POST", again.method)
+        assertEquals("Bearer sk-1", again.headers["Authorization"])
+        MockWebServer().use { other ->
+            other.start()
+            moved(308, other.url("/take?key=1").toString())
+            assertTrue(error().contains("has moved to ${other.url("/take")}."))
+            assertEquals(0, other.requestCount)
+        }
+        repeat(6) { moved(307, "/v1/chat/completions") }
+        assertTrue(error().contains("has moved"))
+    }
+
+    @Test fun `stops reading an answer that never ends`() {
+        val call = okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/")).build())
+        reply("x".repeat(100_000))
+        call.execute().use { response ->
+            try { response.source(50_000).readUtf8(); fail("expected an error") } catch (e: ChatException) { assertTrue(e.message!!.contains("too long")) }
+        }
+    }
+
     @Test fun `accepts a server that doesn't stream`() {
         reply("{\n \"choices\":[{\"message\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]\n}")
         assertEquals(listOf(ChatEvent.Text("Hi"), ChatEvent.Finished("stop")), chat())

@@ -34,8 +34,9 @@ internal class SignedOutException(message: String) : ChatException(message)
 
 /** The little of Matrix that settings need. No rooms, and nothing encrypted for other people. */
 internal class Matrix(http: OkHttpClient) {
-    private val http = http.newBuilder().readTimeout(75, TimeUnit.SECONDS).build()
-    private val quick = http.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+    private val http = http.newBuilder().readTimeout(75, TimeUnit.SECONDS).stayPut().build()
+    /** For finding the server, which may be somewhere else, but never from an encrypted address to one that isn't. */
+    private val quick = http.newBuilder().followSslRedirects(false).connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
 
     private class Answer(val status: Int, val body: JsonObject?) {
         val code = body?.text("errcode")

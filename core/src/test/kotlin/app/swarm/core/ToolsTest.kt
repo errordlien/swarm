@@ -61,6 +61,43 @@ class ToolsTest {
         outside.deleteRecursively()
     }
 
+    @Test fun `never looks at a network address, even through a link`() {
+        // Looking is what makes Windows contact the other computer, so this counts on it being refused by name alone.
+        // Elsewhere, backslashes are just part of a name.
+        listOfNotNull("\\\\192.0.2.1\\share\\x".takeIf { windows }, "//192.0.2.1/share/x").forEach { path ->
+            listOf("read_file", "list_folder").forEach { assertTrue(path, run(it, "path" to path).failed) }
+            assertTrue(path, run("search_files", "text" to "x", "path" to path).failed)
+        }
+        val root = folder.root.toPath()
+        fun link(name: String, to: String) = Files.createSymbolicLink(root.resolve(name), java.nio.file.Path.of(to))
+        val away = if (windows) "\\\\192.0.2.1\\share" else "/nowhere/share"
+        assumeTrue("Windows may not allow links", runCatching { link("away", away) }.isSuccess)
+        link("hop", "away")
+        link("round", "round")
+        val began = System.nanoTime()
+        // A link to nowhere is "broken" once followed. "Outside" shows it wasn't.
+        listOf("away", "away/x", "hop", "hop/x").forEach { assertTrue(it, run("read_file", "path" to it).text.contains("outside")) }
+        assertTrue(run("read_file", "path" to "round").failed)
+        assertEquals("away\nhop\nround", run("list_folder").text)
+        assertEquals("Nothing found.", run("search_files", "text" to "x").text)
+        assertTrue((System.nanoTime() - began) / 1e9 < 5)
+        // Links that stay inside work, however they're written.
+        run("write_file", "path" to "real/a.txt", "content" to "hello")
+        link("near", "real")
+        link("full", folder.root.resolve("real").path)
+        assertEquals("hello\n", run("read_file", "path" to "near/a.txt").text)
+        assertEquals("hello\n", run("read_file", "path" to "full/a.txt").text)
+        assertTrue("near/" in run("list_folder").text)
+    }
+
+    @Test fun `shows what hides in a tool's arguments`() {
+        fun shown(text: String) = toolArguments(JsonObject(mapOf("command" to JsonPrimitive(text))).toString()).single()
+        assertEquals("Command" to "echo ⟨U+202E⟩hi⟨U+200B⟩⟨U+3164⟩ ⟨U+000D⟩x⟨U+E0041⟩", shown("echo \u202Ehi\u200B\u3164 \rx\uDB40\uDC41"))
+        val fine = "a\tb\nhéllo 👩\u200D💻 日本"
+        assertEquals("Command" to fine, shown(fine))
+        assertEquals("Command" to "a\nb", shown("a\r\nb"))
+    }
+
     @Test fun `search doesn't follow a Windows junction out`() {
         assumeTrue(windows)
         val outside = Files.createTempDirectory("outside").toFile()
@@ -88,13 +125,14 @@ class ToolsTest {
     @Test fun `stops commands that take too long or are cancelled`() = runBlocking {
         val slow = if (windows) "Write-Output start; Start-Sleep 60" else "echo start; sleep 60 & wait"
         val began = System.nanoTime()
-        val late = run("run_command", "command" to slow, "timeout_seconds" to if (windows) "8" else "1")
+        // PowerShell alone can take more than 8 seconds to start while the installer is being built next to it.
+        val late = run("run_command", "command" to slow, "timeout_seconds" to if (windows) "20" else "1")
         assertTrue(late.text, late.failed && late.text.startsWith("start") && "Stopped" in late.text)
         val job = async { runCommand(folder.root, slow, 60) }
         delay(500)
         job.cancelAndJoin()
         assertTrue(job.getCompletionExceptionOrNull() is CancellationException)
-        assertTrue((System.nanoTime() - began) / 1e9 < 30)
+        assertTrue((System.nanoTime() - began) / 1e9 < 45)
     }
 
     @Test fun `turns a web page into text and never follows it elsewhere`() = runBlocking {

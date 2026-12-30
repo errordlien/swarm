@@ -23,7 +23,18 @@ import java.io.RandomAccessFile
 import javax.swing.JOptionPane
 import kotlin.system.exitProcess
 
-private val dataDir: File = (System.getenv("APPDATA")?.let(::File) ?: File(System.getProperty("user.home"), ".local/share")).resolve("Swarm")
+/**
+ * Where chats and keys are kept. It used to be in Windows' roaming folder [old],
+ * which work and school networks copy to a server, so it's moved from there.
+ * If it can't be, it stays where it is.
+ */
+internal fun dataFolder(old: File?, new: File): File = if (old == null || new.exists() || !old.exists() || old.renameTo(new)) new else old
+
+private val dataDir: File = run {
+    // Not "Swarm", which is where the installer puts the app itself.
+    val local = System.getenv("LOCALAPPDATA") ?: return@run File(System.getProperty("user.home"), ".local/share/Swarm")
+    dataFolder(System.getenv("APPDATA")?.let { File(it, "Swarm") }, File(local, "SwarmData"))
+}
 
 fun main() {
     dataDir.mkdirs()
