@@ -48,7 +48,7 @@ $apps = @(
     }
 )
 
-$made = foreach ($app in $apps) {
+$lines = foreach ($app in $apps) {
     $body = @{
         displayName = $app.name
         signInAudience = $app.audience
@@ -69,8 +69,8 @@ $made = foreach ($app in $apps) {
     } else {
         $id = (Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/applications' -Body $json -ContentType 'application/json' -OutputType PSObject).appId
     }
-    [pscustomobject]@{ App = $app.name; Setting = $app.key; Id = $id }
+    "$($app.key) = $id"
 }
 Disconnect-MgGraph | Out-Null
 Write-Host "`nDone. These ids aren't secret. Send them to Claude to put in Swarm:"
-$made | Format-Table -AutoSize
+$lines | ForEach-Object { Write-Host $_ }
