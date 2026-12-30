@@ -125,7 +125,15 @@ data class Conversation(
     val model: ModelRef? = null,
     /** The folder the AI may work in, on the device its model runs on. */
     val folder: String? = null,
+    /** When the version shown, model or folder last changed. See [changed]. */
+    val changedAt: Long = 0,
+    /** When the person last renamed it. */
+    val titledAt: Long = 0,
 ) {
+    val changed: Long get() = maxOf(changedAt, updatedAt)
+    /** A reply is still arriving. */
+    val busy: Boolean get() = messages.any { it.state == MessageState.STREAMING }
+
     /** The version being shown, first message to last. */
     fun path(leaf: String? = leafId): List<Message> {
         val byId = messages.associateBy { it.id }
@@ -180,4 +188,11 @@ data class Settings(
     val sharedFolders: List<String> = emptyList(),
     /** Replies stopped here that a linked device hasn't been told about yet: message to device. */
     val unsentStops: Map<String, String> = emptyMap(),
+    /**
+     * Chats that were deleted, with the start of each message's id. Linked
+     * devices delete them too, unless theirs has a message that isn't here.
+     */
+    val deleted: Map<String, Set<String>> = emptyMap(),
+    /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
+    val pickedFolders: Set<String>? = null,
 )

@@ -98,6 +98,8 @@ class ChatStore(private val dir: File) {
         return Attachment(id, name, mime, bytes.size.toLong(), kind)
     }
 
+    fun hasFile(id: String): Boolean = HASH.matches(id) && File(files, id).isFile
+
     /** Null when the file is gone. */
     fun readFile(id: String): ByteArray? = File(files, id).takeIf { HASH.matches(id) && it.isFile }?.readBytes()
 

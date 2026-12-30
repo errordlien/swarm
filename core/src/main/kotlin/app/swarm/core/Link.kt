@@ -46,6 +46,8 @@ data class Device(
     val offers: List<Offer> = emptyList(),
     /** Folders there that linked devices may work in. */
     val folders: List<String> = emptyList(),
+    /** Keep the same chats on both. Off for links from before this existed, as nobody agreed to it then. */
+    val chats: Boolean = false,
 )
 
 /** What one device asks another. Each goes on its own stream. */
@@ -59,6 +61,12 @@ internal sealed interface Ask {
     @Serializable data class Follow(val messageId: String) : Ask
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
+    /** Get both devices' chats the same. This is a fingerprint of each one here. */
+    @Serializable data class Compare(val chats: Map<String, String>) : Ask
+    /** The end of a comparison: these were deleted here. */
+    @Serializable data class Buried(val chats: Map<String, Set<String>>) : Ask
+    /** A file attached to a chat both have. */
+    @Serializable data class File(val id: String) : Ask
 }
 
 @Serializable
@@ -70,6 +78,8 @@ internal sealed interface Told {
     @Serializable data class Now(val message: Message) : Told
     /** Added to the end since the last [Now] or [More]. */
     @Serializable data class More(val text: String, val reasoning: String) : Told
+    /** This many chats come next, one frame each. Then it wants these back, the same way. The [deleted] ones are gone there. */
+    @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>) : Told
     @Serializable data object Ok : Told
     /** Asking again won't help. */
     @Serializable data class No(val reason: String) : Told
@@ -127,6 +137,9 @@ class UnreachableException(cause: Throwable? = null) : ChatException("Can't reac
  * anything when not. [serve] answers one question from the device it names.
  */
 internal class Link(private val secret: ByteArray, private val network: Network, private val serve: suspend (String, Wire) -> Unit) {
+    /** What other devices know this one by. */
+    val id: String = SecretKey.fromBytes(secret).public().toString()
+
     private val scope = CoroutineScope(SupervisorJob())
     private val opening = Mutex()
     @Volatile private var endpoint: Endpoint? = null

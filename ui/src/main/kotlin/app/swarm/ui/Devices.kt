@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -21,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Device
 import app.swarm.core.SwarmController
@@ -52,11 +55,11 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
     LaunchedEffect(Unit) { swarm.refreshDevices() }
 
     Text("Devices", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-    Text("Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Swarm has to be open there.", color = quiet)
+    Text("Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Chats are kept the same on both. Swarm has to be open on both for that.", color = quiet)
     OutlinedTextField(name, { name = it; swarm.nameDevice(it) }, Modifier.fillMaxWidth(), label = { Text("This device's name") }, singleLine = true)
     state.settings.devices.forEach { device ->
         Card(Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(device.name, style = MaterialTheme.typography.titleSmall)
                     val count = device.offers.sumOf { it.models.size }
@@ -64,6 +67,13 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
                     Text("$status, $count ${if (count == 1) "model" else "models"}", style = MaterialTheme.typography.bodySmall, color = quiet)
                 }
                 IconButton({ unlinking = device }) { Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }
+            }
+            Row(
+                Modifier.fillMaxWidth().toggleable(device.chats, role = Role.Switch) { swarm.syncChats(device.id, it) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Same chats on both", Modifier.weight(1f))
+                Switch(device.chats, null)
             }
         }
     }
@@ -93,7 +103,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
         AlertDialog(
             onDismissRequest = { unlinking = null },
             title = { Text("Unlink ${device.name}?") },
-            text = { Text("The two devices won't be able to use each other's models or folders until you link them again. Your chats stay.") },
+            text = { Text("The two devices won't be able to share chats, models or folders until you link them again. Chats already on each one stay.") },
             confirmButton = { TextButton({ swarm.unlink(device.id); unlinking = null }) { Text("Unlink", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ unlinking = null }) { Text("Cancel") } },
         )
@@ -108,7 +118,7 @@ private fun LinkDialog(code: String?, swarm: SwarmController, platform: Platform
         title = { Text("Link a device") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Scan this with your phone's camera, with Swarm installed there. It works once, for ten minutes. Anyone who has it can use this device's models, so don't share it.")
+                Text("Scan this with your phone's camera, with Swarm installed there. It works once, for ten minutes. Anyone who has it can read your chats and use this device's models, so don't share it.")
                 if (code == null) CircularProgressIndicator() else {
                     QrCode(code)
                     TextButton({ platform.copy(code) }) { Text("Copy the code instead") }
@@ -142,7 +152,7 @@ fun InvitationDialog(swarm: SwarmController) {
     AlertDialog(
         onDismissRequest = swarm::declineInvitation,
         title = { Text("Link with this device?") },
-        text = { Text("Only say yes if you just scanned or copied this code from your own device. Linked devices can use each other's models and the folders you allow.") },
+        text = { Text("Only say yes if you just scanned or copied this code from your own device. Linked devices share your chats, each other's models and the folders you allow.") },
         confirmButton = { TextButton(swarm::acceptInvitation) { Text("Link") } },
         dismissButton = { TextButton(swarm::declineInvitation) { Text("Cancel") } },
     )

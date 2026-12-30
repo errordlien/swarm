@@ -69,7 +69,14 @@ data class SwarmState(
     }
     /** The linked device the picked model runs on, or null for this one. */
     val device: Device? get() = model?.device?.let { id -> settings.devices.firstOrNull { it.id == id } }
-    val folder: String? get() = if (openId == null) draftFolder else open?.folder
+    val folder: String? get() = if (openId == null) draftFolder else open?.let { allowed(it.folder, model?.device) }
+
+    /** [folder], if the AI may work there. A chat from a linked device can name one that nobody allowed. */
+    fun allowed(folder: String?, device: String?): String? = folder?.takeIf {
+        if (device == null) it in settings.pickedFolders.orEmpty() || it in settings.sharedFolders
+        else settings.devices.any { d -> d.id == device && it in d.folders }
+    }
+
     val list: List<Conversation> get() = chats.values.sortedByDescending { it.updatedAt }
     val replying: Boolean get() = open?.messages?.any { it.state == MessageState.STREAMING } == true
 }
@@ -97,7 +104,8 @@ class SwarmController(
 
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
-    private val links = Links()
+    private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
+    private val links: Links = Links()
     @Volatile private var closing = false
     @Volatile private var keysUnreadable = false
 
@@ -105,8 +113,11 @@ class SwarmController(
         scope.launch(Dispatchers.IO) {
             disk.withLock {
                 var problem: String? = null
-                val settings = store.loadSettings()
                 val chats = store.loadChats()
+                val settings = store.loadSettings().let { s ->
+                    // Before chats were synced, every folder in one was picked here.
+                    if (s.pickedFolders != null) s else s.copy(pickedFolders = chats.filter { it.model?.device == null }.mapNotNull { it.folder }.toSet())
+                }
                 if (store.unreadable > 0) problem = "Some saved chats or settings couldn't be read. They're still on this device, but not shown."
                 runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }
                     .onSuccess { it?.let(keys::putAll) }
@@ -124,21 +135,25 @@ class SwarmController(
 
     fun open(id: String?, messageId: String? = null) {
         mutable.update { s ->
-            val chat = id?.let(s.chats::get)
-            val shown = if (chat != null && messageId != null && chat.path().none { it.id == messageId }) chat.showing(messageId) else chat
-            s.copy(openId = chat?.id, draftModel = null, draftFolder = null, chats = if (shown != null) s.chats + (shown.id to shown) else s.chats)
+            s.copy(openId = id?.takeIf(s.chats::containsKey), draftModel = null, draftFolder = null)
         }
+        if (id != null && messageId != null && state.value.open?.path().orEmpty().none { it.id == messageId }) change(id) { it.showing(messageId) }
     }
 
     fun rename(id: String, title: String) {
         val clean = title.trim().ifEmpty { return }
-        change(id) { it.copy(title = clean) }
+        change(id) { it.copy(title = clean, titledAt = maxOf(now(), it.titledAt + 1)) }
     }
 
     fun delete(id: String) {
         halt(id)
-        mutable.update { it.copy(chats = it.chats - id, openId = it.openId.takeIf { open -> open != id }) }
-        scope.launch { guarded { store.deleteChat(id) } }
+        mutable.update { s ->
+            val chat = s.chats[id] ?: return@update s
+            s.copy(chats = s.chats - id, openId = s.openId.takeIf { it != id }, settings = s.settings.copy(deleted = s.settings.deleted + (id to s.settings.deleted[id].orEmpty() + ChatSync.marks(chat))))
+        }
+        scope.launch { keep(id) }
+        saveSettings()
+        links.changed()
     }
 
     fun pickModel(ref: ModelRef) {
@@ -152,6 +167,10 @@ class SwarmController(
     /** Lets the AI work in [folder] in this chat, or stops it with null. */
     fun workIn(folder: String?) {
         val id = state.value.openId
+        if (folder != null && state.value.model?.device == null) {
+            mutable.update { it.copy(settings = it.settings.copy(pickedFolders = it.settings.pickedFolders.orEmpty() + folder)) }
+            saveSettings()
+        }
         if (id == null) mutable.update { it.copy(draftFolder = folder) } else change(id) { it.copy(folder = folder) }
     }
 
@@ -229,17 +248,18 @@ class SwarmController(
             createdAt = at + 1, state = MessageState.STREAMING,
         )
         val started = chat.copy(
-            messages = chat.messages + listOfNotNull(message, reply), leafId = reply.id, updatedAt = at, model = model,
+            messages = chat.messages + listOfNotNull(message, reply), leafId = reply.id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1), model = model,
         )
         val history = started.path(reply.parentId)
+        val folder = state.value.allowed(started.folder, model.device)
         mutable.update { it.copy(chats = it.chats + (started.id to started), openId = started.id, draftModel = null, draftFolder = null) }
         if (model.device != null) {
-            start(started.id, reply) { links.follow(started.id, reply, handover(started, model, settings.instructions, reply, history)) }
+            start(started.id, reply) { links.bring(history); links.follow(started.id, reply, handover(started.copy(folder = folder), model, settings.instructions, reply, history)) }
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(started.id, started.folder, reply, provider!!, keys[provider.id], model, history, settings.instructions)
-        start(started.id, reply) { engine.reply(work, { save(started.id) }) { show(started.id, it) } }
+        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, settings.instructions)
+        start(started.id, reply) { links.bring(history); engine.reply(work, { save(started.id) }) { show(started.id, it) } }
         return true
     }
 
@@ -258,6 +278,7 @@ class SwarmController(
                 s.copy(chats = s.chats + (chatId to current.replace(left.stopped("Stopped."))))
             }
             scope.launch { save(chatId) }
+            links.changed()
         }
         job.start()
     }
@@ -292,6 +313,9 @@ class SwarmController(
     /** For Android, which doesn't tell the network code itself. */
     fun networkChanged() = links.networkChanged()
 
+    /** Whether to keep the same chats here and on that device. */
+    fun syncChats(device: String, on: Boolean) = links.syncChats(device, on)
+
     val deviceName: String get() = state.value.settings.deviceName.ifBlank { usualName }
 
     fun nameDevice(name: String) {
@@ -310,6 +334,10 @@ class SwarmController(
         private var link: Link? = null
         /** The secret in the code on screen, and when it stops working. */
         @Volatile private var open: Pair<String, Long>? = null
+        /** Devices about to swap chats, and a lock each so it's one swap at a time. */
+        private val waiting: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        private val turns = ConcurrentHashMap<String, Mutex>()
+        private val fetching = Mutex()
 
         fun launch(action: suspend () -> Unit) {
             scope.launch { try { action() } catch (e: ChatException) { alert(e.message!!) } }
@@ -342,7 +370,7 @@ class SwarmController(
                     val right = now != null && now() < now.second && MessageDigest.isEqual(now.first.encodeToByteArray(), ask.secret.encodeToByteArray())
                     if (!right) return wire.send(Told.No("That code has expired. Show a new one."))
                     endInvite()
-                    add(Device(from, ask.name.take(60), ask.ticket))
+                    add(Device(from, ask.name.take(60), ask.ticket, chats = true))
                     wire.send(host.hi(deviceName))
                     alert("Linked with ${ask.name.take(60)}.")
                     launch { hello(from) }
@@ -354,13 +382,22 @@ class SwarmController(
                     mutable.update { it.copy(reached = it.reached + (from to true)) }
                     wire.send(host.hi(deviceName))
                 }
+                ask is Ask.Compare || ask is Ask.File -> {
+                    val shared = { device(from)?.chats == true }
+                    if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
+                    if (ask is Ask.Compare) sync.serve(link().id, ask, wire, shared)
+                    if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
+                }
                 else -> host.serve(from, ask, wire)
             }
         }
 
-        /** Only linking adds a device. */
+        /** Only linking adds a device. Linking it again leaves the choice about chats as it was. */
         private fun add(device: Device) {
-            mutable.update { s -> s.copy(settings = s.settings.copy(devices = s.settings.devices.filter { it.id != device.id } + device)) }
+            mutable.update { s ->
+                val before = s.settings.devices.firstOrNull { it.id == device.id }
+                s.copy(settings = s.settings.copy(devices = s.settings.devices - setOfNotNull(before) + device.copy(chats = before?.chats ?: device.chats)))
+            }
             saveSettings()
         }
 
@@ -411,7 +448,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -439,7 +476,72 @@ class SwarmController(
             if (hi != null) {
                 edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders) }
                 sendStops()
+                sync(id)
             }
+        }
+
+        fun syncChats(id: String, on: Boolean) {
+            edit(id) { it.copy(chats = on) }
+            if (on) sync(id)
+        }
+
+        /** Something in the chats is different, so the other devices should hear. */
+        fun changed() = state.value.settings.devices.forEach { sync(it.id) }
+
+        /** Swaps chats with a device soon. Changes meanwhile go along, or start another round. */
+        private fun sync(id: String) {
+            if (closing || device(id)?.chats != true || !waiting.add(id)) return
+            scope.launch {
+                delay(SYNC_PAUSE_MS)
+                turns.computeIfAbsent(id) { Mutex() }.withLock {
+                    waiting -= id
+                    for (pause in listOf(5_000L, 30_000L, 120_000L, 0L)) {
+                        try {
+                            val device = device(id)?.takeIf { it.chats } ?: return@withLock
+                            val link = link()
+                            link.call(id, device.ticket) { wire -> sync.ask(link.id, wire) { device(id)?.chats == true } }
+                            mutable.update { it.copy(reached = it.reached + (id to true)) }
+                            withContext(Dispatchers.IO) { sync.missingFiles() }.forEach { file ->
+                                // One that won't come mustn't hold up the rest.
+                                try { fetch(id, file) } catch (e: Exception) { if (stopped(e) || e is UnreachableException) throw e }
+                            }
+                            return@withLock
+                        } catch (e: UnreachableException) {
+                            // It says hello when it's back. These tries are for a brief drop with both of them open.
+                            mutable.update { it.copy(reached = it.reached + (id to false)) }
+                            // A newer round takes over, so a device that's back doesn't sit this out.
+                            withTimeoutOrNull(pause) { while (id !in waiting) delay(200) }
+                            if (id in waiting) return@withLock
+                        } catch (e: Exception) {
+                            if (stopped(e)) throw e
+                            // Sharing chats is off over there, or it runs an older Swarm.
+                            return@withLock
+                        }
+                    }
+                }
+            }
+        }
+
+        /** One at a time, so two askers don't both download it. */
+        private suspend fun fetch(id: String, file: String): ByteArray? = fetching.withLock {
+            withContext(Dispatchers.IO) { store.readFile(file) }?.let { return it }
+            val device = device(id)?.takeIf { it.chats } ?: return null
+            val bytes = link().call(id, device.ticket) { wire ->
+                wire.send(Ask.File(file))
+                wire.end()
+                if (wire.told() == Told.Ok) wire.read(MAX_FILE.toInt()) else null
+            } ?: return null
+            // Kept under its own fingerprint, so a wrong one is never taken for it.
+            withContext(Dispatchers.IO) { store.addFile(file, "", bytes, AttachmentKind.TEXT) }
+            return store.readFile(file)
+        }
+
+        /** Gets files these messages need that haven't come across yet, before a model is sent them. */
+        suspend fun bring(messages: List<Message>) = messages.flatMap { it.attachments }.filter { !store.hasFile(it.id) }.forEach { find(it.id) }
+
+        /** An attached file that hasn't come across yet. */
+        suspend fun find(file: String): ByteArray? = state.value.settings.devices.filter { state.value.reached[it.id] == true }.firstNotNullOfOrNull {
+            try { fetch(it.id, file) } catch (e: Exception) { if (stopped(e)) throw e else null }
         }
 
         suspend fun ask(id: String, ask: Ask): Told {
@@ -484,7 +586,7 @@ class SwarmController(
                                     is Told.Now -> { accepted = true; tries = 0; put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps, state = told.message.state, notice = told.message.notice)) }
                                     is Told.More -> put(last.copy(text = last.text + told.text, reasoning = last.reasoning + told.reasoning))
                                     is Told.No -> throw GoneException(told.reason)
-                                    is Told.Hi, Told.Ok -> Unit
+                                    is Told.Hi, is Told.Differ, Told.Ok -> Unit
                                 }
                             }
                         }
@@ -547,7 +649,7 @@ class SwarmController(
         }
     }
 
-    suspend fun file(id: String): ByteArray? = withContext(Dispatchers.IO) { store.readFile(id) }
+    suspend fun file(id: String): ByteArray? = withContext(Dispatchers.IO) { store.readFile(id) } ?: links.find(id)
 
     // Settings
 
@@ -662,15 +764,19 @@ class SwarmController(
     // Saving. Each writes whatever is current when its turn comes, so order can't matter.
 
     private fun change(id: String, edit: (Conversation) -> Conversation) {
-        mutable.update { s -> s.chats[id]?.let { s.copy(chats = s.chats + (id to edit(it))) } ?: s }
+        mutable.update { s -> s.chats[id]?.let { s.copy(chats = s.chats + (id to edit(it).copy(changedAt = maxOf(now(), it.changed + 1)))) } ?: s }
         unsaved += id
         scope.launch { save(id) }
+        links.changed()
     }
 
     private suspend fun save(id: String) = guarded {
         unsaved -= id
         state.value.chats[id]?.let(store::saveChat)
     }
+
+    /** Makes the disk match, for a chat that may be gone. */
+    private suspend fun keep(id: String) = guarded { state.value.chats[id]?.let(store::saveChat) ?: store.deleteChat(id) }
 
     private fun saveSettings() {
         scope.launch { guarded { store.saveSettings(state.value.settings) } }
@@ -697,6 +803,7 @@ class SwarmController(
         private const val DEVICE_KEY = "#device"
         private const val STRANGER = "That device doesn't know this one. Link them again."
         private const val SAVE_MS = 3_000L
+        private const val SYNC_PAUSE_MS = 500L
         private const val INVITE_MS = 10 * 60 * 1000L
 
         /** The ticket and secret in a code, if it is one. */
