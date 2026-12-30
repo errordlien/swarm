@@ -13,6 +13,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -70,6 +72,8 @@ data class SwarmState(
     /** How syncing settings through the Matrix account in [Settings.hive] is going. */
     val sync: SyncStatus = SyncStatus(),
     val serverChats: ServerChatsStatus = ServerChatsStatus(),
+    /** What the person's Honeycomb can do for models. */
+    val offers: Offers = Offers(),
     val trust: DeviceTrustStatus = DeviceTrustStatus(),
     /** Goes up when a file that was still missing has come, so the screen looks again. */
     val arrived: Int = 0,
@@ -89,6 +93,9 @@ data class SwarmState(
 
     /** A chat from the server can name a device that isn't linked, like this one before a reinstall. The same provider here does as well. */
     private fun reachable(ref: ModelRef) = if (ref.device != null && settings.devices.none { it.id == ref.device } && settings.providers.any { it.id == ref.providerId }) ref.copy(device = null) else ref
+
+    /** Whether models here can search the web. On another device, that's up to what it has. */
+    val searches: Boolean get() = model?.device != null || (offers.search && settings.serverTools) || settings.servers.any { it.on && it.preset in SEARCHERS }
 
     /** The linked device the picked model runs on, or null for this one. */
     val device: Device? get() = model?.device?.let { id -> settings.devices.firstOrNull { it.id == id } }
@@ -166,6 +173,8 @@ class SwarmController(
     /** Whether chats can be kept on the person's own server, and fetched from there. */
     private val keepsChats: Boolean = true,
     private val pdf: PdfTools? = null,
+    /** Where code runs and searches go, if that isn't the Honeycomb of the account signed in here. */
+    helper: (suspend () -> Helper?)? = null,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -176,7 +185,8 @@ class SwarmController(
     private val disk = Mutex()
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now, door)
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, allowed, pdf)
+    private val serverTools = ServerTools(baseHttp, helper ?: { account.helper() }, now) { offers -> mutable.update { it.copy(offers = offers) } }
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, allowed, pdf, serverTools)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders) { busy -> mutable.update { it.copy(hosting = busy) } }
@@ -211,6 +221,8 @@ class SwarmController(
                 if (store.unreadable == 0) dropLooseFolders()
                 account.loaded()
                 if (keepsChats) serverChats.start()
+                // So the screen knows before the first message.
+                scope.launch { state.map { it.settings.hive?.userId }.distinctUntilChanged().collect { serverTools.offers() } }
                 // Even with no devices left, so it ends rather than waiting for good.
                 resumeTeams()
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
@@ -457,7 +469,7 @@ class SwarmController(
     }
 
     /** Returns false, leaving what was typed alone, when it can't be sent yet. */
-    fun send(text: String, attachments: List<Attachment> = emptyList()): Boolean {
+    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false): Boolean {
         val s = state.value
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
@@ -468,7 +480,7 @@ class SwarmController(
             title = if (new != null) COORDINATOR else titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, projectId = s.project?.id, projectAt = now(),
         )
         // What was waiting for this chat goes ahead of it, so it's all answered together.
-        return deliver(chat, if (s.onTeam(chat)) s.mailFor(chat.id) else emptyList(), model, Message(parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, createdAt = 0), quiet = false)
+        return deliver(chat, if (s.onTeam(chat)) s.mailFor(chat.id) else emptyList(), model, Message(parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, createdAt = 0), quiet = false)
     }
 
     /** Sends a changed copy of [message] as a new version. The old one stays, one tap away. */
@@ -477,7 +489,7 @@ class SwarmController(
         val chat = s.open ?: return false
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && message.attachments.isEmpty()) return false
-        return ask(chat, listOf(Message(parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, createdAt = now())), model)
+        return ask(chat, listOf(Message(parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, createdAt = now())), model)
     }
 
     /** Asks for another version of a reply, from whichever model is picked now. */
@@ -1617,6 +1629,14 @@ class SwarmController(
         account.whole { mutable.update { it.copy(settings = it.settings.copy(webPages = on)) } }
         saveSettings()
     }
+
+    fun useServerTools(on: Boolean) {
+        mutable.update { it.copy(settings = it.settings.copy(serverTools = on)) }
+        saveSettings()
+    }
+
+    /** Asks the person's Honeycomb what it can do. */
+    fun checkOffers() { scope.launch { serverTools.offers(fresh = true) } }
 
     /** Stops any replies and saves everything, before the app closes. */
     suspend fun close() {

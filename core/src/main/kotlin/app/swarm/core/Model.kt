@@ -102,6 +102,8 @@ data class Message(
     /** What a reply did before [text], first to last. */
     val steps: List<Step> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
+    /** The person wants this looked into properly, with a report. */
+    val research: Boolean = false,
     /** What wrote it, for replies. */
     val model: ModelRef? = null,
     val createdAt: Long,
@@ -340,6 +342,8 @@ data class Settings(
     val servers: List<ToolServer> = emptyList(),
     /** Offer to read web pages. */
     val webPages: Boolean = true,
+    /** Run code and search on the person's Honeycomb, where it offers that. Not synced: the server could turn it on, and files used with code go there. */
+    val serverTools: Boolean = true,
     /** The person's other devices. */
     val devices: List<Device> = emptyList(),
     /** What the others call this one. Blank until it's changed from the usual name. */

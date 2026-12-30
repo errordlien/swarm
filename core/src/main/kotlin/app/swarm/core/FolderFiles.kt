@@ -61,6 +61,8 @@ internal fun pathParts(typed: String): List<String> {
 }
 
 private const val MAX_READ = 5L * 1024 * 1024
+private const val MAX_DOCUMENT = 20L * 1024 * 1024
+private val DOCUMENTS = setOf("pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm")
 private const val MAX_SEARCH = 1024L * 1024
 private const val MAX_LIST = 500
 private const val MAX_LINES = 2000
@@ -120,7 +122,7 @@ class Mount(
  * Tools for the files in [mounts]. When they're [named], paths start with the
  * folder's name. Without, there's one, and paths are inside it.
  */
-internal fun fileTools(mounts: List<Mount>, named: Boolean = true): List<Tool> {
+internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools? = null): List<Tool> {
     class Spot(val mount: Mount, val path: String, val shown: String)
     fun spot(typed: String): Spot {
         if (!named) return Spot(mounts.single(), typed, typed)
@@ -164,8 +166,11 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true): List<Tool> {
 
     suspend fun read(args: JsonObject): ToolResult {
         val spot = spot(args.need("path"))
-        val content = spot.mount.files.read(spot.path, MAX_READ)
-        val lines = textOf(spot.shown, content).lines()
+        val document = spot.path.substringAfterLast('.', "").lowercase() in DOCUMENTS
+        val content = spot.mount.files.read(spot.path, if (document) MAX_DOCUMENT else MAX_READ)
+        val words = if (document) runInterruptible(Dispatchers.Default) { documentText(spot.shown, content.bytes, pdf) } else null
+        if (words?.isBlank() == true) return ToolResult("There are no words in \"${spot.shown}\" to read. If it's a scan, the person can attach it to the chat instead.", failed = true)
+        val lines = (words ?: textOf(spot.shown, content)).lines()
         seen[spot.mount.key to spot.path] = content.version
         val from = (args.text("start_line")?.toDoubleOrNull()?.toInt() ?: 1).coerceIn(1, lines.size)
         val shown = StringBuilder()
@@ -237,7 +242,7 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true): List<Tool> {
     val listed = if (named) "Folder to list, $inside. Leave out to see which folders are linked." else "Folder inside the working folder. Leave out for the working folder itself."
     val all = listOf(
         tool("list_folder", "List a folder", "Lists the files and folders in a folder.", schema(Triple(some, "string", listed)), false, ::list),
-        tool("read_file", "Read a file", "Reads a text file, up to 2000 lines at a time.", schema(path, Triple("start_line?", "integer", "First line to read, from 1")), false, ::read),
+        tool("read_file", "Read a file", "Reads a text file, up to 2000 lines at a time, or the words in a Word, Excel, PowerPoint or PDF file.", schema(path, Triple("start_line?", "integer", "First line to read, from 1")), false, ::read),
         tool("search_files", "Search files", "Finds lines containing some text, in every text file under a folder. Not case sensitive.", schema(Triple("text", "string", "Text to look for"), Triple(some, "string", "Folder to search. Leave out for everything.")), false, ::search),
         tool("write_file", "Write a file", "Creates a text file, or replaces everything in it.", schema(path, Triple("content", "string", "The whole new content")), true, ::write),
         tool("edit_file", "Change a file", "Replaces one piece of a text file. The old text must match exactly and appear only once.", schema(path, Triple("old_text", "string", "Text to replace"), Triple("new_text", "string", "Text to put there")), true, ::edit),

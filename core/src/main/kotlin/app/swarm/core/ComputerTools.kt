@@ -16,9 +16,9 @@ import kotlin.concurrent.thread
  * The file tools can't leave the folder; a command can, which is why "always"
  * covers only that exact command.
  */
-fun computerTools(folder: File): List<Tool> {
+fun computerTools(folder: File, pdf: PdfTools? = null): List<Tool> {
     val place = Mount("", "", "", readOnly = false, LocalFiles(folder), folder)
-    return fileTools(listOf(place), named = false) + commandTool(listOf(place), named = false)
+    return fileTools(listOf(place), named = false, pdf) + commandTool(listOf(place), named = false)
 }
 
 /** Runs commands in one of [mounts], which all have to be folders of this computer. */

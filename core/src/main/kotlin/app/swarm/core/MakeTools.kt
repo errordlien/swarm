@@ -34,7 +34,7 @@ internal fun madeName(typed: String, ending: String): String {
     return clean.trimEnd('.', ' ').ifEmpty { "Document" } + ".$ending"
 }
 
-private fun JsonObject.list(name: String): List<JsonElement> = when (val value = get(name)) {
+internal fun JsonObject.list(name: String): List<JsonElement> = when (val value = get(name)) {
     is JsonArray -> value
     // Some models write lists as text.
     is JsonPrimitive -> parse(value.content) as? JsonArray ?: emptyList()

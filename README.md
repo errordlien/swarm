@@ -50,8 +50,17 @@ that changes something.
   talks to them itself. Microsoft 365 reads Outlook mail, the calendar and
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
-- **Web pages** can be read, asking once per site. There's no web search yet; a
-  tool server can add one.
+- **Web pages** can be read, asking once per site.
+- **Web search** goes through your own [Honeycomb](https://github.com/errordlien/Honeycomb)
+  once its admin turns on AI tools and you're signed in with Matrix. Pages a
+  search found can be read without asking, because the model didn't make up the
+  address. No Honeycomb? Add Exa or Tavily under **Add tools**.
+- **Research** (the globe beside the message box) has the model search widely,
+  check sources against each other and write a report with links.
+- **Code** in Python, JavaScript or shell runs in a sandbox on your Honeycomb,
+  from your phone too. It can use files in the chat, and charts and files it
+  makes land in the chat. Code and those files go to that server unencrypted and
+  are deleted after the run. A switch in Settings turns this and search off.
 - **Documents**: attach a PDF, Word, Excel or PowerPoint file (not the older .doc,
   .xls and .ppt) to a chat or project. Swarm reads the words on your device and
   sends those to the model, not the file. A scanned PDF goes as pictures of its
