@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,6 +56,8 @@ data class SwarmState(
     val draftFolder: String? = null,
     /** The project being looked at. New chats go in it. */
     val projectId: String? = null,
+    /** How many tool servers the person is signing in to in their browser. */
+    val signingIn: Int = 0,
     /** Linked devices that answered, or didn't, last time they were tried. */
     val reached: Map<String, Boolean> = emptyMap(),
     /** This device's code to link another, while one is being shown. */
@@ -110,7 +115,8 @@ class SwarmController(
     private val unsaved: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val disk = Mutex()
 
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get)
+    private val signIn = SignIn(OkHttpClient(), { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()
@@ -824,20 +830,87 @@ class SwarmController(
         saveSettings()
     }
 
-    /** Checks a tool server answers, then saves it. A null [key] keeps the saved one, while the address stays the same. */
-    suspend fun saveServer(server: ToolServer, key: String?) {
-        val before = state.value.settings.servers.firstOrNull { it.id == server.id }
-        val use = key?.trim() ?: keys[server.id]?.takeIf { before?.url == server.url }
-        val tools = engine.open(server, use)
-        if (use.isNullOrEmpty()) keys.remove(server.id) else keys[server.id] = use
-        val saved = server.copy(tools = tools)
-        mutable.update { s ->
-            val servers = s.settings.servers
-            s.copy(settings = s.settings.copy(servers = if (servers.any { it.id == saved.id }) servers.map { if (it.id == saved.id) saved else it } else servers + saved), withKey = keys.keys.toSet())
-        }
+    private suspend fun keepTokens(serverId: String, tokens: Tokens?) {
+        if (tokens == null) keys.remove(serverId + SIGN_IN) else keys[serverId + SIGN_IN] = Json.encodeToString(Tokens.serializer(), tokens)
+        mutable.update { it.copy(withKey = keys.keys.toSet()) }
+        // A service may already have thrown the old one away, so this can't be lost.
         withContext(NonCancellable) { saveKeys() }
+    }
+
+    /**
+     * Checks a tool server answers, then saves it. A null [key] keeps the saved
+     * one, while the address stays the same. If it wants the person to sign in,
+     * or [again] says they want to, [open] shows them the page.
+     */
+    suspend fun saveServer(server: ToolServer, key: String?, again: Boolean = false, open: ((String) -> Boolean)? = null) {
+        val before = state.value.settings.servers.firstOrNull { it.id == server.id }
+        val use = (key?.trim() ?: keys[server.id]?.takeIf { before?.url == server.url })?.ifEmpty { null }
+        val moved = before?.url != server.url || before.client != server.client
+        var tokens: Tokens? = null
+        suspend fun signedIn(needed: SignInNeeded): List<ServerTool> {
+            mutable.update { it.copy(signingIn = it.signingIn + 1) }
+            val new = try {
+                signIn.start(server, needed, open ?: throw needed)
+            } finally {
+                mutable.update { it.copy(signingIn = it.signingIn - 1) }
+            }
+            tokens = new
+            return try { engine.open(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
+        }
+        val tools = if (again) signedIn(SignInNeeded(null)) else {
+            // If renewing doesn't work, signing in from scratch may.
+            val access = if (use != null || moved) null else try { signIn.access(server) } catch (_: ChatException) { null }
+            try {
+                engine.open(server, use ?: access)
+            } catch (e: SignInNeeded) {
+                if (use != null) throw ChatException("${server.name} didn't accept that key.", e)
+                signedIn(e)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            var gone = false
+            mutable.update { s ->
+                val servers = s.settings.servers
+                gone = before != null && servers.none { it.id == server.id }
+                val saved = server.copy(tools = tools)
+                if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
+            }
+            if (gone) {
+                tokens?.let { signIn.revoke(it) }
+                return@withContext
+            }
+            if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use
+            if (tokens != null || use != null || moved) signIn.replace(server.id, tokens)?.let { old ->
+                // For one app, a service may end the new sign-in along with the old.
+                if (old.clientId != tokens?.clientId) scope.launch { signIn.revoke(old) }
+            }
+            mutable.update { it.copy(withKey = keys.keys.toSet()) }
+            saveKeys()
+        }
         saveSettings()
     }
+
+    /** [saveServer], carrying on if the screen that asked goes away while the person is in their browser. */
+    inner class Connecting internal constructor(server: ToolServer, key: String?, again: Boolean, open: (String) -> Boolean) {
+        /** Set to false when nobody will show the result. */
+        @Volatile var watched = true
+        private val job = scope.async {
+            try {
+                saveServer(server, key, again, open)
+                null
+            } catch (e: ChatException) {
+                if (!watched) alert(e.message!!)
+                e
+            }
+        }
+
+        /** What went wrong, or null if it's saved. */
+        suspend fun result(): ChatException? = job.await()
+        fun cancel() = job.cancel()
+    }
+
+    fun connect(server: ToolServer, key: String?, again: Boolean = false, open: (String) -> Boolean) = Connecting(server, key, again, open)
 
     fun switchServer(id: String, on: Boolean) {
         mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(on = on) else it })) }
@@ -847,6 +920,7 @@ class SwarmController(
     fun removeServer(id: String) {
         keys.remove(id)
         engine.forget(id)
+        scope.launch { signIn.replace(id, null)?.let { signIn.revoke(it) } }
         mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.filter { it.id != id }), withKey = keys.keys.toSet()) }
         scope.launch { saveKeys() }
         saveSettings()
@@ -919,6 +993,8 @@ class SwarmController(
 
         /** Where this device keeps its own secret, among the API keys. */
         private const val DEVICE_KEY = "#device"
+        /** After a tool server's id: what signing in to it gave. */
+        const val SIGN_IN = "#sign-in"
         private const val STRANGER = "That device doesn't know this one. Link them again."
         private const val SAVE_MS = 3_000L
         private const val SYNC_PAUSE_MS = 500L

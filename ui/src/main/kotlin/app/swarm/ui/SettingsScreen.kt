@@ -46,7 +46,6 @@ import app.swarm.core.SwarmState
 import app.swarm.core.ToolServer
 import app.swarm.core.isExposed
 import app.swarm.core.normaliseBaseUrl
-import app.swarm.core.normaliseServerUrl
 import app.swarm.core.providerPresets
 import kotlinx.coroutines.launch
 
@@ -91,7 +90,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(server.name, style = MaterialTheme.typography.titleSmall)
-                            Text(server.url, style = MaterialTheme.typography.bodyMedium, color = quiet)
+                            if (server.preset == null || server.preset == "home-assistant") Text(server.url, style = MaterialTheme.typography.bodyMedium, color = quiet)
                             Text("${server.tools.size} ${if (server.tools.size == 1) "tool" else "tools"}, " + if (server.asks) "asks first" else "doesn't ask", style = MaterialTheme.typography.bodySmall, color = quiet)
                         }
                         Switch(server.on, { swarm.switchServer(server.id, it) })
@@ -101,7 +100,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
             if (state.settings.servers.filter { it.on }.sumOf { it.tools.size } > SwarmController.MAX_TOOLS - 10) {
                 Text("That's more tools than models can take at once, so some will be left out. Switch off a server you don't need.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-            FilledTonalButton({ connecting = true }) { Text("Add a tool server (MCP)") }
+            FilledTonalButton({ connecting = true }) { Text("Add tools (MCP)") }
 
             Text("Instructions", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             Text("Sent with every chat, on top of your message.", color = quiet)
@@ -114,8 +113,8 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
         }
     }
     if (adding) ProviderDialog(null, false, swarm) { adding = false }
-    if (connecting) ServerDialog(null, false, swarm) { connecting = false }
-    changing?.let { ServerDialog(it, it.id in state.withKey, swarm) { changing = null } }
+    if (connecting) ServerPicker(state, swarm, platform) { connecting = false }
+    changing?.let { ServerDialog(it, null, state, swarm, platform) { changing = null } }
     editing?.let { ProviderDialog(it, it.id in state.withKey, swarm) { editing = null } }
 }
 
@@ -179,65 +178,6 @@ private fun ProviderDialog(existing: Provider?, hasKey: Boolean, swarm: SwarmCon
                     }
                 }
             }) { Text(if (checking) "Checking…" else if (unlisted) "Save anyway" else "Check and save") }
-        },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun ServerDialog(existing: ToolServer?, hasKey: Boolean, swarm: SwarmController, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var address by remember { mutableStateOf(existing?.url.orEmpty()) }
-    var key by remember { mutableStateOf("") }
-    var asks by remember { mutableStateOf(existing?.asks ?: true) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var checking by remember { mutableStateOf(false) }
-    val url = normaliseServerUrl(address)
-    val same = url == existing?.url
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(existing?.name ?: "Add a tool server") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (existing == null) Text("An MCP server gives models new tools, like your smart home or notes. Only add ones you trust: they see what the model sends them.", style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-                OutlinedTextField(
-                    address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
-                    placeholder = { Text("https://example.com/mcp") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                )
-                OutlinedTextField(
-                    key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(if (hasKey && same) "Key (saved, type to replace)" else "Key (if it needs one)") },
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                )
-                if (hasKey && !same) Text("The address changed, so the saved key won't be used. Enter it again if this address needs one.", style = MaterialTheme.typography.bodyMedium)
-                if (url != null && isExposed(url)) Text("This address isn't encrypted. What's sent, and your key, could be read on the way. Use https if you can.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Ask before using its tools", Modifier.weight(1f))
-                    Switch(asks, { asks = it })
-                }
-                if (!asks) Text("Models will use these tools on their own. A web page or file a model reads could trick it into misusing them.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-                if (existing != null) TextButton({ swarm.removeServer(existing.id); onClose() }) { Text("Remove server", color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = !checking && url != null, onClick = {
-                checking = true
-                problem = null
-                scope.launch {
-                    try {
-                        val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
-                        swarm.saveServer((existing ?: ToolServer(name = named, url = url!!)).copy(name = named, url = url!!, asks = asks), key.ifBlank { null })
-                        onClose()
-                    } catch (e: ChatException) {
-                        problem = e.message
-                    } finally {
-                        checking = false
-                    }
-                }
-            }) { Text(if (checking) "Checking…" else "Check and save") }
         },
         dismissButton = { TextButton(onClose) { Text("Cancel") } },
     )

@@ -19,7 +19,8 @@ interface Platform {
     /** Lets the person pick a folder for the AI to work in. Null if they change their mind. Only asked for on a computer. */
     suspend fun pickFolder(): String?
 
-    fun openUrl(url: String)
+    /** False if there's nothing to open it with. */
+    fun openUrl(url: String): Boolean
 
     /** Asks where to keep a file, and writes it there, even if whoever asked has gone by then. Throws a ChatException if that fails while they're still waiting. */
     suspend fun saveFile(name: String, bytes: ByteArray)

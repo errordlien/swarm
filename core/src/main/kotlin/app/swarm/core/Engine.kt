@@ -49,6 +49,7 @@ internal class Engine(
     private val computer: ((File) -> List<Tool>)?,
     private val settings: () -> Settings,
     private val key: (String) -> String?,
+    private val signIn: SignIn,
 ) {
     private val web = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
@@ -222,6 +223,17 @@ internal class Engine(
     }
 
     private suspend fun callServer(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
+        if (!key.isNullOrBlank()) return callWith(server, key, tool, arguments)
+        val access = signIn.access(server)
+        return try {
+            callWith(server, access, tool, arguments)
+        } catch (e: SignInNeeded) {
+            val fresh = signIn.renew(server, access) ?: throw ChatException("${server.name} needs you to sign in again. Open it in Settings.", e)
+            callWith(server, fresh, tool, arguments)
+        }
+    }
+
+    private suspend fun callWith(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
         val place = server.id to server.url
         sessions[place]?.let { known -> mcp.call(server, key, known, tool, arguments, fresh = false)?.let { return it } }
         val session = mcp.open(server, key).also { sessions[place] = it }
