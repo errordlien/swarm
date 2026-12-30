@@ -41,8 +41,9 @@ import app.swarm.core.MAX_NOTE
 import app.swarm.core.MAX_NOTES
 import app.swarm.core.MEMORY_PROMPT
 import app.swarm.core.ChatException
-import app.swarm.core.findMemories
-import app.swarm.core.memoryFileText
+import app.swarm.core.memoriesIn
+import app.swarm.core.memoriesInFile
+import app.swarm.core.newTo
 import app.swarm.core.memorySources
 import app.swarm.core.Note
 import app.swarm.core.SwarmController
@@ -118,13 +119,12 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
     var busy by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val room = (MAX_NOTES - notes.size).coerceAtLeast(0)
-    fun look(read: suspend () -> String?) {
+    fun look(read: suspend () -> List<String>?) {
         problem = null
         busy = true
         scope.launch {
             try {
-                val text = read() ?: return@launch
-                val all = withContext(Dispatchers.Default) { findMemories(text, notes) }
+                val all = read()?.newTo(notes) ?: return@launch
                 if (all.isEmpty()) problem = "Swarm didn't find anything new in that." else {
                     found = all
                     picked = all.indices.take(room).toSet()
@@ -149,12 +149,12 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
                 }
                 Text("2. Copy its answer and paste it here.")
                 OutlinedTextField(pasted, { pasted = it }, Modifier.fillMaxWidth().heightIn(max = 220.dp), placeholder = { Text("- I live in Brisbane.\n- I like short answers.") }, minLines = 4)
-                Text("Claude also puts memories in the export from its privacy settings. You can choose that file, or its memories.json.", style = MaterialTheme.typography.bodySmall, color = quiet)
+                Text("Claude also puts memories in the export from its privacy settings. You can choose that file. If it's over 20 MB, unzip it and choose memories.json.", style = MaterialTheme.typography.bodySmall, color = quiet)
                 TextButton({
                     look {
-                        var text: String? = null
-                        platform.pickFiles { file -> text = listOfNotNull(text, withContext(Dispatchers.Default) { memoryFileText(file.name, file.bytes) }).joinToString("\n") }
-                        text
+                        var all: List<String>? = null
+                        platform.pickFiles { file -> all = all.orEmpty() + withContext(Dispatchers.Default) { memoriesInFile(file.name, file.bytes) } }
+                        all
                     }
                 }, enabled = !busy) { Text("Choose a file") }
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -176,7 +176,7 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
             }
         },
         confirmButton = {
-            if (list == null) TextButton({ look { pasted } }, enabled = pasted.isNotBlank() && !busy) { Text("Next") }
+            if (list == null) TextButton({ look { withContext(Dispatchers.Default) { memoriesIn(pasted) } } }, enabled = pasted.isNotBlank() && !busy) { Text("Next") }
             else TextButton({ swarm.addNotes(list.filterIndexed { at, _ -> at in picked }); onClose() }, enabled = picked.isNotEmpty() && picked.size <= room) { Text("Keep ${picked.size}") }
         },
         dismissButton = { TextButton({ if (list == null) onClose() else found = null }) { Text(if (list == null) "Cancel" else "Back") } },
