@@ -157,14 +157,14 @@ class SwarmController(
     /** Shows one project, or with null, everything. Starts a new chat there. */
     fun openProject(id: String?) = mutable.update { it.copy(projectId = id, openId = null, draftModel = null, draftFolder = null) }
 
-    fun moveChat(id: String, projectId: String?) = change(id) { it.copy(projectId = projectId) }
+    fun moveChat(id: String, projectId: String?) = change(id) { it.copy(projectId = projectId, projectAt = maxOf(now(), it.projectAt + 1)) }
 
-    /** Adds the project, or replaces it. */
-    fun saveProject(project: Project) {
+    /** Adds a project, or with [before], makes the same changes to it that turned [before] into [after]. */
+    fun saveProject(after: Project, before: Project? = null) {
+        if (before != null && state.value.project(before.id) == null) { alert("That project was deleted on another device."); return }
         mutable.update { s ->
-            val before = s.settings.projects.firstOrNull { it.id == project.id }
-            val saved = project.copy(name = project.name.trim(), changedAt = maxOf(now(), (before?.changedAt ?: 0) + 1))
-            s.copy(settings = s.settings.copy(projects = s.settings.projects - setOfNotNull(before) + saved))
+            val here = s.settings.projects.firstOrNull { it.id == after.id }
+            s.copy(settings = s.settings.copy(projects = s.settings.projects - setOfNotNull(here) + (here ?: Project(after.id, "")).changed(before, after, now())))
         }
         saveSettings()
         links.changed()
@@ -172,16 +172,19 @@ class SwarmController(
 
     /** Its chats stay, outside any project. */
     fun deleteProject(id: String) {
-        saveProject(Project(id, "", deleted = true))
-        mutable.update { it.copy(projectId = it.projectId?.takeIf { open -> open != id }) }
+        mutable.update { s ->
+            s.copy(projectId = s.projectId?.takeIf { it != id }, settings = s.settings.copy(projects = s.settings.projects.map { if (it.id == id) Project(id, "", deleted = true) else it }))
+        }
+        saveSettings()
+        links.changed()
     }
 
-    /** [project] with a picked file added, or a [ChatException] saying why not. */
-    suspend fun addTo(project: Project, name: String, mime: String?, bytes: ByteArray): Project {
+    /** Keeps a picked file for [project], or throws a [ChatException] saying why it can't go in. */
+    suspend fun attachTo(project: Project, name: String, mime: String?, bytes: ByteArray): Attachment {
         if (imageType(bytes) != null) throw ChatException("\"$name\" is a picture. Projects take text and code for now.")
-        val files = (project.files + attach(name, mime, bytes)).distinctBy { it.id }
-        if (files.sumOf { it.size } > MAX_PROJECT) throw ChatException("With \"$name\", this project's files would be over 2 MB, more than most models can take.")
-        return project.copy(files = files)
+        val file = attach(name, mime, bytes)
+        if ((project.files + file).distinctBy { it.id }.sumOf { it.size } > MAX_PROJECT) throw ChatException("With \"$name\", this project's files would be over 2 MB, more than most models can take.")
+        return file
     }
 
     /** What the model is told ahead of the chat. */
@@ -252,7 +255,7 @@ class SwarmController(
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
         val chat = s.open ?: Conversation(
-            title = titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, projectId = s.project?.id,
+            title = titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, projectId = s.project?.id, projectAt = now(),
         )
         return ask(chat, Message(parentId = chat.leafId, role = Role.USER, text = text.trim(), attachments = attachments, createdAt = now()), model)
     }
@@ -312,8 +315,9 @@ class SwarmController(
         suspend fun prepare(): String? = try {
             links.bring(history.flatMap { it.attachments } + project?.files.orEmpty())
             instructions(settings.instructions, project)
-        } catch (e: ChatException) {
-            show(started.id, reply.copy(state = MessageState.FAILED, notice = e.message))
+        } catch (e: Exception) {
+            if (stopped(e)) throw e
+            show(started.id, reply.copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Couldn't read this project's files: ${e.message}"))
             null
         }
         if (model.device != null) {

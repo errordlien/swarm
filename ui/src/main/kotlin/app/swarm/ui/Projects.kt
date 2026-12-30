@@ -35,12 +35,14 @@ import app.swarm.core.Project
 import app.swarm.core.SwarmController
 import kotlinx.coroutines.launch
 
-/** Makes a project, or changes [existing]. */
+/** Makes a project, or changes [shown], starting from it as it was when this opened. */
 @Composable
-fun ProjectDialog(existing: Project?, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
+fun ProjectDialog(shown: Project?, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
+    val existing = remember { shown }
     val scope = rememberCoroutineScope()
     var project by remember { mutableStateOf(existing ?: Project(name = "")) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     if (deleting) {
         AlertDialog(
@@ -75,16 +77,23 @@ fun ProjectDialog(existing: Project?, swarm: SwarmController, platform: Platform
                     scope.launch {
                         problem = null
                         try {
-                            platform.pickFiles { file -> project = swarm.addTo(project, file.name, file.mime, file.bytes) }
+                            platform.pickFiles { file ->
+                                adding = true
+                                val added = swarm.attachTo(project, file.name, file.mime, file.bytes)
+                                // Whatever else changed meanwhile stays.
+                                project = project.copy(files = (project.files + added).distinctBy { it.id })
+                            }
                         } catch (e: ChatException) {
                             problem = e.message
+                        } finally {
+                            adding = false
                         }
                     }
                 }) { Text("Add files") }
                 if (existing != null) TextButton({ deleting = true }) { Text("Delete project", color = MaterialTheme.colorScheme.error) }
             }
         },
-        confirmButton = { TextButton({ swarm.saveProject(project); onClose() }, enabled = project.name.isNotBlank()) { Text("Save") } },
+        confirmButton = { TextButton({ swarm.saveProject(project, existing); onClose() }, enabled = !adding && project.name.isNotBlank()) { Text("Save") } },
         dismissButton = { TextButton(onClose) { Text("Cancel") } },
     )
 }

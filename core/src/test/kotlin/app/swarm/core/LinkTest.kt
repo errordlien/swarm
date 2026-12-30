@@ -309,8 +309,9 @@ class LinkTest {
     @Test fun `shares projects, with their instructions and files`() = runBlocking {
         val (phone, pc) = pair()
         pc.swarm.setInstructions("Be brief.")
-        val project = pc.swarm.addTo(Project(name = "Garden", instructions = "Plants only."), "beds.md", null, "Bed one: tomatoes".encodeToByteArray())
-        assertTrue(runCatching { pc.swarm.addTo(project, "x.png", null, byteArrayOf(0x89.toByte()) + "PNG\r\n\u001a\n".encodeToByteArray()) }.isFailure)
+        val empty = Project(name = "Garden", instructions = "Plants only.")
+        val project = empty.copy(files = listOf(pc.swarm.attachTo(empty, "beds.md", null, "Bed one: tomatoes".encodeToByteArray())))
+        assertTrue(runCatching { pc.swarm.attachTo(project, "x.png", null, byteArrayOf(0x89.toByte()) + "PNG\r\n\u001a\n".encodeToByteArray()) }.isFailure)
         pc.swarm.saveProject(project)
         phone.until { it.projects.singleOrNull()?.name == "Garden" }
 

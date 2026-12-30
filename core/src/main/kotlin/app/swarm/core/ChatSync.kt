@@ -111,11 +111,11 @@ internal class ChatSync(
 
     private fun projects() = print(json.encodeToString(state.value.settings.projects.sortedBy { it.id }))
 
-    /** Takes whichever copy of each project was changed last. */
+    /** Joins their projects with the ones here. */
     private suspend fun adopt(theirs: List<Project>) {
         var news = false
         state.update { s ->
-            val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { copies -> copies.maxWith(compareBy({ it.changedAt }, { json.encodeToString(it) })) }
+            val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { it.reduce(Project::join) }
             news = joined != s.settings.projects
             if (news) s.copy(settings = s.settings.copy(projects = joined)) else s
         }
@@ -162,7 +162,7 @@ internal class ChatSync(
             return copy(model = model?.here(), messages = messages.map { it.copy(model = it.model?.here()) })
         }
 
-        /** Every message from both. The title comes from the last rename, and the model, folder and version shown from the last change to those. */
+        /** Every message from both. The title comes from the last rename, the project from the last move, and the model, folder and version shown from the last change to those. */
         internal fun join(a: Conversation, b: Conversation): Conversation {
             if (a == b) return a
             val newest = if (a.changed != b.changed) maxOf(a, b, compareBy { it.changed }) else maxOf(a, b, compareBy { json.encodeToString(it) })
@@ -170,7 +170,8 @@ internal class ChatSync(
             val messages = (a.messages + b.messages).groupBy { it.id }.values
                 // The same message only differs if something went wrong. Any choice will do, if both make it.
                 .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxBy { m -> json.encodeToString(m) } } }
-            return newest.copy(title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt))
+            val placed = if (a.projectAt != b.projectAt) maxOf(a, b, compareBy { it.projectAt }) else newest
+            return newest.copy(projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt))
         }
     }
 }

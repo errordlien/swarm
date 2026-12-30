@@ -136,7 +136,7 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
     var query by remember { mutableStateOf("") }
     val project = state.project
     val hits = remember(state.chats, project?.id, query) { searchChats(state.list, query) }
-    var editing by remember { mutableStateOf(false) }
+    var editing by remember(project?.id) { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
