@@ -39,7 +39,9 @@ import app.swarm.core.SwarmController
 import app.swarm.core.artifacts
 import app.swarm.core.ToolCall
 import app.swarm.ui.ArtifactPanel
+import app.swarm.ui.IconPicker
 import app.swarm.ui.OpenArtifact
+import app.swarm.ui.ProjectDialog
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
@@ -165,6 +167,24 @@ class ScreensTest {
         draw("project-phone", 400, 900, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(project, state, swarm, DesktopPlatform()) {} } }
         draw("network-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NetworkFolderDialog(FolderKind.SFTP, null, swarm, {}) {} } }
         draw("cloud-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { CloudFolderDialog(FolderKind.GOOGLE_DRIVE, null, swarm, DesktopPlatform(), {}) {} } }
+    }
+
+    @Test fun `draws projects`() {
+        val garden = Project(id = "garden", name = "Garden", icon = "🌱", color = "green", group = "Personal")
+        val projects = listOf(
+            garden, Project(id = "ideas", name = "Ideas", icon = "idea"), Project(id = "energy", name = "Home energy", icon = "home", color = "teal", group = "Personal"),
+            Project(id = "rollout", name = "Windows rollout", icon = "server", color = "blue", group = "Work"), Project(id = "hiring", name = "Hiring", icon = "people", color = "purple", group = "Work"),
+            Project(id = "old", name = "Old", group = "Archive"),
+        )
+        ChatStore(folder.root).saveSettings(Settings(projects = projects, foldedGroups = setOf("archive")))
+        draw("projects-dark", 1000, 760, dark = true, open = null)
+        draw("projects-light", 1000, 760, dark = false, open = null)
+        val scope = CoroutineScope(Dispatchers.Default)
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
+        runBlocking { swarm.state.first { it.loaded } }
+        draw("project-dialog", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(garden, SwarmState(loaded = true), swarm, DesktopPlatform()) {} } }
+        draw("project-icons", 400, 560, dark = false, open = null) { IconPicker(garden) {} }
+        scope.cancel()
     }
 
     @Test fun `draws comparing emoji`() {

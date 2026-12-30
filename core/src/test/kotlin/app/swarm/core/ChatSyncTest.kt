@@ -43,6 +43,26 @@ class ChatSyncTest {
         assertEquals(true, joined.join(Project("p", "", deleted = true)).deleted)
     }
 
+    @Test fun `joins a project's icon, colour and group`() {
+        val start = Project("p", "").changed(null, Project("p", "Garden", icon = "garden"), 1)
+        assertEquals(0L, start.groupAt)
+        val here = start.changed(start, start.copy(icon = "🌱"), 5)
+        val there = start.changed(start, start.copy(group = " Personal ", color = "green"), 3)
+        val joined = here.join(there)
+        assertEquals(joined, there.join(here))
+        assertEquals(listOf("🌱", "green", "Personal", "Garden"), listOf(joined.icon, joined.color, joined.group, joined.name))
+        // A copy from before projects had these doesn't take them away.
+        assertEquals(joined, joined.join(Project("p", "Garden", namedAt = 1)))
+    }
+
+    @Test fun `takes one emoji as an icon`() {
+        assertEquals("🌱", emojiIn(" 🌱🌻"))
+        assertEquals("👩‍🌾", emojiIn("👩‍🌾 farm"))
+        assertEquals("🇦🇺", emojiIn("🇦🇺"))
+        assertEquals("1️⃣", emojiIn("1️⃣"))
+        listOf("", "home", "é", "日本", "1").forEach { assertEquals(null, emojiIn(it)) }
+    }
+
     @Test fun `keeps a chat in its project`() {
         val base = Conversation("c", "T", 1, 5, listOf(message("a", null, 1, "x")), "a")
         val moved = base.copy(projectId = "p", projectAt = 6)

@@ -191,6 +191,15 @@ data class Project(
     val deleted: Boolean = false,
     /** Linked folders, and what's left of ones taken out. Use [links]. */
     val folders: List<ProjectFolder> = emptyList(),
+    /** An emoji, or the name of one of Swarm's own symbols. */
+    val icon: String = "",
+    /** The name of one of Swarm's colours. */
+    val color: String = "",
+    val iconAt: Long = 0,
+    val colorAt: Long = 0,
+    /** The heading it's under in the sidebar, like "Work". */
+    val group: String = "",
+    val groupAt: Long = 0,
 ) {
     /** Folders its chats can work in, wherever they are. */
     val links: List<ProjectFolder> get() = if (deleted) emptyList() else folders.filter { !it.gone }
@@ -221,6 +230,12 @@ data class Project(
             files = (files.filter { it.id !in gone } + added).distinctBy { it.id },
             // In order, so both devices write it the same.
             filesAt = (filesAt + (added + removed).associate { it.id to later(filesAt[it.id] ?: 0) }).toSortedMap(),
+            icon = if (after.icon != before?.icon) after.icon else icon,
+            iconAt = if (after.icon != before?.icon.orEmpty()) later(iconAt) else iconAt,
+            color = if (after.color != before?.color) after.color else color,
+            colorAt = if (after.color != before?.color.orEmpty()) later(colorAt) else colorAt,
+            group = if (after.group != before?.group) after.group.trim().take(MAX_GROUP) else group,
+            groupAt = if (after.group != before?.group.orEmpty()) later(groupAt) else groupAt,
         )
     }
 
@@ -231,6 +246,9 @@ data class Project(
         fun pick(a: Pair<Long, String>, b: Pair<Long, String>) = maxOf(a, b, compareBy({ it.first }, { it.second }))
         val (namedAt, name) = pick(namedAt to name, other.namedAt to other.name)
         val (instructedAt, instructions) = pick(instructedAt to instructions, other.instructedAt to other.instructions)
+        val (iconAt, icon) = pick(iconAt to icon, other.iconAt to other.icon)
+        val (colorAt, color) = pick(colorAt to color, other.colorAt to other.color)
+        val (groupAt, group) = pick(groupAt to group, other.groupAt to other.group)
         val files = (files + other.files).sortedWith(compareBy({ it.name }, { it.id }, { it.mime })).distinctBy { it.id }.filter { file ->
             val here = filesAt[file.id] ?: 0
             val there = other.filesAt[file.id] ?: 0
@@ -239,8 +257,25 @@ data class Project(
         }
         val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
         val folders = (folders + other.folders).groupBy { it.id }.toSortedMap().values.map { copies -> copies.maxWith(compareBy({ it.at }, { it.toString() })) }
-        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders)
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt)
     }
+
+    companion object {
+        const val MAX_GROUP = 40
+    }
+}
+
+/** Projects under one heading in the sidebar. */
+data class ProjectGroup(val name: String, val projects: List<Project>)
+
+/** The first whole character in [text] if it's an emoji, however many parts it's made of. */
+fun emojiIn(text: String): String? {
+    val clean = text.trim()
+    val end = java.text.BreakIterator.getCharacterInstance().run { setText(clean); next() }
+    if (end <= 0) return null
+    val first = clean.substring(0, end)
+    // Letters and digits are left out, but not a digit in a box, or a flag.
+    return first.takeIf { it.length <= 32 && it.codePoints().anyMatch { c -> c >= 0x2190 && !Character.isLetter(c) } }
 }
 
 /** What kind of place a linked folder is in. */
@@ -315,6 +350,8 @@ data class Settings(
     val pickedFolders: Set<String>? = null,
     /** How this device reaches the linked folders it holds, by [ProjectFolder.id]. */
     val held: Map<String, HeldFolder> = emptyMap(),
+    /** Project groups that are closed in this device's sidebar, in lower case. */
+    val foldedGroups: Set<String> = emptySet(),
     /** "light" or "dark", or null to go by the device. */
     val theme: String? = null,
     /** This device's copy of the settings in the person's Matrix account, while signed in to one. */

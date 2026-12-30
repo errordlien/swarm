@@ -79,6 +79,18 @@ class SwarmControllerTest {
         assertFalse(File(folder.root, "settings.json").readText().contains("secret"))
     }
 
+    @Test fun `groups projects in the sidebar`() {
+        listOf("Rollout" to "Work", "Garden" to "Personal", "Hiring" to "work", "Ideas" to "").forEach { (name, group) -> swarm.saveProject(Project(name = name, group = group)) }
+        fun groups() = swarm.state.value.groups.map { g -> g.name to g.projects.map { it.name } }
+        assertEquals(listOf("" to listOf("Ideas"), "Personal" to listOf("Garden"), "Work" to listOf("Hiring", "Rollout")), groups())
+        swarm.foldGroup("Work", true)
+        assertEquals(setOf("work"), swarm.state.value.settings.foldedGroups)
+        swarm.renameGroup("Work", "Personal")
+        assertEquals(listOf("" to listOf("Ideas"), "Personal" to listOf("Garden", "Hiring", "Rollout")), groups())
+        swarm.renameGroup("personal", "")
+        assertEquals(1, groups().size)
+    }
+
     private fun calls(vararg calls: Pair<String, String>) = MockResponse(
         body = calls.mapIndexed { i, (name, args) -> "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\",\"tool_calls\":[{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"$name\",\"arguments\":${kotlinx.serialization.json.JsonPrimitive(args)}}}]}}]}\n\n" }.joinToString("") +
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
@@ -369,7 +381,7 @@ class SwarmControllerTest {
     }
 
     @Test fun `keeps keys it couldn't read`() {
-        val file = File(folder.root, "keys")
+        val file = File(apart, "keys")
         class Fake(var broken: Boolean) : EncryptedFile(file) {
             override fun encrypt(plain: ByteArray) = plain
             override fun decrypt(sealed: ByteArray) = if (broken) error("locked") else sealed
@@ -378,9 +390,12 @@ class SwarmControllerTest {
         val store = Fake(true)
         assertTrue(runCatching { store.read() }.isFailure)
         store.write("new")
-        assertEquals("old", File(folder.root, "keys.unreadable").readText())
+        assertEquals("old", File(apart, "keys.unreadable").readText())
         assertEquals("new", Fake(false).read())
     }
+
+    /** For tests with stores of their own. The running [swarm] saves in the other folder, and tidies up there. */
+    private val apart by lazy { folder.newFolder("apart") }
 
     /** The device's safe place for keys. Can fail, or have lost what was in it. */
     private class Safe {
@@ -396,18 +411,18 @@ class SwarmControllerTest {
     }
 
     private fun said(id: String, text: String, file: Attachment? = null) = Conversation(id, title = text, createdAt = 1, updatedAt = 1, messages = listOf(Message("m$id", null, Role.USER, text, attachments = listOfNotNull(file), createdAt = 1)))
-    private fun onDisk() = folder.root.walk().filter { it.isFile }.associate { it.relativeTo(folder.root).invariantSeparatorsPath to it.readBytes().toString(Charsets.ISO_8859_1) }
+    private fun onDisk() = apart.walk().filter { it.isFile }.associate { it.relativeTo(apart).invariantSeparatorsPath to it.readBytes().toString(Charsets.ISO_8859_1) }
 
     @Test fun `encrypts what's saved, and what was saved before`() {
-        val before = ChatStore(folder.root)
+        val before = ChatStore(apart)
         val file = before.addFile("a.txt", "text/plain", "secret file".encodeToByteArray(), AttachmentKind.TEXT)
         before.saveChat(said("old", "secret chat", file))
         before.saveSettings(Settings(instructions = "secret instructions"))
-        File(folder.root, "chats/bad.json.unreadable").writeText("{secret")
-        File(folder.root, "chats/old.json.tmp").writeText("secret half")
+        File(apart, "chats/bad.json.unreadable").writeText("{secret")
+        File(apart, "chats/old.json.tmp").writeText("secret half")
 
         val safe = Safe()
-        val store = ChatStore(folder.root, safe.place)
+        val store = ChatStore(apart, safe.place)
         assertEquals("secret chat", store.loadChats().single().title)
         assertEquals("secret instructions", store.loadSettings().instructions)
         store.saveChat(said("new", "secret too"))
@@ -416,27 +431,27 @@ class SwarmControllerTest {
         assertEquals(setOf("chats/old.json", "chats/new.json", "chats/bad.json.unreadable", "settings.json", "files/${file.id}"), onDisk().keys)
         onDisk().forEach { (name, text) -> assertFalse(name, "secret" in text) }
 
-        val again = ChatStore(folder.root, safe.place)
+        val again = ChatStore(apart, safe.place)
         assertEquals(setOf("secret chat", "secret too"), again.loadChats().map { it.title }.toSet())
         assertEquals("secret instructions", again.loadSettings().instructions)
         assertEquals("secret file", again.readFile(file.id)!!.decodeToString())
         assertEquals(0, again.unreadable)
         assertEquals(1, safe.kept.size)
         // One can't be passed off as another.
-        File(folder.root, "chats/new.json").copyTo(File(folder.root, "chats/old.json"), overwrite = true)
-        assertEquals(listOf("secret too"), ChatStore(folder.root, safe.place).loadChats().map { it.title })
+        File(apart, "chats/new.json").copyTo(File(apart, "chats/old.json"), overwrite = true)
+        assertEquals(listOf("secret too"), ChatStore(apart, safe.place).loadChats().map { it.title })
     }
 
     @Test fun `keeps what it can't decrypt until the key is back`() {
         val safe = Safe()
-        val file = ChatStore(folder.root, safe.place).run {
+        val file = ChatStore(apart, safe.place).run {
             saveChat(said("a", "first"))
             saveChat(said("b", "second"))
             saveSettings(Settings(instructions = "mine"))
             addFile("a.txt", "text/plain", "file".encodeToByteArray(), AttachmentKind.TEXT)
         }
         safe.stuck += "chats.key"
-        ChatStore(folder.root, safe.place).run {
+        ChatStore(apart, safe.place).run {
             assertTrue(loadChats().isEmpty())
             assertEquals("", loadSettings().instructions)
             assertEquals(3, unreadable)
@@ -449,42 +464,43 @@ class SwarmControllerTest {
             assertFalse(exposed)
         }
         safe.stuck.clear()
-        ChatStore(folder.root, safe.place).run {
+        ChatStore(apart, safe.place).run {
             assertEquals(setOf("from elsewhere", "second", "meanwhile"), loadChats().map { it.title }.toSet())
             assertEquals("mine", loadSettings().instructions)
             assertTrue(hasFile(file.id))
             assertEquals(0, unreadable)
         }
-        assertTrue(File(folder.root, "chats/a.json.unreadable").exists())
+        assertTrue(File(apart, "chats/a.json.unreadable").exists())
         // What an older Swarm took for damage comes back too.
-        File(folder.root, "chats/b.json").renameTo(File(folder.root, "chats/b.json.unreadable"))
-        assertEquals(3, ChatStore(folder.root, safe.place).loadChats().size)
+        File(apart, "chats/b.json").renameTo(File(apart, "chats/b.json.unreadable"))
+        assertEquals(3, ChatStore(apart, safe.place).loadChats().size)
     }
 
     @Test fun `loses nothing that's saved while older chats are being encrypted`() {
-        ChatStore(folder.root).run { repeat(200) { saveChat(said("c$it", "old $it")) } }
+        ChatStore(apart).run { repeat(200) { saveChat(said("c$it", "old $it")) } }
         val safe = Safe()
-        val store = ChatStore(folder.root, safe.place)
+        val store = ChatStore(apart, safe.place)
         val locking = Thread { store.lockOld() }.apply { start() }
         repeat(200) { if (it % 2 == 0) store.saveChat(said("c$it", "new $it")) else if (it % 5 == 0) store.deleteChat("c$it") }
         locking.join()
         val expected = (0 until 200).filter { it % 2 == 0 || it % 5 != 0 }.map { if (it % 2 == 0) "new $it" else "old $it" }.toSet()
-        assertEquals(expected, ChatStore(folder.root, safe.place).loadChats().map { it.title }.toSet())
+        assertEquals(expected, ChatStore(apart, safe.place).loadChats().map { it.title }.toSet())
         onDisk().forEach { (name, text) -> assertFalse(name, "createdAt" in text) }
     }
 
     @Test fun `says so when it can't encrypt`() {
         val safe = Safe().apply { full = true }
-        ChatStore(folder.root, safe.place).run { saveChat(said("a", "plain")); lockOld(); assertTrue(exposed) }
+        ChatStore(apart, safe.place).run { saveChat(said("a", "plain")); lockOld(); assertTrue(exposed) }
         assertTrue("plain" in onDisk().getValue("chats/a.json"))
         safe.full = false
-        ChatStore(folder.root, safe.place).run { assertEquals("plain", loadChats().single().title); lockOld(); assertFalse(exposed) }
+        ChatStore(apart, safe.place).run { assertEquals("plain", loadChats().single().title); lockOld(); assertFalse(exposed) }
         assertFalse("plain" in onDisk().getValue("chats/a.json"))
     }
 
     @Test fun `sets damaged files aside`() {
-        File(folder.root, "chats/bad.json").writeText("{oops")
-        assertTrue(ChatStore(folder.root).loadChats().isEmpty())
-        assertTrue(File(folder.root, "chats/bad.json.unreadable").exists())
+        File(apart, "chats").mkdirs()
+        File(apart, "chats/bad.json").writeText("{oops")
+        assertTrue(ChatStore(apart).loadChats().isEmpty())
+        assertTrue(File(apart, "chats/bad.json.unreadable").exists())
     }
 }

@@ -8,26 +8,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Topic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Conversation
 import app.swarm.core.Project
+import app.swarm.core.ProjectGroup
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.searchChats
@@ -151,7 +154,8 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
         }
         if (project != null) Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton({ swarm.openProject(null) }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "All chats") }
-            Text(project.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            ProjectIcon(project)
+            Text(project.name, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
             IconButton({ editing = true }) { Icon(Icons.Outlined.Edit, "Edit project") }
         }
         FilledTonalButton({ swarm.open(null); onOpened() }, Modifier.fillMaxWidth()) {
@@ -166,7 +170,11 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (query.isBlank()) {
                 if (project == null) {
-                    items(state.projects, key = { it.id }) { ProjectRow(it) { swarm.openProject(it.id) } }
+                    state.groups.forEach { group ->
+                        val folded = group.name.isNotEmpty() && group.name.lowercase() in state.settings.foldedGroups
+                        if (group.name.isNotEmpty()) item(key = "group ${group.name.lowercase()}") { GroupRow(group, folded, swarm) }
+                        if (!folded) items(group.projects, key = { it.id }) { ProjectRow(it) { swarm.openProject(it.id) } }
+                    }
                     item(key = "new project") {
                         TextButton({ adding = true }) { Icon(Icons.Outlined.Add, null); Text("New project", Modifier.padding(start = 8.dp)) }
                     }
@@ -188,10 +196,34 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
     if (editing && project != null) ProjectDialog(project, state, swarm, platform) { editing = false }
 }
 
+/** A heading that opens and closes the projects under it. */
+@Composable
+private fun GroupRow(group: ProjectGroup, folded: Boolean, swarm: SwarmController) {
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = if (folded) "Open" else "Close") { swarm.foldGroup(group.name, !folded) }.padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (folded) Icons.Outlined.ChevronRight else Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp), tint = quiet)
+        Text(group.name, Modifier.weight(1f).padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = quiet)
+        if (folded) Text("${group.projects.size}", style = MaterialTheme.typography.labelMedium, color = quiet)
+        Box {
+            IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "Options for ${group.name}", tint = quiet) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Rename") }, { menu = false; renaming = true })
+                DropdownMenuItem({ Text("Ungroup") }, { menu = false; swarm.renameGroup(group.name, "") })
+            }
+        }
+    }
+    if (renaming) GroupDialog(group.name, swarm) { renaming = false }
+}
+
 @Composable
 private fun ProjectRow(project: Project, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.Topic, null, tint = MaterialTheme.colorScheme.primary)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        ProjectIcon(project)
         Text(project.name, Modifier.padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     }
 }

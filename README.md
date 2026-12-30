@@ -86,6 +86,14 @@ not changed.
 Names, passwords and sign-ins stay on the device where you entered them. Your other devices
 go through it, or can be set up to reach the folder themselves.
 
+## Projects
+
+A project keeps chats together, with instructions and files that every chat in it
+gets. Tap its icon in **New project** or **Edit project** to pick a symbol, any
+emoji and a colour. Give projects a group, like Work or Personal, and the sidebar
+puts them under that heading, which you can close. Icons and groups follow the
+project to your other devices. Which groups are closed stays on each one.
+
 ## Pages, documents and code
 
 When a model writes a web page, drawing, document or longer code, it shows as a
