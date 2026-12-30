@@ -182,6 +182,9 @@ internal class SettingsSync(
         true
     }
 
+    /** Where the person's Honeycomb is, if they're signed in and have one. */
+    fun helper(): Helper? = account?.let { a -> Helper("${a.url.trimEnd('/')}/_honeycomb/client/v1") { it.header("Authorization", "Bearer ${a.token}") } }
+
     /** The signed-in account, for checking devices. */
     fun signedInAccount(): MatrixAccount = account ?: throw ChatException("Sign in with Matrix first.")
 

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +46,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -100,7 +102,7 @@ import kotlinx.coroutines.withContext
 
 private val ReadingWidth = 780.dp
 
-class Draft(val text: String = "", val files: List<Attachment> = emptyList())
+data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false)
 
 @Composable
 fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: () -> Unit) {
@@ -141,7 +143,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                         onChange = { change -> drafts[place] = change(drafts[place] ?: Draft()) },
                         onSend = {
                             val now = drafts[place] ?: Draft()
-                            if (swarm.send(now.text, now.files)) drafts.remove(place)
+                            if (swarm.send(now.text, now.files, now.research && state.searches)) drafts.remove(place)
                         },
                     )
                 }
@@ -213,6 +215,7 @@ private fun UserMessage(chat: Conversation, message: Message, busy: Boolean, swa
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (message.research) Text("Research", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Versions(chat, message, busy, swarm)
             Action(Icons.Outlined.ContentCopy, "Copy") { platform.copy(message.text) }
             Action(Icons.Outlined.Edit, "Edit", !busy) { editing = true }
@@ -349,7 +352,7 @@ private fun Composer(
             .background(MaterialTheme.colorScheme.surfaceContainer).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { Draft(it.text, it.files - gone) } }
+        if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { it.copy(files = it.files - gone) } }
         state.folder?.let { folder ->
             Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Working in $folder" + state.device?.let { " on ${it.name}" }.orEmpty(), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -366,7 +369,7 @@ private fun Composer(
         }
         problem?.let { Text(it, Modifier.padding(horizontal = 8.dp).clickable { problem = null }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         BasicTextField(
-            draft.text, { text -> onChange { Draft(text, it.files) } },
+            draft.text, { text -> onChange { it.copy(text = text) } },
             Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 220.dp).padding(horizontal = 10.dp, vertical = 8.dp).onPreviewKeyEvent {
                 if (platform.isDesktop && it.key == Key.Enter && !it.isShiftPressed) {
                     if (it.type == KeyEventType.KeyDown && !state.replying) onSend()
@@ -377,7 +380,7 @@ private fun Composer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { field ->
                 Box {
-                    if (draft.text.isEmpty()) Text("Message", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (draft.text.isEmpty()) Text(if (draft.research && state.searches) "What should be researched?" else "Message", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     field()
                 }
             },
@@ -389,7 +392,7 @@ private fun Composer(
                     try {
                         platform.pickFiles { file ->
                             val added = swarm.attach(file.name, file.mime, file.bytes)
-                            onChange { if (it.files.any { f -> f.id == added.id }) it else Draft(it.text, it.files + added) }
+                            onChange { if (it.files.any { f -> f.id == added.id }) it else it.copy(files = it.files + added) }
                         }
                     } catch (e: ChatException) {
                         problem = e.message
@@ -403,6 +406,9 @@ private fun Composer(
                     if (device.folders.isEmpty()) Text("To work on ${device.name}, open Swarm's Settings there and add a folder for linked devices.", Modifier.widthIn(max = 280.dp).padding(16.dp))
                     device.folders.forEach { folder -> DropdownMenuItem({ Text(folder) }, { swarm.workIn(folder); choosing = false }) }
                 }
+            }
+            if (state.searches) IconToggleButton(draft.research, { on -> onChange { it.copy(research = on) } }) {
+                Icon(Icons.Outlined.TravelExplore, if (draft.research) "Research is on for this message" else "Research this and write a report")
             }
             TextButton({ if (state.settings.providers.isEmpty() && state.settings.devices.isEmpty()) onSettings() else picking = true }, Modifier.weight(1f, fill = false)) {
                 Text(state.model?.model?.plus(state.device?.let { " on ${it.name}" }.orEmpty()) ?: "Pick a model", maxLines = 1, overflow = TextOverflow.Ellipsis)
