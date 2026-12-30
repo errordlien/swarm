@@ -133,6 +133,8 @@ class Assistant(
     private val asking = Mutex()
     /** The last thing said in the Matrix chat, by either. */
     @Volatile private var last: String? = null
+    /** Held until [last] is up to date with what's being sent. An answer to it can be back before that. */
+    private val speaking = Mutex()
     /** Whether the reply being written is for the Matrix chat, not the page. */
     @Volatile private var inRoom = true
 
@@ -171,7 +173,7 @@ class Assistant(
     private suspend fun post(body: String, html: String): String? {
         val room = person.value.room ?: return null
         return try {
-            mouth.send(room, body, html).also { last = it }
+            speaking.withLock { mouth.send(room, body, html).also { last = it } }
         } catch (e: java.io.IOException) {
             log("Couldn't send a message to ${person.value.userId}: ${e.message}")
             null
@@ -180,10 +182,10 @@ class Assistant(
 
     /** Something the person wrote in the Matrix chat. [replyTo] is the message they were replying to. */
     suspend fun hear(event: String, text: String, files: List<Attachment> = emptyList(), replyTo: String? = null) {
-        val before = last
-        last = event
         val word = text.trim().lowercase().trimEnd('.', '!', '?')
         val answer = if (files.isEmpty()) ANSWERS[word] else null
+        val before = if (answer != null) speaking.withLock { last } else last
+        last = event
         val open = questions.value
         val question = if (answer != null) questionFor(replyTo ?: before.orEmpty()) else null
         when {
@@ -235,7 +237,7 @@ class Assistant(
         made(reply).forEach { file ->
             try {
                 val bytes = swarm.file(file.id) ?: throw java.io.IOException("It's gone.")
-                last = mouth.give(room, file.name, file.mime, bytes)
+                speaking.withLock { last = mouth.give(room, file.name, file.mime, bytes) }
             } catch (e: java.io.IOException) {
                 log("Couldn't send a file to ${person.value.userId}: ${e.message}")
                 say("I made \"${plain(file.name)}\", but couldn't send it here" + if ((e as? RefusedException)?.code == "M_TOO_LARGE") ". It's bigger than this server allows." else ".")

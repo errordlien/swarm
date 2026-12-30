@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -39,8 +40,10 @@ class AssistantTest {
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sent = Channel<Pair<String, String>>(Channel.UNLIMITED)
     private val ids = AtomicInteger()
+    /** How long Synapse takes to say what a message is called, after the person has it. */
+    @Volatile private var slow = 0L
     private val mouth = object : Mouth {
-        override suspend fun send(room: String, body: String, html: String): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); return id }
+        override suspend fun send(room: String, body: String, html: String): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); delay(slow); return id }
         override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to "$mime $name ${bytes.size > 100}"); return id }
         override suspend fun typing(room: String, on: Boolean) = Unit
         override fun link(userId: String) = "https://page/#t=1"
@@ -154,6 +157,16 @@ class AssistantTest {
         say("Mail Eve")
         assertEquals("Done too", heard().second)
         assertEquals(1, a.person.value.allowed.size)
+    }
+
+    @Test fun `takes an answer that comes back very fast`() = runBlocking {
+        slow = 300
+        answers += calls("Mail_send_mail", """{"to":"bob"}"""); answers += says("Done")
+        say("Mail Bob")
+        heard()
+        say("yes")
+        assertEquals("Done", heard().second)
+        assertEquals(1, used.size)
     }
 
     @Test fun `what's too long to read in a chat can't be agreed to there`() = runBlocking {
