@@ -14,11 +14,16 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 /** The address may be fine for chatting, but it doesn't list its models. */
@@ -81,6 +86,77 @@ class ChatClient(
         return exchange(request, withTools = tools.isNotEmpty(), read = ::readReply)
     }
 
+    /** The models that make pictures, where the provider has a list of them. */
+    suspend fun pictureModels(provider: Provider, key: String?): List<String> {
+        if (!isOpenRouter(provider)) return emptyList()
+        return exchange<String>(request("${provider.baseUrl}/images/models", key).get().build()) { response, emit ->
+            ((parse(response.source(MAX_ANSWER).readUtf8()) as? JsonObject)?.get("data") as? JsonArray)?.forEach { item -> (item as? JsonObject)?.text("id")?.let(emit) }
+        }.toList().distinct().sortedBy { it.lowercase() }
+    }
+
+    private fun isOpenRouter(provider: Provider) = provider.baseUrl.startsWith("https://openrouter.ai/")
+
+    /** Makes a picture, or changes the ones in [from]. */
+    suspend fun picture(provider: Provider, key: String?, model: String, prompt: String, shape: Shape?, from: List<Picture>): ByteArray = try {
+        askPicture(provider, key, model, prompt, shape, from)
+    } catch (e: ShapeException) {
+        // Not every model has these sizes, and any shape beats none.
+        askPicture(provider, key, model, prompt, null, from)
+    }
+
+    private class ShapeException(message: String) : ChatException(message)
+
+    private suspend fun askPicture(provider: Provider, key: String?, model: String, prompt: String, shape: Shape?, from: List<Picture>): ByteArray {
+        val json = "application/json".toMediaType()
+        val request = when {
+            // One address for both, with the pictures inside.
+            isOpenRouter(provider) -> request("${provider.baseUrl}/images", key).post(buildJsonObject {
+                put("model", model)
+                put("prompt", prompt)
+                shape?.let { put("aspect_ratio", it.ratio) }
+                if (from.isNotEmpty()) put("input_references", JsonArray(from.map { picture ->
+                    buildJsonObject { put("type", "image_url"); putJsonObject("image_url") { put("url", "data:${picture.mime};base64,${Base64.getEncoder().encodeToString(picture.bytes)}") } }
+                }))
+            }.toString().toRequestBody(json))
+            from.isEmpty() -> request("${provider.baseUrl}/images/generations", key).post(buildJsonObject {
+                put("model", model)
+                put("prompt", prompt)
+                shape?.let { put("size", it.size) }
+            }.toString().toRequestBody(json))
+            else -> request("${provider.baseUrl}/images/edits", key).post(MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+                addFormDataPart("model", model)
+                addFormDataPart("prompt", prompt)
+                shape?.let { addFormDataPart("size", it.size) }
+                // Servers that take one picture know it as "image", and the rest as a list.
+                from.forEach { addFormDataPart(if (from.size == 1) "image" else "image[]", it.name, it.bytes.toRequestBody(it.mime.toMediaTypeOrNull())) }
+            }.build())
+        }.build()
+        val answer = exchange<JsonObject>(request, missing = { ChatException("This provider can't ${if (from.isEmpty()) "make" else "change"} pictures at that address, or doesn't know the model \"$model\".") }, failed = { detail ->
+            if (shape != null && detail != null && SHAPE.containsMatchIn(detail)) ShapeException(detail) else null
+        }) { response, emit ->
+            val root = parse(response.source(MAX_ANSWER).readUtf8()) as? JsonObject ?: throw ChatException("That address answered, but not with a picture.")
+            errorMessage(root)?.let { throw ChatException(it) }
+            emit((root["data"] as? JsonArray)?.firstOrNull() as? JsonObject ?: throw ChatException("The provider answered without a picture."))
+        }.toList().single()
+        answer.text("b64_json")?.takeIf { it.isNotEmpty() }?.let { text ->
+            return try { Base64.getDecoder().decode(text.substringAfter("base64,")) } catch (e: IllegalArgumentException) { throw ChatException("The picture was damaged on the way.", e) }
+        }
+        return download(provider, answer.text("url") ?: throw ChatException("The provider answered without a picture."))
+    }
+
+    /** Fetches a picture from where the provider put it. The key stays here, and it can't be somewhere on the home network, unless the provider is too. */
+    private suspend fun download(provider: Provider, address: String): ByteArray {
+        if (address.startsWith("data:")) return try { Base64.getDecoder().decode(address.substringAfter(',')) } catch (e: IllegalArgumentException) { throw ChatException("The picture was damaged on the way.", e) }
+        val url = address.toHttpUrlOrNull() ?: throw ChatException("The provider gave an address for the picture that doesn't work.")
+        val same = url.host == provider.baseUrl.toHttpUrlOrNull()?.host
+        if (!same && (!url.isHttps || FoundPages().apply { add(url) }.contains(url).not())) throw ChatException("The provider put the picture somewhere Swarm won't fetch it from: ${url.host}.")
+        val client = if (same) http else http.newBuilder().dns(PublicOnly).build()
+        return client.fetch(Request.Builder().url(url).build(), "The provider") { response ->
+            if (!response.isSuccessful) throw ChatException("The picture was made, but couldn't be fetched (error ${response.code}).")
+            response.source(MAX_ANSWER).readByteArray()
+        }
+    }
+
     private fun readReply(response: Response, emit: (ChatEvent) -> Unit) {
         val think = ThinkSplitter(emit)
         val calls = CallCollector()
@@ -131,13 +207,13 @@ class ChatClient(
     }
 
     /** Runs a call off the main thread. Stopping the collector drops the connection straight away. */
-    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, withTools: Boolean = false, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
+    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, withTools: Boolean = false, failed: (String?) -> ChatException? = { null }, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
         val call = http.newCall(request)
         launch(Dispatchers.IO) {
             try {
                 call.execute().use { response ->
                     if (missing != null && response.code in setOf(404, 405, 501)) throw missing()
-                    if (!response.isSuccessful) throw failure(response, withTools)
+                    if (!response.isSuccessful) throw failure(response, withTools, failed)
                     read(response) { trySendBlocking(it) }
                 }
                 close()
@@ -148,8 +224,9 @@ class ChatClient(
         awaitClose { call.cancel() }
     }
 
-    private fun failure(response: Response, withTools: Boolean): ChatException {
+    private fun failure(response: Response, withTools: Boolean, own: (String?) -> ChatException?): ChatException {
         val detail = runCatching { parse(response.peekBody(MAX_ERROR_BYTES).string()) as? JsonObject }.getOrNull()?.let(::errorMessage)
+        if (response.code in setOf(400, 422)) own(detail)?.let { return it }
         if (response.code in setOf(400, 404, 422, 500, 501) && detail != null && NO_SYSTEM.containsMatchIn(detail)) throw NoSystemException(detail)
         // Ollama and others say no to the whole request when a model has no tools.
         if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && TOOLS.containsMatchIn(detail)) {
@@ -169,6 +246,7 @@ class ChatClient(
     private companion object {
         const val MAX_ERROR_BYTES = 64L * 1024
         const val MAX_ANSWER = 64L * 1024 * 1024
+        val SHAPE = Regex("\\bsize\\b|aspect.?ratio|resolution|dimension", RegexOption.IGNORE_CASE)
         val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)
         val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
         // Gemma's, OpenAI's early reasoning models' and Mistral's older templates' ways of saying it.

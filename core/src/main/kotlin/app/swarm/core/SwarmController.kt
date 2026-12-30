@@ -144,6 +144,8 @@ class SwarmController(
     private val pdf: PdfTools? = null,
     /** Where code runs and searches go, if that isn't the Honeycomb of the account signed in here. */
     helper: (suspend () -> Helper?)? = null,
+    /** Runs code on this device, where that's possible. */
+    private val localCode: LocalCode? = null,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -155,7 +157,7 @@ class SwarmController(
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now, door)
     private val serverTools = ServerTools(baseHttp, helper ?: { account.helper() }, now) { offers -> mutable.update { it.copy(offers = offers) } }
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, allowed, pdf, serverTools)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, allowed, pdf, serverTools, localCode)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders) { busy -> mutable.update { it.copy(hosting = busy) } }
@@ -435,14 +437,14 @@ class SwarmController(
     }
 
     /** Returns false, leaving what was typed alone, when it can't be sent yet. */
-    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false): Boolean {
+    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false): Boolean {
         val s = state.value
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
         val chat = s.open ?: Conversation(
             title = titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, projectId = s.project?.id, projectAt = now(),
         )
-        return ask(chat, Message(parentId = chat.leafId, role = Role.USER, text = text.trim(), attachments = attachments, research = research, createdAt = now()), model)
+        return ask(chat, Message(parentId = chat.leafId, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, createdAt = now()), model)
     }
 
     /** Sends a changed copy of [message] as a new version. The old one stays, one tap away. */
@@ -451,7 +453,7 @@ class SwarmController(
         val chat = s.open ?: return false
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && message.attachments.isEmpty()) return false
-        return ask(chat, Message(parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, createdAt = now()), model)
+        return ask(chat, Message(parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, createdAt = now()), model)
     }
 
     /** Asks for another version of a reply, from whichever model is picked now. */
@@ -1370,8 +1372,28 @@ class SwarmController(
         saveSettings()
     }
 
+    /** The model that makes pictures, on this device, or null for none. */
+    fun pickImageModel(ref: ModelRef?) {
+        mutable.update { it.copy(settings = it.settings.copy(imageModel = ref)) }
+        saveSettings()
+    }
+
+    /** Models that make pictures at a provider, by its own list or their names. */
+    suspend fun pictureModels(provider: Provider): List<String> {
+        val listed = try { client.pictureModels(provider, keys[provider.id]) } catch (_: ChatException) { emptyList() }
+        return listed.ifEmpty { state.value.settings.models[provider.id].orEmpty().filter(::makesPictures) }
+    }
+
     fun useServerTools(on: Boolean) {
         mutable.update { it.copy(settings = it.settings.copy(serverTools = on)) }
+        saveSettings()
+    }
+
+    /** Whether this device can run code by itself. */
+    val runsCode: Boolean get() = localCode != null
+
+    fun runCodeHere(on: Boolean) {
+        mutable.update { it.copy(settings = it.settings.copy(localCode = on)) }
         saveSettings()
     }
 

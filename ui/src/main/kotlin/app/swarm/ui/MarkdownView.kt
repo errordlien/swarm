@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -43,6 +44,7 @@ import app.swarm.core.Block
 import app.swarm.core.artifactKind
 import app.swarm.core.parseInline
 import app.swarm.core.parseMarkdown
+import app.swarm.core.parsePatch
 
 /** With [onOpen], a page, document or long code shows as a card, which says which code block it was. */
 @Composable
@@ -126,6 +128,13 @@ private fun annotate(text: String, codeBack: Color, linkColour: Color, platform:
 
 @Composable
 private fun CodeBlock(block: Block.Code, platform: Platform) {
+    val patch = remember(block) { if (block.language.lowercase() in setOf("diff", "patch")) parsePatch(block.code) else emptyList() }
+    if (patch.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            patch.forEachIndexed { i, file -> DiffView(file.rows, Modifier.heightIn(max = 480.dp), file.name) { if (i == 0) TextButton({ platform.copy(block.code) }) { Text("Copy") } } }
+        }
+        return
+    }
     val shape = RoundedCornerShape(10.dp)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)

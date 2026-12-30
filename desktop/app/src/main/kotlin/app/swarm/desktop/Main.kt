@@ -9,9 +9,11 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.swarm.core.ChatStore
 import app.swarm.core.FolderPlaces
+import app.swarm.core.LocalCode
 import app.swarm.core.LocalFiles
 import app.swarm.core.PdfBox
 import app.swarm.core.SwarmController
+import app.swarm.core.computerBrowser
 import app.swarm.core.computerTools
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
@@ -49,7 +51,7 @@ fun main() {
     }
     clearPages()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox)
+    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) })
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         Window(

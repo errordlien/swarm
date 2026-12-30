@@ -70,6 +70,8 @@ data class ToolCall(
     val asking: Boolean = false,
     /** What the arguments don't show, like the note an id stands for. */
     val about: String? = null,
+    /** What the file it writes held before, if that's short enough to keep. */
+    val before: String? = null,
     val result: String? = null,
     /** What it made for the person. */
     val files: List<Attachment> = emptyList(),
@@ -104,6 +106,8 @@ data class Message(
     val attachments: List<Attachment> = emptyList(),
     /** The person wants this looked into properly, with a report. */
     val research: Boolean = false,
+    /** The person wants a code review. */
+    val review: Boolean = false,
     /** What wrote it, for replies. */
     val model: ModelRef? = null,
     val createdAt: Long,
@@ -342,6 +346,10 @@ data class Settings(
     val webPages: Boolean = true,
     /** Run code and search on the person's Honeycomb, where it offers that. Not synced: the server could turn it on, and files used with code go there. */
     val serverTools: Boolean = true,
+    /** Whether code may run on this device when no server does it. Only for this device. */
+    val localCode: Boolean = true,
+    /** Makes pictures, for any chat model. Null for none. Every picture costs something, so the person picks it, on each device. */
+    val imageModel: ModelRef? = null,
     /** The person's other devices. */
     val devices: List<Device> = emptyList(),
     /** What the others call this one. Blank until it's changed from the usual name. */
