@@ -74,13 +74,15 @@ class LinkTest {
     @Test fun `hands over the whole job, and asks where the person is`() = runBlocking {
         val (phone, pc) = pair()
         val work = folder.newFolder("work")
-        phone.swarm.workIn(work.path)
-        assertTrue(phone.swarm.send("Try"))
-        assertTrue(phone.settled().notice!!.contains("aren't allowed to work in"))
-
         pc.swarm.shareFolder(work.path, true)
         phone.swarm.refreshDevices()
         phone.until { work.path in it.settings.devices.single().folders }
+        phone.swarm.workIn(work.path)
+        // Taken away again, before the phone hears of it.
+        pc.swarm.shareFolder(work.path, false)
+        assertTrue(phone.swarm.send("Try"))
+        assertTrue(phone.settled().notice!!.contains("aren't allowed to work in"))
+        pc.swarm.shareFolder(work.path, true)
         val note = phone.swarm.attach("notes.md", null, "remember milk".encodeToByteArray())
         val args = kotlinx.serialization.json.JsonPrimitive("{\"path\":\"out.txt\",\"content\":\"ham\"}")
         model.enqueue(MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"write_file\",\"arguments\":$args}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
@@ -132,6 +134,8 @@ class LinkTest {
         val (phone, pc) = pair()
         val work = folder.newFolder("work")
         pc.swarm.shareFolder(work.path, true)
+        phone.swarm.refreshDevices()
+        phone.until { work.path in it.settings.devices.single().folders }
         phone.swarm.workIn(work.path)
         model.enqueue(slow("start"))
         phone.swarm.send("Hi")
@@ -262,6 +266,17 @@ class LinkTest {
         pc.swarm.send("From the PC"); pc.settled()
         val away = Node("phone", phone.dir, phone.secrets)
         same(away, pc) { it.keys == setOf(keep) && it.getValue(keep).messages.size == 4 }
+
+        // Added to on one while it's deleted on the other: it stays.
+        pc.quit()
+        model.enqueue(sse("mine"))
+        away.swarm.delete(keep)
+        val back = Node("pc", pc.dir, pc.secrets)
+        back.swarm.syncChats(back.swarm.state.value.settings.devices.single().id, false)
+        back.swarm.open(keep)
+        back.swarm.send("Not yet"); back.settled()
+        back.swarm.syncChats(back.swarm.state.value.settings.devices.single().id, true)
+        same(away, back) { it.getValue(keep).messages.size == 6 }
     }
 
     @Test fun `keeps chats to itself when told to`() = runBlocking {
@@ -273,5 +288,21 @@ class LinkTest {
         assertTrue(pc.swarm.state.value.chats.isEmpty())
         pc.swarm.syncChats(pc.swarm.state.value.settings.devices.single().id, true)
         same(phone, pc) { it.size == 1 }
+    }
+
+    @Test fun `works only in folders picked or shared here`() = runBlocking {
+        val (phone, pc) = pair()
+        model.enqueue(sse("one"))
+        phone.swarm.send("Hi"); phone.settled()
+        val id = phone.swarm.state.value.openId!!
+        phone.swarm.workIn("/somewhere/private")
+        same(phone, pc) { it[id]?.folder == "/somewhere/private" }
+        pc.swarm.open(id)
+        assertNull(pc.swarm.state.value.folder)
+        pc.swarm.workIn("/picked")
+        assertEquals("/picked", pc.swarm.state.value.folder)
+        same(phone, pc) { it.getValue(id).folder == "/picked" }
+        // Never shared with the phone, so it can't be used from there.
+        assertNull(phone.swarm.state.value.folder)
     }
 }

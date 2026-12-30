@@ -42,7 +42,7 @@ internal class Host(
             is Ask.Follow -> mine(device, ask.messageId)?.let { follow(it, wire) } ?: wire.send(GONE)
             is Ask.Reply -> mine(device, ask.messageId)?.let { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Stop -> { stopped += device to ask.messageId; mine(device, ask.messageId)?.job?.cancel(); wire.send(Told.Ok) }
-            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.File -> Unit
+            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File -> Unit
         }
     }
 

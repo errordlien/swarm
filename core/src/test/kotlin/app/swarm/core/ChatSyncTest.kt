@@ -12,7 +12,7 @@ class ChatSyncTest {
 
     @Test fun `joins the same way round whichever goes first`() {
         val base = Conversation("c", "Old", 1, 5, listOf(message("a", null, 1), message("b", "a", 2)), "b", ModelRef("p", "m"))
-        val phone = base.copy(title = "Renamed", changedAt = 20).shared("phone")
+        val phone = base.copy(title = "Renamed", titledAt = 7).shared("phone")
         val pc = base.copy(messages = base.messages.map { it.copy(model = it.model!!.copy(device = "phone")) } + message("c", "b", 3), leafId = "c", updatedAt = 10).shared("pc")
         val joined = join(phone, pc)
         assertEquals(joined, join(pc, phone))

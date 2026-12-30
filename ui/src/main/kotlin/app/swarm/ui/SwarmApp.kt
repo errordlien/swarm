@@ -75,6 +75,12 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     val drafts = remember { mutableStateMapOf<String, Draft>() }
     var settings by remember { mutableStateOf(false) }
 
+    // Something half typed in a chat that was then deleted, here or on another device, moves to the new chat.
+    LaunchedEffect(state.openId) {
+        if (state.openId == null) drafts.keys.filter { it.isNotEmpty() && it !in state.chats }.forEach { gone ->
+            drafts.remove(gone)?.let { left -> if (drafts[""] == null) drafts[""] = left }
+        }
+    }
     LaunchedEffect(state.alert) {
         state.alert?.let {
             swarm.dismissAlert()

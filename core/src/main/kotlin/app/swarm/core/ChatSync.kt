@@ -20,32 +20,39 @@ internal class ChatSync(
 ) {
     private val prints = ConcurrentHashMap<String, Pair<Conversation, String>>()
 
-    /** Asks the device at the other end of [wire] to compare. [me] is this device. */
-    suspend fun ask(me: String, wire: Wire) {
-        wire.send(Ask.Compare(overview(me), state.value.settings.deleted))
+    /** Asks the device at the other end of [wire] to compare. [me] is this device. Stops once chats aren't [shared] any more. */
+    suspend fun ask(me: String, wire: Wire, shared: () -> Boolean) {
+        wire.send(Ask.Compare(overview(me)))
         val told = when (val answer = wire.told()) {
             is Told.Differ -> answer
             is Told.No -> throw ChatException(answer.reason)
             else -> throw ChatException("That device gave an odd answer.")
         }
         bury(told.deleted)
-        repeat(told.coming) { receive(me, wire) }
-        told.want.forEach { send(me, it, wire) }
+        repeat(told.coming.size) { check(shared); receive(me, wire) }
+        told.want.forEach { check(shared); send(me, it, wire) }
+        wire.send(Ask.Buried(buried(told.coming)))
         wire.end()
         wire.told()
     }
 
-    suspend fun serve(me: String, ask: Ask.Compare, wire: Wire) {
-        bury(ask.deleted)
+    suspend fun serve(me: String, ask: Ask.Compare, wire: Wire, shared: () -> Boolean) {
+        val gone = buried(ask.chats.keys)
         val mine = overview(me)
         fun differs(id: String) = mine[id] != ask.chats[id] && mine[id] != BUSY && ask.chats[id] != BUSY
         val coming = mine.keys.filter(::differs)
         val want = ask.chats.keys.filter(::differs)
-        wire.send(Told.Differ(want, coming.size, state.value.settings.deleted))
-        coming.forEach { send(me, it, wire) }
-        repeat(want.size) { receive(me, wire) }
+        wire.send(Told.Differ(want, coming, gone))
+        coming.forEach { check(shared); send(me, it, wire) }
+        repeat(want.size) { check(shared); receive(me, wire) }
+        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats) }
         wire.send(Told.Ok)
     }
+
+    private fun check(shared: () -> Boolean) { if (!shared()) throw ChatException("That device isn't sharing chats.") }
+
+    /** Which of these were deleted here. */
+    private fun buried(ids: Collection<String>) = state.value.run { ids.filter { it !in chats }.mapNotNull { id -> settings.deleted[id]?.let { id to it } }.toMap() }
 
     /** A fingerprint of every chat. One with a reply still arriving waits its turn. */
     private fun overview(me: String): Map<String, String> {
@@ -73,7 +80,7 @@ internal class ChatSync(
         state.update { s ->
             changed = false
             val mine = s.chats[theirs.id]
-            if (mine?.busy == true || theirs.changed <= (s.settings.deleted[theirs.id] ?: Long.MIN_VALUE)) return@update s
+            if (mine?.busy == true || theirs.gone(s.settings.deleted[theirs.id])) return@update s
             val joined = (if (mine == null) theirs else join(mine.shared(me), theirs)).local(me)
             if (joined == mine) return@update s
             changed = true
@@ -83,14 +90,19 @@ internal class ChatSync(
     }
 
     /** Deletes what was deleted elsewhere, except chats that have been added to since. */
-    private suspend fun bury(deleted: Map<String, Long>) {
+    private suspend fun bury(deleted: Map<String, Set<String>>) {
+        if (deleted.isEmpty()) return
         var gone = emptySet<String>()
         var news = false
         state.update { s ->
-            val all = s.settings.deleted + deleted.filter { (id, at) -> at > (s.settings.deleted[id] ?: Long.MIN_VALUE) }
-            gone = s.chats.values.filter { !it.busy && it.changed <= (all[it.id] ?: Long.MIN_VALUE) }.map { it.id }.toSet()
+            val all = s.settings.deleted + deleted.mapValues { (id, messages) -> s.settings.deleted[id].orEmpty() + messages }
+            gone = deleted.keys.filterTo(HashSet()) { id -> s.chats[id]?.let { !it.busy && it.gone(all[id]) } == true }
             news = gone.isNotEmpty() || all != s.settings.deleted
-            if (!news) s else s.copy(chats = s.chats - gone, openId = s.openId.takeIf { it !in gone }, settings = s.settings.copy(deleted = all))
+            val open = s.open?.takeIf { it.id in gone }
+            if (!news) s else s.copy(
+                chats = s.chats - gone, openId = s.openId.takeIf { open == null }, settings = s.settings.copy(deleted = all),
+                alert = if (open != null) "\"${open.title}\" was deleted on another device." else s.alert,
+            )
         }
         if (news) onChanged(gone)
     }
@@ -109,6 +121,15 @@ internal class ChatSync(
         private val json = Json { ignoreUnknownKeys = true }
         private val inOrder = compareBy<Message>({ it.createdAt }, { it.id })
 
+        /** Enough of an id to tell a chat's messages apart. */
+        private fun mark(message: Message) = message.id.take(8)
+
+        /** What to remember about a chat when it's deleted. */
+        internal fun marks(chat: Conversation): Set<String> = chat.messages.mapTo(HashSet(), ::mark)
+
+        /** Deleted, with nothing in it that the device deleting it hadn't seen. */
+        private fun Conversation.gone(deleted: Set<String>?) = deleted != null && messages.all { mark(it) in deleted }
+
         private fun print(chat: Conversation): String =
             MessageDigest.getInstance("SHA-256").digest(json.encodeToString(chat).encodeToByteArray()).take(16).joinToString("") { "%02x".format(it) }
 
@@ -124,14 +145,15 @@ internal class ChatSync(
             return copy(model = model?.here(), messages = messages.map { it.copy(model = it.model?.here()) })
         }
 
-        /** Every message from both. The title, model and version shown come from whichever was changed last. */
+        /** Every message from both. The title comes from the last rename, and the model, folder and version shown from the last change to those. */
         internal fun join(a: Conversation, b: Conversation): Conversation {
             if (a == b) return a
             val newest = if (a.changed != b.changed) maxOf(a, b, compareBy { it.changed }) else maxOf(a, b, compareBy { json.encodeToString(it) })
+            val titled = if (a.titledAt != b.titledAt) maxOf(a, b, compareBy { it.titledAt }) else newest
             val messages = (a.messages + b.messages).groupBy { it.id }.values
                 // The same message only differs if something went wrong. Any choice will do, if both make it.
                 .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxBy { m -> json.encodeToString(m) } } }
-            return newest.copy(messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt))
+            return newest.copy(title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt))
         }
     }
 }
