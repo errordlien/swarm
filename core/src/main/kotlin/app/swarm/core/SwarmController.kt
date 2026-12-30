@@ -147,7 +147,7 @@ class SwarmController(
             disk.withLock {
                 var problem: String? = null
                 val chats = store.loadChats()
-                val settings = store.loadSettings().let { s ->
+                val settings = store.loadSettings().let { it.copy(servers = it.servers.map(ToolServer::named)) }.let { s ->
                     // Before chats were synced, every folder in one was picked here.
                     if (s.pickedFolders != null) s else s.copy(pickedFolders = chats.filter { it.model?.device == null }.mapNotNull { it.folder }.toSet())
                 }

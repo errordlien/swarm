@@ -39,11 +39,15 @@ that changes something.
   search files there. It asks before changing a file or running a command.
   Commands run as you, so they can reach anything you can: read them first.
 - **Tool servers (MCP)** are added in Settings. Pick an official one from the
-  list (Microsoft Learn, Microsoft 365, GitHub, Home Assistant, Terraform,
-  Cloudflare, AWS, GitLab, Atlassian, Notion, Linear, Sentry, Hugging Face or
-  Stripe), or type any other server's address. If it needs an account, you sign
+  list (Microsoft Learn, Microsoft 365 Admin, Work IQ, GitHub, Home Assistant, HCP
+  Terraform, Cloudflare, AWS, GitLab, Atlassian, Notion, Linear, Sentry,
+  Hugging Face or Stripe), or type any other server's address. If it needs an account, you sign
   in on its own page in your browser. Servers that run as a local program don't
   work yet.
+- **Microsoft 365 and Terraform's registry** are in the same list, but Swarm
+  talks to them itself. Microsoft 365 reads Outlook mail, the calendar and
+  OneDrive, for work and personal accounts, and can't send or change anything.
+  Add it twice to use both. A workplace's admin may have to approve it once.
 - **Web pages** can be read, asking once per site. There's no web search yet; a
   tool server can add one.
 - **Documents**: attach a PDF, Word, Excel or PowerPoint file (not the older .doc,
