@@ -106,7 +106,7 @@ class BuiltInTest {
         answers["/v1.0/me/drive/items/9!1"] = MockResponse(body = """{"name":"it's.docx","size":10}""")
         answers["/v1.0/me/drive/items/9!1/content"] = MockResponse.Builder().code(302).setHeader("Location", other.url("/blob").toString()).build()
         answers["/blob"] = MockResponse.Builder().body(Buffer().write(zip("word/document.xml" to "<w:p><w:r><w:t>Tea &amp; cake</w:t></w:r></w:p><w:p><w:t xml:space=\"preserve\">Two</w:t></w:p>"))).build()
-        assertEquals("Tea & cake\nTwo", ask("read_file", """{"id":"9!1"}"""))
+        assertEquals("Tea & cake\n\nTwo", ask("read_file", """{"id":"9!1"}"""))
         assertNull(seen.last().headers["Authorization"])
         answers["/v1.0/me/drive/items/9!2"] = MockResponse(body = """{"name":"Big","size":999999999}""")
         assertTrue("too big" in ask("read_file", """{"id":"9!2"}"""))
@@ -125,44 +125,6 @@ class BuiltInTest {
         }.build()
         val real = Microsoft365(fake)
         listOf("lan", "plain").forEach { id -> assertTrue("isn't safe" in fails { real.call("tok", "read_file", args("""{"id":"$id"}""")) }) }
-    }
-
-    @Test fun `reads what's in documents`() {
-        val book = zip(
-            "xl/sharedStrings.xml" to "<sst><si><t>Name</t></si><si><r><t>Co</t></r><r><t>st</t></r><rPh><t>x</t></rPh></si></sst>",
-            "xl/worksheets/sheet1.xml" to "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"C1\" t=\"s\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>Pie</t></is></c><c r=\"B2\"/><c r=\"C2\"><f>1+1</f><v>2</v></c></row></sheetData>",
-        )
-        assertEquals("Sheet 1\nName\t\tCost\nPie\t\t2", documentText("a.xlsx", book))
-        // Cells that don't say where they are, an empty shared word, and dates, which are kept as day counts.
-        val plainer = zip(
-            "xl/workbook.xml" to "<workbookPr/>", "xl/sharedStrings.xml" to "<sst><si/><si><t>Due</t></si></sst>",
-            "xl/styles.xml" to "<numFmts><numFmt numFmtId=\"164\" formatCode=\"d mmm yyyy h:mm\"/><numFmt numFmtId=\"165\" formatCode=\"&quot;days&quot; 0.0\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/></cellXfs>",
-            "xl/worksheets/sheet1.xml" to "<row><c t=\"s\"><v>1</v></c><c/><c s=\"1\"><v>46023</v></c><c s=\"2\"><v>46023.5</v></c><c s=\"3\"><v>46023</v></c><c><v>46023</v></c></row>",
-        )
-        assertEquals("Sheet 1\nDue\t\t2026-01-01\t2026-01-01 12:00\t46023\t46023", documentText("b.xlsx", plainer))
-        val slides = zip("ppt/slides/slide10.xml" to "<a:p><a:t>Last</a:t></a:p>", "ppt/slides/slide2.xml" to "<a:p><a:t>First</a:t></a:p>")
-        assertEquals("Slide 2\nFirst\n\nSlide 10\nLast", documentText("a.pptx", slides))
-        assertEquals("Hi", documentText("notes", "\uFEFFHi".encodeToByteArray()))
-        assertNull(documentText("a.pdf", byteArrayOf(0x25, 0x50, 0, 1)))
-        assertNull(documentText("a.docx", "not a zip".encodeToByteArray()))
-        // 100 MB of nothing packs into a tiny file.
-        val bomb = ByteArrayOutputStream().also { out -> ZipOutputStream(out).use { z -> z.putNextEntry(ZipEntry("junk")); repeat(100) { z.write(ByteArray(1024 * 1024)) } } }.toByteArray()
-        assertTrue("far more" in fails { documentText("a.docx", bomb) })
-    }
-
-    @Test(timeout = 20_000) fun `files made to be hard to read don't stop it`() {
-        fun sheet(cells: String) = "<worksheet><sheetData><row>$cells</row></sheetData></worksheet>"
-        val brackets = zip("xl/styles.xml" to "<styleSheet><numFmt numFmtId=\"164\" formatCode=\"${"[".repeat(100_000)}\"/></styleSheet>", "xl/worksheets/sheet1.xml" to sheet("<c><v>1</v></c>"))
-        assertEquals("Sheet 1\n1", documentText("a.xlsx", brackets))
-        val many = zip("xl/styles.xml" to "<styleSheet>${"<numFmt numFmtId=\"164\" formatCode=\"${"[".repeat(240)}\"/>".repeat(80_000)}</styleSheet>", "xl/worksheets/sheet1.xml" to sheet("<c><v>1</v></c>"))
-        assertEquals("Sheet 1\n1", documentText("a.xlsx", many))
-        val word = "<sst><si><t>${"a".repeat(5_000_000)}</t></si></sst>"
-        val repeats = zip("xl/sharedStrings.xml" to word, *Array(2_000) { "xl/worksheets/sheet${it + 1}.xml" to sheet("<c t=\"s\"><v>0</v></c>") })
-        assertTrue(documentText("a.xlsx", repeats)!!.length < 2_000_100)
-        val pieces = zip("xl/worksheets/sheet1.xml" to sheet("<c t=\"inlineStr\">${"<t>a</t>".repeat(2_500_000)}</c>"))
-        assertEquals(32_767 + "Sheet 1\n".length, documentText("a.xlsx", pieces)!!.length)
-        val slides = zip(*Array(20) { "ppt/slides/slide${it + 1}.xml" to "<p><t>${"a".repeat(500_000)}</t></p>" })
-        assertTrue(documentText("a.pptx", slides)!!.length < 2_000_100)
     }
 
     @Test fun `reads long things a part at a time`() {

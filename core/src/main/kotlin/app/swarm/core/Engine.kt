@@ -16,6 +16,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -63,14 +64,16 @@ internal class Engine(
     private val more: (String) -> List<Tool> = { emptyList() },
     /** What "always in this chat" was said to. Forgotten when Swarm closes, unless this set keeps it. */
     private val allowed: MutableSet<List<String>> = ConcurrentHashMap.newKeySet(),
+    private val pdf: PdfTools? = null,
 ) {
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
-    private val builtIns = builtIns(web)
+    private val builtIns = builtIns(web, pdf)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
     /** Questions on screen, by [place]. */
     private val questions = ConcurrentHashMap<String, CompletableDeferred<Answer>>()
+    private val documents = Documents(store, pdf)
     private val withoutTools: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
     private val withoutSystem: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
@@ -105,11 +108,13 @@ internal class Engine(
         }
         try {
             checkpoint()
-            var tools = if (model in withoutTools) emptyList() else toolsFor(work)
+            val files = ChatFiles(history.flatMap { it.files }, store::readFile)
+            val all = toolsFor(work, files)
+            var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
             val own = more(work.chatId).mapTo(hashSetOf(REMEMBER, FORGET)) { it.name }
-            // The web page and memory tools aren't something the person set up, so don't fuss about it.
-            val wanted = toolsFor(work).any { it.name != WEB_PAGE && it.name !in own }
+            // What comes with Swarm isn't something the person set up, so don't fuss about it.
+            val wanted = all.any { !it.extra && it.name !in own }
             if (tools.isEmpty() && wanted) notice = NO_TOOLS
             while (true) {
                 val soFar = synchronized(lock) { steps.toList() }
@@ -167,13 +172,13 @@ internal class Engine(
                     reasoningField = null
                 }
                 val step = steps.lastIndex
-                val outside = work.files || history.any { it.attachments.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name !in own }
+                val outside = work.files || history.any { it.files.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name !in own }
                 calls.indices.forEach { at ->
                     fun set(edit: (ToolCall) -> ToolCall) {
                         synchronized(lock) { steps[step] = steps[step].copy(calls = steps[step].calls.mapIndexed { i, c -> if (i == at) edit(c) else c }) }
                         show(MessageState.STREAMING)
                     }
-                    use(work, blank.id, step, at, calls[at], tools, outside, ::set)
+                    use(work, blank.id, step, at, calls[at], tools, files, outside, ::set)
                     checkpoint()
                 }
                 if (steps.size >= MAX_STEPS) return show(MessageState.STOPPED, "Paused after $MAX_STEPS rounds of tools. Say \"continue\" to carry on.")
@@ -192,7 +197,7 @@ internal class Engine(
     // Tools
 
     /** Runs one call, asking first if it should, and records how it went through [set]. */
-    private suspend fun use(work: Work, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, outside: Boolean, set: ((ToolCall) -> ToolCall) -> Unit) {
+    private suspend fun use(work: Work, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, files: ChatFiles, outside: Boolean, set: ((ToolCall) -> ToolCall) -> Unit) {
         fun done(result: ToolResult) = set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(result.text)) }
         val tool = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
@@ -213,15 +218,30 @@ internal class Engine(
             if (stopped(e)) throw e
             ToolResult((e as? ChatException)?.message ?: "It went wrong: ${e.message ?: e::class.simpleName}", failed = true)
         }
+        val made = try {
+            withContext(Dispatchers.IO) { result.files.map { keep(it) } }
+        } catch (e: IOException) {
+            return done(ToolResult((e as? ChatException)?.message ?: "It was made, but couldn't be saved on this device: ${e.message}", failed = true))
+        }
+        made.forEach(files::add)
+        set { it.copy(files = made) }
         done(result)
     }
 
-    private fun toolsFor(work: Work): List<Tool> {
+    private fun keep(file: MadeFile): Attachment {
+        if (file.bytes.size > SwarmController.MAX_FILE) throw ChatException("\"${file.name}\" came out over 20 MB, which is more than a chat can keep.")
+        val image = SwarmController.imageType(file.bytes)
+        val kind = if (image != null) AttachmentKind.IMAGE else if (file.bytes.size <= SwarmController.MAX_TEXT && SwarmController.isText(file.bytes)) AttachmentKind.TEXT else AttachmentKind.FILE
+        return store.addFile(visible(file.name).take(150), image ?: file.mime, file.bytes, kind)
+    }
+
+    private fun toolsFor(work: Work, files: ChatFiles): List<Tool> {
         val settings = settings()
         val folder = work.folder
         val tools = mutableListOf<Tool>()
         if (folder != null && computer != null) tools += computer(File(folder))
         if (settings.webPages) tools += webPageTool(web)
+        tools += makeTools(pdf, files)
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
         tools += more(work.chatId)
         // Always taken, as what those two return isn't treated as coming from outside.
@@ -303,15 +323,19 @@ internal class Engine(
             }
             if (text.isNotEmpty()) text.append("\n\n")
             for (file in message.attachments) {
-                size += file.size
+                val read = if (file.kind == AttachmentKind.FILE) documents.read(file) else null
+                size += read?.size ?: file.size
                 if (size > MAX_TOTAL) throw ChatException("The files in this chat are over 24 MB together. Start a new chat for more.")
+                if (read != null) {
+                    text.append("File: ${file.name}\n\n${read.text.ifEmpty { "[There are no words in this file to read.]" }}\n\n---\n\n")
+                    read.pages.forEach { images += image("image/jpeg", it) }
+                    continue
+                }
                 val bytes = store.readFile(file.id) ?: throw ChatException("\"${file.name}\" is no longer on this device.")
                 when (file.kind) {
                     AttachmentKind.TEXT -> text.append("File: ${file.name}\n\n${bytes.decodeToString()}\n\n---\n\n")
-                    AttachmentKind.IMAGE -> images += buildJsonObject {
-                        put("type", "image_url")
-                        putJsonObject("image_url") { put("url", "data:${file.mime};base64,${Base64.getEncoder().encodeToString(bytes)}") }
-                    }
+                    AttachmentKind.IMAGE -> images += image(file.mime, bytes)
+                    AttachmentKind.FILE -> Unit
                 }
             }
             text.append(message.text)
@@ -347,11 +371,14 @@ internal class Engine(
         // A picture's size says little about its tokens.
         if (content is JsonArray) content.sumOf { part -> (part as? JsonObject)?.text("text")?.length ?: 4_000 } else message.toString().length
     }) / 4L
+    private fun image(mime: String, bytes: ByteArray) = buildJsonObject {
+        put("type", "image_url")
+        putJsonObject("image_url") { put("url", "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}") }
+    }
 
     private fun entry(role: String, text: String) = buildJsonObject { put("role", role); put("content", text) }
 
     companion object {
-        private const val WEB_PAGE = "read_web_page"
         private const val NO_TOOLS = "This model can't use tools, so it answered without them."
         /** OpenAI's limit, and more than most models cope with. */
         const val MAX_TOOLS = 128

@@ -236,6 +236,17 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 answer(200, JsonObject(emptyMap()))
             }
             name == "api/state" -> state(assistant())
+            name == "api/file" -> {
+                if (requestMethod != "GET") throw Stop(405, "Use GET.")
+                val assistant = assistant()
+                val id = requestURI.query?.substringAfter("id=", "").orEmpty()
+                // Only what's in the chat on this page.
+                val file = assistant.swarm.state.value.chats[assistant.person.value.chatId]?.messages.orEmpty().flatMap(Assistant::made).firstOrNull { it.id == id }
+                val bytes = file?.let { runBlocking { assistant.swarm.file(it.id) } } ?: throw Stop(404, "That file is gone.")
+                // Always saved, never shown as part of this page.
+                responseHeaders.set("Content-Disposition", "attachment; filename*=UTF-8''" + java.net.URLEncoder.encode(file.name, "UTF-8").replace("+", "%20").replace("*", "%2A"))
+                answer(200, bytes, "application/octet-stream")
+            }
             name == "return" -> {
                 // The cookie says whose sign-in this is, so nobody can finish theirs in someone else's assistant.
                 val assistant = assistant()

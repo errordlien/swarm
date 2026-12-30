@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import app.swarm.BuildConfig
 import app.swarm.core.ChatException
 import app.swarm.core.SwarmController
@@ -192,6 +193,22 @@ class MainActivity : ComponentActivity(), Platform {
         }
     }
 
+    override suspend fun openFile(name: String, mime: String, bytes: ByteArray) {
+        try {
+            val uri = withContext(Dispatchers.IO) {
+                // One at a time, in a folder nothing else is in, which is all other apps can be shown.
+                val folder = File(cacheDir, "opened").apply { deleteRecursively(); mkdirs() }
+                val file = File(folder, name.replace('/', '_')).apply { writeBytes(bytes) }
+                FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
+            }
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: ActivityNotFoundException) {
+            throw ChatException("No app here opens \"$name\". You can still save it.", e)
+        } catch (e: IOException) {
+            throw ChatException("Couldn't open \"$name\". This device may be out of space.", e)
+        }
+    }
+
     override val showsPages = true
 
     // The page is boxed in by its own wrapper, and nothing of the app's is offered to it.
@@ -240,13 +257,13 @@ class MainActivity : ComponentActivity(), Platform {
         runCatching { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Swarm", text)) }
     }
 
-    override fun decodeImage(bytes: ByteArray): ImageBitmap? {
-        // Only ever shown as a thumbnail, so don't unpack a whole photo.
+    override fun decodeImage(bytes: ByteArray, side: Int): ImageBitmap? {
+        // Don't unpack a whole photo to show a small one.
         val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
         val options = BitmapFactory.Options().apply {
             inSampleSize = 1
-            while (minOf(size.outWidth, size.outHeight) / (inSampleSize * 2) >= THUMBNAIL) inSampleSize *= 2
+            while (minOf(size.outWidth, size.outHeight) / (inSampleSize * 2) >= side) inSampleSize *= 2
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
     }
@@ -255,7 +272,6 @@ class MainActivity : ComponentActivity(), Platform {
     override fun OnBack(enabled: Boolean, action: () -> Unit) = BackHandler(enabled, action)
 
     private companion object {
-        const val THUMBNAIL = 400
         const val MAX_SIDE = 2048
         val PHOTO_TYPES = setOf("image/jpeg", "image/heic", "image/heif", "image/avif")
     }

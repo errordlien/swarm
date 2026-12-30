@@ -19,7 +19,7 @@ import java.time.format.DateTimeFormatter
  * accounts. It's kept like any other [ToolServer], but Swarm brings the tools
  * itself, as there's no MCP server at this address. They only read.
  */
-internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.toHttpUrl(), private val zone: () -> ZoneId = ZoneId::systemDefault) : BuiltIn {
+internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.toHttpUrl(), private val pdf: PdfTools? = null, private val zone: () -> ZoneId = ZoneId::systemDefault) : BuiltIn {
     private val http = http.newBuilder().stayPut().build()
     // Graph hands files over from another address, which must be looked at before going there.
     private val still = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -182,8 +182,9 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
             if ((!first.isHttps && !isLocalHost(base.host)) || (isLocalHost(first.host) && !isLocalHost(base.host))) throw ChatException("Microsoft sent the file from an address that isn't safe, so Swarm stopped.")
             still.fetch(Request.Builder().url(first).build(), WHO, ::take)
         }
-        val text = documentText(name, bytes as? ByteArray ?: throw ChatException("Microsoft kept passing the file on, so Swarm stopped."))
-        return if (text == null) ToolResult("Swarm can't read \"$name\". It can read text, Word, Excel and PowerPoint files.", failed = true) else piece(text.ifBlank { "The file has no text in it." }, args)
+        // It goes to the model a piece at a time, so there can be more of it than usual.
+        val text = wordsIn(name, bytes as? ByteArray ?: throw ChatException("Microsoft kept passing the file on, so Swarm stopped."), pdf, limit = 2_000_000)
+        return if (text == null) ToolResult("Swarm can't read \"$name\". It can read text, ${if (pdf != null) "PDF, " else ""}Word, Excel and PowerPoint files.", failed = true) else piece(text.ifBlank { "The file has no text in it." }, args)
     }
 
     // Talking to Graph
@@ -240,13 +241,13 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
                 Triple("before?", "string", "Only mail from before this date or time, to go further back."), COUNT,
             )),
             ServerTool("read_mail", "Read a mail", "Returns one mail in full, and what's attached.", schema(Triple("id", "string", "The mail's id, from search_mail or list_mail"), START)),
-            ServerTool("read_mail_attachment", "Read an attachment", "Returns the text of a file attached to a mail: text, Word, Excel or PowerPoint.", schema(Triple("mail_id", "string", "The mail's id"), Triple("attachment_id", "string", "From read_mail"), START)),
+            ServerTool("read_mail_attachment", "Read an attachment", "Returns the text of a file attached to a mail: text, PDF, Word, Excel or PowerPoint.", schema(Triple("mail_id", "string", "The mail's id"), Triple("attachment_id", "string", "From read_mail"), START)),
             ServerTool("list_events", "Look at the calendar", "Lists what's in the person's main calendar between two dates, in their own time zone.", schema(
                 Triple("from", "string", "First day, like 2026-12-31, or a time, like 2026-12-31T09:00"), Triple("to?", "string", "Last day, or a time. Leave out for one day."),
             )),
             ServerTool("search_files", "Search files", "Searches the names and contents of the person's OneDrive files. Returns ids.", schema(Triple("query", "string", "Words to look for"), COUNT)),
             ServerTool("list_files", "List files", "Lists a folder in the person's OneDrive.", schema(Triple("folder_id?", "string", "The folder's id. Leave out for the top folder."))),
-            ServerTool("read_file", "Read a file", "Returns the text of a OneDrive file: text, Word, Excel or PowerPoint.", schema(Triple("id", "string", "The file's id, from search_files or list_files"), START)),
+            ServerTool("read_file", "Read a file", "Returns the text of a OneDrive file: text, PDF, Word, Excel or PowerPoint.", schema(Triple("id", "string", "The file's id, from search_files or list_files"), START)),
         )
     }
 }

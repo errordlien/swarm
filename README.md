@@ -5,7 +5,7 @@ at home or in the cloud. Later, your devices will pair up and share the work of
 running models.
 
 **Early days.** Swarm can chat, stream, edit, retry, keep every version, search,
-take pictures and text files, use tools, group chats into projects with their own
+read and make documents, take pictures and text files, use tools, group chats into projects with their own
 instructions and files, link your devices and keep the same chats on each.
 Pooling isn't built yet.
 
@@ -50,6 +50,21 @@ that changes something.
   Add it twice to use both. A workplace's admin may have to approve it once.
 - **Web pages** can be read, asking once per site. There's no web search yet; a
   tool server can add one.
+- **Documents**: attach a PDF, Word, Excel or PowerPoint file (not the older .doc,
+  .xls and .ppt) to a chat or project. Swarm reads the words on your device and
+  sends those to the model, not the file. A scanned PDF goes as pictures of its
+  first ten pages, for models that can see. The model can also make Word, PDF,
+  Excel and PowerPoint files. They show in the chat with **Open** and **Save**, and
+  come to your phone when a linked PC made them. Asking for a change makes a new
+  file, so a document you attached keeps its own look only in the original.
+
+## Projects
+
+A project keeps chats together, with instructions and files that every chat in it
+gets. Tap its icon in **New project** or **Edit project** to pick a symbol, any
+emoji and a colour. Give projects a group, like Work or Personal, and the sidebar
+puts them under that heading, which you can close. Icons and groups follow the
+project to your other devices. Which groups are closed stays on each one.
 
 ## Pages, documents and code
 

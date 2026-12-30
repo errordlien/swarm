@@ -79,6 +79,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
     // Mouth
 
     override suspend fun send(room: String, body: String, html: String): String? = homeserver.send(room, body, html)
+    override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String? = homeserver.give(room, name, mime, bytes)
     override suspend fun typing(room: String, on: Boolean) = homeserver.typing(room, on)
     override fun link(userId: String): String = this.link.invoke(userId)
 
@@ -194,7 +195,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
                 }
                 assistant.hear(id, if (content.text("filename") != null && body != name) body else "", listOf(file), replyTo)
             }
-            "m.audio", "m.video", "m.location" -> assistant.say("I can't use that kind of message yet. Text, pictures and text files work.")
+            "m.audio", "m.video", "m.location" -> assistant.say("I can't use that kind of message yet. Text, pictures, PDFs, Word, Excel, PowerPoint and text files work.")
         }
     }
 

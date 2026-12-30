@@ -51,10 +51,14 @@ class Homeserver(private val config: Config) {
         // Only where there's none, so a server's owner can change them.
         if (profile.text("displayname").let { it == null || it == config.bot }) ask("PUT", at("profile", config.botId, "displayname").build(), buildJsonObject { put("displayname", name) })
         if (profile.text("avatar_url").isNullOrEmpty()) {
-            val media = ask("POST", config.synapse.newBuilder().encodedPath("/_matrix/media/v3/upload").addQueryParameter("filename", "swarm.png").build(), picture.toRequestBody("image/png".toMediaType()))
-            ask("PUT", at("profile", config.botId, "avatar_url").build(), buildJsonObject { put("avatar_url", media.text("content_uri")) })
+            val media = upload("swarm.png", "image/png", picture)
+            ask("PUT", at("profile", config.botId, "avatar_url").build(), buildJsonObject { put("avatar_url", media) })
         }
     }
+
+    private suspend fun upload(name: String, mime: String, bytes: ByteArray): String =
+        ask("POST", config.synapse.newBuilder().encodedPath("/_matrix/media/v3/upload").addQueryParameter("filename", name).build(), bytes.toRequestBody(mime.toMediaType())).text("content_uri")
+            ?: throw IOException("Synapse didn't say where it put the file.")
 
     /** Starts a private chat with [user], that can't leave this server. */
     suspend fun createRoom(user: String): String = ask("POST", at("createRoom").build(), buildJsonObject {
@@ -81,9 +85,20 @@ class Homeserver(private val config: Config) {
     }
 
     /** Sends a message and returns its id. Tries for ten minutes if Synapse is away. */
-    suspend fun send(room: String, body: String, html: String): String {
+    suspend fun send(room: String, body: String, html: String): String =
+        send(room, buildJsonObject { put("msgtype", "m.text"); put("body", body); put("format", "org.matrix.custom.html"); put("formatted_body", html) })
+
+    /** Sends a file the same way. */
+    suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String {
+        val url = upload(name, mime, bytes)
+        return send(room, buildJsonObject {
+            put("msgtype", if (mime.startsWith("image/")) "m.image" else "m.file"); put("body", name); put("filename", name); put("url", url)
+            putJsonObject("info") { put("mimetype", mime); put("size", bytes.size) }
+        })
+    }
+
+    private suspend fun send(room: String, content: JsonObject): String {
         val url = at("rooms", room, "send", "m.room.message", "swarm-${randomText()}").build()
-        val content = buildJsonObject { put("msgtype", "m.text"); put("body", body); put("format", "org.matrix.custom.html"); put("formatted_body", html) }
         val until = System.nanoTime() + TimeUnit.MINUTES.toNanos(10)
         var wait = 1_000L
         while (true) {

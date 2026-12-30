@@ -26,6 +26,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.jna)
+    implementation(libs.pdfbox)
     implementation(libs.iroh)
     implementation(libs.conscrypt.openjdk)
     testImplementation(libs.junit)
