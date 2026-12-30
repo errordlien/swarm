@@ -10,7 +10,10 @@ plugins {
 kotlin { jvmToolchain(21) }
 
 // The screens, shared with Android.
-sourceSets.main { kotlin.srcDir(rootDir.resolve("../ui/src/main/kotlin")) }
+sourceSets.main {
+    kotlin.srcDir(rootDir.resolve("../ui/src/main/kotlin"))
+    resources.srcDir(rootDir.resolve("../ui/src/main/res"))
+}
 
 // The Matrix project's encryption library. It's only published for Android, but
 // the Kotlin half of it runs anywhere, so take that out of the package.

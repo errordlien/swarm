@@ -6,8 +6,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -21,9 +21,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -41,25 +41,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import app.swarm.BuildConfig
+import app.swarm.R
 import app.swarm.core.ChatException
 import app.swarm.core.SwarmController
+import app.swarm.ui.Fonts
 import app.swarm.ui.PickedFile
 import app.swarm.ui.PickedFolder
 import app.swarm.ui.Platform
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.IOException
 
 class MainActivity : ComponentActivity(), Platform {
     private var waiting: CompletableDeferred<List<Uri>>? = null
@@ -84,7 +90,7 @@ class MainActivity : ComponentActivity(), Platform {
         if (savedInstanceState == null) takeCode(intent)
         setContent {
             // The clock and battery have to stay readable when Swarm isn't as light or dark as the phone.
-            SwarmTheme(swarm, { dark -> SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }.let { enableEdgeToEdge(it, it) } }) { SwarmApp(swarm, this) }
+            SwarmTheme(swarm, fonts, { dark -> SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }.let { enableEdgeToEdge(it, it) } }) { SwarmApp(swarm, this) }
         }
     }
 
@@ -305,3 +311,8 @@ class MainActivity : ComponentActivity(), Platform {
         val PHOTO_TYPES = setOf("image/jpeg", "image/heic", "image/heif", "image/avif")
     }
 }
+
+private val fonts = Fonts(
+    FontFamily(Font(R.font.geist_regular), Font(R.font.geist_italic, style = FontStyle.Italic), Font(R.font.geist_medium, FontWeight.Medium), Font(R.font.geist_semibold, FontWeight.SemiBold)),
+    FontFamily(Font(R.font.geist_mono_regular)),
+)

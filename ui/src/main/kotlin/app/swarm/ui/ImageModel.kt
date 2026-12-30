@@ -11,9 +11,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,7 +39,7 @@ fun ImageModelRow(state: SwarmState, swarm: SwarmController) {
     val provider = state.settings.providers.firstOrNull { it.id == picked?.providerId }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(if (provider != null) "Make pictures with ${picked?.model} at ${provider.name}" else "Make and change pictures")
+            Text(if (provider != null) "Make pictures with ${picked?.model} at ${provider.name}" else "Make and change pictures", style = MaterialTheme.typography.titleSmall)
             Text(
                 if (provider != null) "Any chat can use it. Pictures you ask it to change are sent there." else "Pick an image model from one of your providers, or one of your own. Any chat can then use it.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -60,7 +61,7 @@ private fun ImageModelDialog(state: SwarmState, swarm: SwarmController, some: Bo
         title = { Text("Pick an image model") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search, or type a model's name") })
+                SearchBox(typed, { typed = it }, "Search, or type a model's name", Icons.Outlined.Search, Modifier.fillMaxWidth())
                 LazyColumn(Modifier.heightIn(max = 420.dp).fillMaxWidth()) {
                     val wanted = typed.trim()
                     state.settings.providers.forEach { provider ->
@@ -77,7 +78,7 @@ private fun ImageModelDialog(state: SwarmState, swarm: SwarmController, some: Bo
                             Text(
                                 if (model in all.orEmpty()) model else "Use \"$model\"",
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .background(if (ref == state.settings.imageModel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .background(if (ref == state.settings.imageModel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
                                     .clickable { swarm.pickImageModel(ref); onClose() }.padding(12.dp),
                             )
                         }

@@ -1,26 +1,47 @@
 package app.swarm.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,14 +52,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
 import app.swarm.core.NoModelListException
@@ -51,115 +78,247 @@ import app.swarm.core.normaliseBaseUrl
 import app.swarm.core.providerPresets
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+/** The parts of Settings, in the order they're listed. */
+enum class SettingsPage(val title: String, val about: String, val icon: ImageVector) {
+    MODELS("Models", "Where your models run. API keys are encrypted on this device and only sent to their own provider.", Icons.Outlined.AutoAwesome),
+    TOOLS("Tools", "What models can do besides talk, if they support it.", Icons.Outlined.Build),
+    PERSONAL("Instructions and memory", "What every chat knows from the start.", Icons.Outlined.Psychology),
+    DEVICES("Devices", "Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Chats are kept the same on both. Swarm has to be open on both for that.", Icons.Outlined.Devices),
+    ACCOUNT("Account and sync", "Keep your settings the same everywhere you use Swarm, through your Matrix account.", Icons.Outlined.Sync),
+    LOOK("Appearance", "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", Icons.Outlined.Palette),
+}
+
+/** Shows [page]. On a phone, null is the list of pages. */
 @Composable
-fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
-    var editing by remember { mutableStateOf<Provider?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var changing by remember { mutableStateOf<ToolServer?>(null) }
-    var connecting by remember { mutableStateOf(false) }
-    var instructions by remember { mutableStateOf(state.settings.instructions) }
+fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform, page: SettingsPage?, onPage: (SettingsPage?) -> Unit, onClose: () -> Unit) {
     LaunchedEffect(Unit) { swarm.checkOffers() }
-    // Changed on another device while this was open.
-    LaunchedEffect(state.settings.instructions) { instructions = swarm.state.value.settings.instructions }
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 640.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                IconButton(onClose) { Icon(Icons.Outlined.Close, "Close settings") }
-            }
-            Text("Providers", style = MaterialTheme.typography.titleMedium)
-            Text("Where your models run. API keys are encrypted on this device and only sent to their own provider.", color = quiet)
-            state.settings.providers.forEach { provider ->
-                Card(Modifier.fillMaxWidth().clickable { editing = provider }) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(provider.name, style = MaterialTheme.typography.titleSmall)
-                        Text(provider.baseUrl, style = MaterialTheme.typography.bodyMedium, color = quiet)
-                        val count = state.settings.models[provider.id].orEmpty().size
-                        Text("$count ${if (count == 1) "model" else "models"}" + if (provider.id in state.withKey) ", key saved" else "", style = MaterialTheme.typography.bodySmall, color = quiet)
-                    }
-                }
-            }
-            FilledTonalButton({ adding = true }) { Text("Add a provider") }
-
-            DevicesSection(state, swarm, platform)
-            AccountSection(state, swarm, platform)
-
-            Text("Tools", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-            Text("What models can do besides talk, if they support it." + if (platform.isDesktop) " To let one work with files and run commands on this PC, pick a folder beside the message box." else "", color = quiet)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Read web pages, asking first for each site unless a search found it", Modifier.weight(1f))
-                Switch(state.settings.webPages, swarm::allowWebPages)
-            }
-            val offers = listOfNotNull("run code".takeIf { state.offers.code }, "search the web".takeIf { state.offers.search }).joinToString(" and ")
-            if (offers.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Use your Honeycomb to $offers")
-                        Text(
-                            listOfNotNull(
-                                "Code, and the files it works on, are sent there without the encryption your saved chats have, and deleted afterwards.".takeIf { state.offers.code },
-                                "Searches go through it to several search engines.".takeIf { state.offers.search },
-                            ).joinToString(" "),
-                            style = MaterialTheme.typography.bodySmall, color = quiet,
-                        )
-                    }
-                    Switch(state.settings.serverTools, swarm::useServerTools)
-                }
-            } else if (!state.searches) {
-                Text("To search the web, turn on AI tools in your Honeycomb and sign in with Matrix above, or add Exa or Tavily below.", color = quiet, style = MaterialTheme.typography.bodySmall)
-            }
-            if (swarm.runsCode && !(state.offers.code && state.settings.serverTools)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Run code on this device")
-                        Text(
-                            "For calculations, charts and data. It runs in a sandbox without internet or access to your files. The first time, Swarm downloads Python (about 6 MB), and packages like pandas as they're needed.",
-                            style = MaterialTheme.typography.bodySmall, color = quiet,
-                        )
-                    }
-                    Switch(state.settings.localCode, swarm::runCodeHere)
-                }
-            }
-            ImageModelRow(state, swarm)
-            state.settings.servers.forEach { server ->
-                Card(Modifier.fillMaxWidth().clickable { changing = server }) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(server.name, style = MaterialTheme.typography.titleSmall)
-                            if (server.preset == null || server.preset == "home-assistant") Text(server.url, style = MaterialTheme.typography.bodyMedium, color = quiet)
-                            Text(if (server.tools.isEmpty()) "Open this to connect it on this device" else "${server.tools.size} ${if (server.tools.size == 1) "tool" else "tools"}, " + if (server.asks) "asks first" else "doesn't ask", style = MaterialTheme.typography.bodySmall, color = quiet)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth >= 720.dp) {
+            val now = page ?: SettingsPage.MODELS
+            Column(Modifier.fillMaxSize()) {
+                Bar("Settings", null, onClose)
+                Row(Modifier.weight(1f)) {
+                    Column(Modifier.width(236.dp).verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SettingsPage.entries.forEach { one ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (one == now) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                    .selectable(one == now, role = Role.Tab) { onPage(one) }.heightIn(min = 42.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(one.icon, null, Modifier.size(19.dp), tint = if (one == now) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(one.title, style = MaterialTheme.typography.labelLarge)
+                            }
                         }
-                        Switch(server.on, { swarm.switchServer(server.id, it) })
+                        Text("Swarm ${platform.version}", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    PageBody(now, true, state, swarm, platform, Modifier.weight(1f))
                 }
             }
-            if (state.settings.servers.filter { it.on }.sumOf { it.tools.size } > SwarmController.MAX_TOOLS - 10) {
-                Text("That's more tools than models can take at once, so some will be left out. Switch off a server you don't need.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-            }
-            FilledTonalButton({ connecting = true }) { Text("Add tools (MCP)") }
-
-            Text("Instructions", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-            Text("Sent with every chat, on top of your message.", color = quiet)
-            OutlinedTextField(
-                instructions, { instructions = it; swarm.setInstructions(it) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
-                placeholder = { Text("Use Australian English. Keep answers short.") },
-            )
-            MemorySection(state, swarm, platform)
-            Text("Appearance", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(null to "Like this device", "light" to "Light", "dark" to "Dark").forEach { (theme, name) ->
-                    FilterChip(state.settings.theme == theme, { swarm.setTheme(theme) }, { Text(name) })
+        } else {
+            val now = page
+            platform.OnBack(now != null) { onPage(null) }
+            Column(Modifier.fillMaxSize()) {
+                Bar(now?.title ?: "Settings", if (now != null) ({ onPage(null) }) else null, onClose)
+                if (now != null) PageBody(now, false, state, swarm, platform, Modifier.weight(1f))
+                else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Panel {
+                        SettingsPage.entries.forEachIndexed { i, one ->
+                            if (i > 0) HorizontalDivider(Modifier.padding(start = 66.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onPage(one) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Tile(one.icon, 38.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(one.title, style = MaterialTheme.typography.titleSmall)
+                                    Text(summary(one, state), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Text("Swarm ${platform.version}", Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Text("Swarm ${platform.version}", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodySmall, color = quiet)
         }
     }
+}
+
+/** How a page stands, for the list on a phone. */
+private fun summary(page: SettingsPage, state: SwarmState): String {
+    val settings = state.settings
+    return when (page) {
+        SettingsPage.MODELS -> settings.providers.joinToString { it.name }.ifEmpty { "None connected yet" }
+        SettingsPage.TOOLS -> settings.servers.filter { it.on }.joinToString { it.name }.ifEmpty { "Web pages, pictures, code and services" }
+        SettingsPage.PERSONAL -> if (!settings.memory) "Memory is off" else if (state.notes.isEmpty()) "Nothing remembered yet" else if (state.notes.size == 1) "1 note" else "${state.notes.size} notes"
+        SettingsPage.DEVICES -> settings.devices.joinToString { it.name }.ifEmpty { "None linked yet" }
+        SettingsPage.ACCOUNT -> settings.hive?.userId ?: "Not signed in"
+        SettingsPage.LOOK -> Themes.first { it.first == settings.theme || it.first == null && settings.theme !in setOf("light", "dark") }.second
+    }
+}
+
+private val Themes = listOf("light" to "Light", "dark" to "Dark", null to "Like this device")
+
+@Composable
+private fun Bar(title: String, onBack: (() -> Unit)?, onClose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = if (onBack == null) 24.dp else 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "All settings") }
+        Text(title, Modifier.weight(1f).padding(start = if (onBack == null) 0.dp else 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
+        IconButton(onClose) { Icon(Icons.Outlined.Close, "Close settings") }
+    }
+}
+
+@Composable
+private fun PageBody(page: SettingsPage, titled: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, modifier: Modifier) {
+    // Each page starts at its top.
+    key(page) {
+        Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (titled) 28.dp else 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(top = 8.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (titled) Text(page.title, style = MaterialTheme.typography.headlineSmall)
+                Text(page.about, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when (page) {
+                    SettingsPage.MODELS -> ModelsPage(state, swarm)
+                    SettingsPage.TOOLS -> ToolsPage(state, swarm, platform)
+                    SettingsPage.PERSONAL -> PersonalPage(state, swarm, platform)
+                    SettingsPage.DEVICES -> DevicesSection(state, swarm, platform)
+                    SettingsPage.ACCOUNT -> AccountSection(state, swarm, platform)
+                    SettingsPage.LOOK -> LookPage(state, swarm)
+                }
+            }
+        }
+    }
+}
+
+/** A provider or tool server, to open and change. */
+@Composable
+private fun Entry(icon: ImageVector, name: String, about: String, address: String? = null, onClick: () -> Unit, end: @Composable () -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Tile(icon, 38.dp)
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.titleSmall)
+            if (address != null) Text(address, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
+            Text(about, style = MaterialTheme.typography.bodySmall, color = quiet)
+        }
+        end()
+    }
+}
+
+@Composable
+private fun ModelsPage(state: SwarmState, swarm: SwarmController) {
+    var editing by remember { mutableStateOf<Provider?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    if (state.settings.providers.isNotEmpty()) Panel {
+        state.settings.providers.forEachIndexed { i, provider ->
+            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val count = state.settings.models[provider.id].orEmpty().size
+            Entry(Icons.Outlined.Storage, provider.name, "$count ${if (count == 1) "model" else "models"}" + if (provider.id in state.withKey) ", key saved" else "", provider.baseUrl, { editing = provider }) {
+                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    FilledTonalButton({ adding = true }) { Text("Add a provider") }
+    Text("Pictures", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
+    Panel { Box(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) { ImageModelRow(state, swarm) } }
     if (adding) ProviderDialog(null, false, swarm) { adding = false }
+    editing?.let { ProviderDialog(it, it.id in state.withKey, swarm) { editing = null } }
+}
+
+@Composable
+private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platform) {
+    var changing by remember { mutableStateOf<ToolServer?>(null) }
+    var connecting by remember { mutableStateOf(false) }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val line = MaterialTheme.colorScheme.outlineVariant
+    if (platform.isDesktop) Text("To let one work with files and run commands on this PC, press + beside the message box and pick a folder.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    val offers = listOfNotNull("run code".takeIf { state.offers.code }, "search the web".takeIf { state.offers.search }).joinToString(" and ")
+    Panel {
+        SwitchRow("Read web pages", state.settings.webPages, "Asks first for each site, unless a search found it.", swarm::allowWebPages)
+        if (offers.isNotEmpty()) {
+            HorizontalDivider(color = line)
+            SwitchRow(
+                "Use your Honeycomb to $offers", state.settings.serverTools,
+                listOfNotNull(
+                    "Code, and the files it works on, are sent there without the encryption your saved chats have, and deleted afterwards.".takeIf { state.offers.code },
+                    "Searches go through it to several search engines.".takeIf { state.offers.search },
+                ).joinToString(" "),
+                swarm::useServerTools,
+            )
+        }
+        if (swarm.runsCode && !(state.offers.code && state.settings.serverTools)) {
+            HorizontalDivider(color = line)
+            SwitchRow(
+                "Run code on this device", state.settings.localCode,
+                "For calculations, charts and data. It runs in a sandbox without internet or access to your files. The first time, Swarm downloads Python (about 6 MB), and packages like pandas as they're needed.",
+                swarm::runCodeHere,
+            )
+        }
+    }
+    if (offers.isEmpty() && !state.searches) Text("To search the web, turn on AI tools in your Honeycomb and sign in with Matrix under Account and sync, or add Exa or Tavily below.", color = quiet, style = MaterialTheme.typography.bodySmall)
+    Text("Services", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
+    if (state.settings.servers.isEmpty()) Text("Connect Microsoft 365, GitHub, Home Assistant and others, or any MCP server.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    else Panel {
+        state.settings.servers.forEachIndexed { i, server ->
+            if (i > 0) HorizontalDivider(color = line)
+            Entry(
+                Icons.Outlined.Extension, server.name,
+                if (server.tools.isEmpty()) "Open this to connect it on this device" else "${server.tools.size} ${if (server.tools.size == 1) "tool" else "tools"}, " + if (server.asks) "asks first" else "doesn't ask",
+                server.url.takeIf { server.preset == null || server.preset == "home-assistant" }, { changing = server },
+            ) { Switch(server.on, { swarm.switchServer(server.id, it) }) }
+        }
+    }
+    if (state.settings.servers.filter { it.on }.sumOf { it.tools.size } > SwarmController.MAX_TOOLS - 10) {
+        Text("That's more tools than models can take at once, so some will be left out. Switch off a server you don't need.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+    }
+    FilledTonalButton({ connecting = true }) { Text("Add tools (MCP)") }
     if (connecting) ServerPicker(state, swarm, platform) { connecting = false }
     changing?.let { ServerDialog(it, null, state, swarm, platform) { changing = null } }
-    editing?.let { ProviderDialog(it, it.id in state.withKey, swarm) { editing = null } }
+}
+
+@Composable
+private fun PersonalPage(state: SwarmState, swarm: SwarmController, platform: Platform) {
+    var instructions by remember { mutableStateOf(state.settings.instructions) }
+    // Changed on another device while this was open.
+    LaunchedEffect(state.settings.instructions) { instructions = swarm.state.value.settings.instructions }
+    Text("Instructions", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleMedium)
+    Text("Sent with every chat, on top of your message.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedTextField(
+        instructions, { instructions = it; swarm.setInstructions(it) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
+        placeholder = { Text("Use Australian English. Keep answers short.") }, shape = RoundedCornerShape(16.dp),
+    )
+    MemorySection(state, swarm, platform)
+}
+
+/** Each theme as a small picture of the app in it. */
+@Composable
+private fun LookPage(state: SwarmState, swarm: SwarmController) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Themes.forEach { (theme, name) ->
+            val on = state.settings.theme == theme
+            val colors = MaterialTheme.colorScheme
+            val shape = RoundedCornerShape(16.dp)
+            Column(
+                Modifier.weight(1f).clip(shape).border(if (on) 2.dp else 1.dp, if (on) colors.primary else colors.outlineVariant, shape).selectable(on, role = Role.RadioButton) { swarm.setTheme(theme) }.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(10.dp))) {
+                    if (theme != "dark") Sample(false)
+                    if (theme != "light") Sample(true)
+                }
+                Text(name, Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.Sample(dark: Boolean) {
+    val line = if (dark) Color(0xFF3A3447) else Color(0xFFDDD6E4)
+    val shape = RoundedCornerShape(4.dp)
+    Column(Modifier.weight(1f).fillMaxHeight().background(if (dark) Color(0xFF141219) else Color(0xFFF6F3F9)).padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.align(Alignment.End).fillMaxWidth(0.5f).height(11.dp).clip(shape).background(line))
+        Box(Modifier.fillMaxWidth(0.85f).height(5.dp).clip(shape).background(line))
+        Box(Modifier.fillMaxWidth(0.6f).height(5.dp).clip(shape).background(line))
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(line).padding(2.dp), horizontalArrangement = Arrangement.End) { Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(Look.honey)) }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

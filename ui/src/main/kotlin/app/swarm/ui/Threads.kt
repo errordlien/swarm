@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,7 +63,7 @@ fun ThreadMark(state: ThreadState) {
         ThreadState.WORKING -> Box(size, contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) }
         ThreadState.NEEDS_YOU -> Icon(Icons.Outlined.PanTool, state.words, size, tint = colors.error)
         ThreadState.QUEUED -> Icon(Icons.Outlined.Schedule, state.words, size, tint = colors.onSurfaceVariant)
-        ThreadState.DONE -> Icon(Icons.Outlined.Check, state.words, size, tint = colors.primary)
+        ThreadState.DONE -> Icon(Icons.Outlined.Check, state.words, size, tint = colors.onSurfaceVariant)
         ThreadState.FAILED -> Icon(Icons.Outlined.ErrorOutline, state.words, size, tint = colors.error)
         ThreadState.STOPPED -> Icon(Icons.Outlined.Close, state.words, size, tint = colors.onSurfaceVariant)
     }
@@ -71,7 +72,7 @@ fun ThreadMark(state: ThreadState) {
 /** A thread the coordinator started, to tap where it did. */
 @Composable
 fun ThreadCard(thread: Conversation, state: SwarmState, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     val now = state.threadState(thread)
     Row(
         Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
@@ -90,12 +91,15 @@ fun ThreadCard(thread: Conversation, state: SwarmState, onClick: () -> Unit) {
 fun TeamMessage(label: String, text: String, versions: @Composable () -> Unit = {}) {
     var opened by remember { mutableStateOf(false) }
     val long = text.length > 400 || text.count { it == '\n' } > 5
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier.fillMaxWidth().padding(top = 4.dp).clip(shape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Outlined.Hub, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         SelectionContainer {
             Text(text, maxLines = if (long && !opened) 5 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -132,6 +136,7 @@ fun TeamStrip(chat: Conversation, state: SwarmState, swarm: SwarmController) {
 @Composable
 fun MeetCoordinator() {
     Column(Modifier.widthIn(max = 460.dp).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SwarmMark(60.dp)
         Text("What should get done?", style = MaterialTheme.typography.headlineSmall)
         Text(
             "The coordinator can split work into threads that run side by side, and tells you how they went. Open any thread to watch it or join in.\n\n" +

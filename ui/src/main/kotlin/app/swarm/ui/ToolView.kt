@@ -17,10 +17,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -36,7 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Answer
@@ -52,23 +65,22 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
     var opened by remember { mutableStateOf(false) }
     val arguments = remember(call.arguments) { toolArguments(call.arguments) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
             .border(1.dp, if (call.asking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape),
     ) {
         Row(
-            Modifier.fillMaxWidth().clickable(enabled = !call.asking) { opened = !opened }.padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().clickable(enabled = !call.asking) { opened = !opened }.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Status(call)
+            Tile(iconOf(call.name), 30.dp, if (call.asking) MaterialTheme.colorScheme.primary else quiet)
             Text(if (call.asking) "${call.title}?" else call.title, style = MaterialTheme.typography.titleSmall)
-            if (!call.asking && !opened) {
-                Text(arguments.firstOrNull()?.second.orEmpty().replace(Regex("\\s+"), " "), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
-            }
+            Text(if (call.asking || opened) "" else arguments.firstOrNull()?.second.orEmpty().replace(Regex("\\s+"), " "), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
+            Status(call)
         }
         if (call.asking || opened) {
-            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // All of it, always: this is what the person is saying yes to.
                 val change = remember(call.arguments, call.before) { fileChange(call) }
                 arguments.filter { (name, _) -> change == null || name !in CHANGED }.forEach { (name, value) -> Block(name, value) }
@@ -85,6 +97,22 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
             }
         }
     }
+}
+
+private fun iconOf(tool: String): ImageVector = when {
+    tool == "run_command" -> Icons.Outlined.Terminal
+    tool == "run_code" || "pull_request" in tool -> Icons.Outlined.Code
+    tool == "read_web_page" || "web" in tool -> Icons.Outlined.Language
+    tool == "edit_file" || tool == "write_file" -> Icons.Outlined.EditNote
+    tool.startsWith("search") || tool.endsWith("search") -> Icons.Outlined.Search
+    tool == "make_image" || tool == "edit_image" -> Icons.Outlined.Image
+    tool.endsWith("_thread") -> Icons.Outlined.Hub
+    tool == "remember" || tool == "forget" -> Icons.Outlined.Bookmark
+    tool.startsWith("list_f") -> Icons.Outlined.FolderOpen
+    "mail" in tool -> Icons.Outlined.Mail
+    "event" in tool -> Icons.Outlined.CalendarMonth
+    tool.startsWith("make_") || tool.startsWith("read_") -> Icons.Outlined.Description
+    else -> Icons.Outlined.Build
 }
 
 /** The arguments [fileChange] shows as a comparison instead. */
@@ -105,7 +133,7 @@ private fun Status(call: ToolCall) {
     when (call.state) {
         CallState.RUNNING -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
         CallState.WAITING -> Icon(Icons.Outlined.Schedule, "Waiting", size, tint = quiet)
-        CallState.DONE -> Icon(Icons.Outlined.Check, "Done", size, tint = MaterialTheme.colorScheme.primary)
+        CallState.DONE -> Icon(Icons.Outlined.Check, "Done", size, tint = quiet)
         CallState.FAILED -> Icon(Icons.Outlined.ErrorOutline, "Didn't work", size, tint = MaterialTheme.colorScheme.error)
         CallState.REFUSED -> Icon(Icons.Outlined.Close, "Not allowed", size, tint = quiet)
         CallState.STOPPED -> Icon(Icons.Outlined.Close, "Stopped", size, tint = quiet)
@@ -118,11 +146,11 @@ private fun Block(label: String, text: String) {
     Column {
         // Otherwise it isn't clear there's more below.
         Text(if (lines > 12) "$label ($lines lines, scroll to see them all)" else label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SelectionContainer {
+        SelectionContainer(Modifier.padding(top = 4.dp)) {
             Text(
                 text,
-                Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(10.dp),
+                fontFamily = Look.code, style = MaterialTheme.typography.bodySmall,
             )
         }
     }

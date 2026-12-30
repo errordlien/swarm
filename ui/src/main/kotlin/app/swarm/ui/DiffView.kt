@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,7 +57,7 @@ private fun single(rows: List<DiffRow>): List<Line> = buildList {
 /** What changed, side by side where there's room and in one column on a phone. */
 @Composable
 fun DiffView(rows: List<DiffRow>, modifier: Modifier = Modifier, name: String = "", actions: @Composable () -> Unit = {}) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     val added = remember(rows) { rows.count { !it.same && it.new != null } }
     val removed = remember(rows) { rows.count { !it.same && it.old != null } }
     Column(Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)) {
@@ -103,11 +102,11 @@ private fun RowScope.Half(number: Int?, text: String?, colour: Color) {
 
 @Composable
 private fun Number(number: Int?) = DisableSelection {
-    Text(number?.toString().orEmpty(), Modifier.width(44.dp).padding(end = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), textAlign = TextAlign.End, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+    Text(number?.toString().orEmpty(), Modifier.width(44.dp).padding(end = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), textAlign = TextAlign.End, fontFamily = Look.code, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
-private fun Code(text: String, modifier: Modifier) = Text(text, modifier, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+private fun Code(text: String, modifier: Modifier) = Text(text, modifier, fontFamily = Look.code, style = MaterialTheme.typography.bodySmall)
 
 @Composable
 private fun Skipped(lines: Int) = DisableSelection {

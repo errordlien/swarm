@@ -9,20 +9,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Device
 import app.swarm.core.SwarmController
@@ -54,12 +53,11 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     LaunchedEffect(Unit) { swarm.refreshDevices() }
 
-    Text("Devices", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-    Text("Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Chats are kept the same on both. Swarm has to be open on both for that.", color = quiet)
-    OutlinedTextField(name, { name = it; swarm.nameDevice(it) }, Modifier.fillMaxWidth(), label = { Text("This device's name") }, singleLine = true)
+    OutlinedTextField(name, { name = it; swarm.nameDevice(it) }, Modifier.fillMaxWidth(), label = { Text("This device's name") }, singleLine = true, shape = RoundedCornerShape(14.dp))
     state.settings.devices.forEach { device ->
-        Card(Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Panel {
+            Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Tile(Icons.Outlined.Devices, 38.dp)
                 Column(Modifier.weight(1f)) {
                     Text(device.name, style = MaterialTheme.typography.titleSmall)
                     val count = device.offers.sumOf { it.models.size }
@@ -68,21 +66,16 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
                 }
                 IconButton({ unlinking = device }) { Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }
             }
-            Row(
-                Modifier.fillMaxWidth().toggleable(device.chats, role = Role.Switch) { swarm.syncChats(device.id, it) }.padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Same chats, projects and memory on both", Modifier.weight(1f))
-                Switch(device.chats, null)
-            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SwitchRow("Same chats, projects and memory on both", device.chats) { swarm.syncChats(device.id, it) }
         }
     }
     if (state.hosting > 0) Text("Working on ${state.hosting} ${if (state.hosting == 1) "reply" else "replies"} for a linked device.", color = MaterialTheme.colorScheme.primary)
     FilledTonalButton({ linking = true; swarm.invite() }) { Text("Link a device") }
 
     if (platform.isDesktop && state.settings.devices.isNotEmpty()) {
-        Text("Folders linked devices can work in", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
-        Text("From your phone, the AI can read these folders. It asks you there before it changes a file or runs a command here. Commands can reach the rest of this PC.", color = quiet)
+        Text("Folders linked devices can work in", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
+        Text("From your phone, the AI can read these folders. It asks you there before it changes a file or runs a command here. Commands can reach the rest of this PC.", style = MaterialTheme.typography.bodyMedium, color = quiet)
         state.settings.sharedFolders.forEach { folder ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(folder, Modifier.weight(1f))

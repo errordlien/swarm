@@ -19,8 +19,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -38,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Artifact
@@ -60,13 +61,13 @@ fun Artifact.at(open: OpenArtifact): Int? = versions.indexOfFirst { it.spot == o
 /** Stands in for the code in a reply. */
 @Composable
 fun ArtifactCard(block: Block.Code, onOpen: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .clickable(onClickLabel = "Open", onClick = onOpen).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(Icons.Outlined.Description, null, tint = MaterialTheme.colorScheme.primary)
+        Tile(if (block.artifactKind() == ArtifactKind.CODE) Icons.Outlined.Code else if (block.artifactKind() == ArtifactKind.PAGE) Icons.Outlined.Language else Icons.Outlined.Description, 40.dp)
         Column(Modifier.weight(1f)) {
             Text(block.artifactName(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
             val lines = block.code.count { it == '\n' } + 1
@@ -116,8 +117,8 @@ fun ArtifactPanel(artifact: Artifact, open: OpenArtifact, platform: Platform, on
         when {
             code || artifact.kind == ArtifactKind.CODE -> SelectionContainer(Modifier.weight(1f)) {
                 Text(
-                    version.code, Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(16.dp),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), softWrap = false,
+                    coloured(version.code, artifact.language), Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Look.code), softWrap = false,
                 )
             }
             artifact.kind == ArtifactKind.DOCUMENT -> SelectionContainer(Modifier.weight(1f)) {

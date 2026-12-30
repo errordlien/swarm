@@ -10,7 +10,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -59,12 +58,10 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
         }
     }
 
-    Text("Settings on every device", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
     val hive = state.settings.hive
     if (hive == null) {
-        Text("Sign in with your Matrix account to keep your settings the same everywhere you use Swarm. Light or dark follows you to the other Hive apps too.", color = quiet)
         FilledTonalButton({ signingIn = true }) { Text("Sign in with Matrix") }
-    } else Card(Modifier.fillMaxWidth()) {
+    } else Panel {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(hive.userId, style = MaterialTheme.typography.titleSmall)
             val problem = state.sync.problem
