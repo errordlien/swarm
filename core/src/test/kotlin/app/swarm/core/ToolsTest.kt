@@ -125,13 +125,14 @@ class ToolsTest {
     @Test fun `stops commands that take too long or are cancelled`() = runBlocking {
         val slow = if (windows) "Write-Output start; Start-Sleep 60" else "echo start; sleep 60 & wait"
         val began = System.nanoTime()
-        val late = run("run_command", "command" to slow, "timeout_seconds" to if (windows) "8" else "1")
+        // PowerShell alone can take more than 8 seconds to start while the installer is being built next to it.
+        val late = run("run_command", "command" to slow, "timeout_seconds" to if (windows) "20" else "1")
         assertTrue(late.text, late.failed && late.text.startsWith("start") && "Stopped" in late.text)
         val job = async { runCommand(folder.root, slow, 60) }
         delay(500)
         job.cancelAndJoin()
         assertTrue(job.getCompletionExceptionOrNull() is CancellationException)
-        assertTrue((System.nanoTime() - began) / 1e9 < 30)
+        assertTrue((System.nanoTime() - began) / 1e9 < 45)
     }
 
     @Test fun `turns a web page into text and never follows it elsewhere`() = runBlocking {
