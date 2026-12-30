@@ -65,6 +65,18 @@ and asks before changing a file. Link a folder as read only and it can't.
   the work and only in folders that aren't read only, can go anywhere you can.
 - If a file changed since the AI read it, it has to read it again first.
 
+**Link a network folder** does the same for folders on a NAS or server:
+
+- **SMB**, for shares from Windows, Unraid, Synology or Samba, like
+  `tower/photos`. Outside your own network, only encrypted SMB is used.
+- **SFTP**, for anything with SSH, like `server/mnt/user/photos`, or `server/~`
+  for your home folder there. Swarm shows the server's fingerprint the first
+  time, and won't sign in if it ever changes.
+- **WebDAV**, for Nextcloud, ownCloud and others.
+
+The name and password stay on the device where you typed them. Your other devices
+go through it, or can be set up to reach the folder themselves.
+
 ## Pages, documents and code
 
 When a model writes a web page, drawing, document or longer code, it shows as a

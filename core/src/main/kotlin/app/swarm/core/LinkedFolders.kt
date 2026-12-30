@@ -2,7 +2,12 @@ package app.swarm.core
 
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import java.io.Closeable
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** Which folders this device can hold for projects. It can use the ones its linked devices hold either way. */
 class FolderPlaces(
@@ -10,6 +15,8 @@ class FolderPlaces(
     val local: ((String) -> FolderFiles)?,
     /** Whether [local]'s addresses are paths that commands can run in. */
     val paths: Boolean = false,
+    /** Whether it may hold folders on other computers, which it connects to itself. */
+    val network: Boolean = false,
 )
 
 /**
@@ -20,6 +27,9 @@ class FolderPlaces(
 internal class LinkedFolders(
     private val places: FolderPlaces?,
     private val state: () -> SwarmState,
+    private val scope: CoroutineScope,
+    /** A folder's password or private key, by [ProjectFolder.id] and [PASSWORD] or [PRIVATE_KEY]. */
+    private val secret: (String) -> String?,
     /** Asks a linked device, sending and getting back a file's content where there is one. */
     private val ask: suspend (device: String, ask: Ask.Folder, content: ByteArray?) -> Pair<Told.Folder, ByteArray?>,
 ) {
@@ -28,9 +38,34 @@ internal class LinkedFolders(
 
     private fun held(id: String): HeldFolder? = state().settings.held[id]?.takeIf { live(id) != null }
 
-    private fun open(held: HeldFolder): FolderFiles = when (held.kind) {
-        FolderKind.DEVICE -> places?.local?.invoke(held.address)
-    } ?: throw ChatException("This device can't open folders like that.")
+    private class Open(val held: HeldFolder, val password: String?, val key: String?, val files: FolderFiles)
+    /** Kept, so a connection serves more than one question. */
+    private val ready = ConcurrentHashMap<String, Open>()
+
+    private fun open(id: String, held: HeldFolder): FolderFiles {
+        val password = secret(id + PASSWORD)
+        val key = secret(id + PRIVATE_KEY)
+        return ready.compute(id) { _, old ->
+            if (old != null && old.held == held && old.password == password && old.key == key) old
+            else { close(old); Open(held, password, key, connect(held, password, key)) }
+        }!!.files
+    }
+
+    private fun close(old: Open?) { (old?.files as? Closeable)?.let { scope.launch(Dispatchers.IO) { it.close() } } }
+
+    /** Closes connections to folders that were taken away. */
+    fun tidy() = ready.keys.filter { held(it) == null }.forEach { close(ready.remove(it)) }
+
+    /** Reaches a folder, without anything having to be saved first. */
+    fun connect(held: HeldFolder, password: String?, key: String?): FolderFiles {
+        if (held.kind == FolderKind.DEVICE) return places?.local?.invoke(held.address) ?: throw ChatException("This device can't open folders like that.")
+        if (places?.network != true) throw ChatException("This device can't connect to network folders.")
+        return when (held.kind) {
+            FolderKind.SMB -> DriveFiles(scope) { SmbDrive(place(held.address), held.user, password) }
+            FolderKind.SFTP -> DriveFiles(scope) { SftpDrive(place(held.address), held.user, password, key, held.hostKey) }
+            FolderKind.WEBDAV -> WebDavFiles(held.address, held.user, password, baseHttp)
+        }
+    }
 
     /** The folders a reply can use here. [asker] is the linked device it's for, which may reach ones this device can't. */
     fun mounts(folders: List<ProjectFolder>, asker: String? = null): List<Mount> {
@@ -40,7 +75,7 @@ internal class LinkedFolders(
             val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { names.add(it.lowercase()) }
             val held = held(folder.id)
             Mount(
-                name, visible("${folder.where} on ${folder.holders()}").take(300), folder.id, folder.readOnly || held?.readOnly == true, Routed(folder, asker),
+                name, visible(folder.whereabouts()).take(300), folder.id, folder.readOnly || held?.readOnly == true, Routed(folder, asker),
                 held?.takeIf { it.kind == FolderKind.DEVICE && places?.paths == true && !it.readOnly && !folder.readOnly }?.let { File(it.address) },
             )
         }
@@ -53,7 +88,7 @@ internal class LinkedFolders(
         val content = ask.size?.let { wire.read(MAX_CONTENT) }
         val files = when {
             folder == null -> throw ChatException("That folder isn't linked to a project any more.")
-            held != null -> open(held)
+            held != null -> open(ask.id, held)
             // The device that asked may only be linked to this one. Once is enough, or two devices could ask each other forever.
             ask.passOn -> Routed(folder, null, passOn = false)
             else -> throw ChatException("\"${folder.name}\" isn't set up on that device any more.")
@@ -81,13 +116,13 @@ internal class LinkedFolders(
     /** Goes to the folder straight from here if this device holds it, or else through one that does. */
     private inner class Routed(private val folder: ProjectFolder, private val asker: String?, private val passOn: Boolean = true) : FolderFiles {
         private suspend fun <T> go(here: suspend (FolderFiles) -> T, there: Ask.Folder, content: ByteArray? = null, read: (Told.Folder, ByteArray?) -> T): T {
-            held(folder.id)?.let { return here(open(it)) }
+            held(folder.id)?.let { return here(open(folder.id, it)) }
             val s = state()
             val linked = s.settings.devices.map { it.id }
             val holders = folder.on.keys.filter { it in linked }.sortedByDescending { s.reached[it] }
             // Straight to one that holds it first. The device that asked is the way to those only it is linked to.
             val routes = holders.map { it to false } + listOfNotNull(asker?.takeIf { it in linked && it !in holders && passOn }?.let { it to true })
-            if (routes.isEmpty()) throw ChatException("\"${folder.name}\" is on ${folder.holders()}, which isn't linked to the device doing this work.")
+            if (routes.isEmpty()) throw ChatException("\"${folder.name}\" is reached through ${folder.holders()}, which isn't linked to the device doing this work.")
             for ((device, pass) in routes) {
                 val (told, back) = try {
                     withTimeout(THERE_MS) { ask(device, there.copy(passOn = pass), content) }
@@ -119,6 +154,9 @@ internal class LinkedFolders(
     }
 
     companion object {
+        /** After a folder's id: what goes with it among the API keys. */
+        const val PASSWORD = "#folder"
+        const val PRIVATE_KEY = "#folder-key"
         /** Bigger than any file the tools read or write. */
         const val MAX_CONTENT = 24 * 1024 * 1024
         private const val HERE_MS = 120_000L
@@ -128,7 +166,7 @@ internal class LinkedFolders(
 }
 
 internal class UnreachableFolderException(folder: ProjectFolder) :
-    ChatException("\"${folder.name}\" is on ${folder.holders()}, which isn't answering. Swarm has to be open there. Tell the person; don't guess what's in it.")
+    ChatException("\"${folder.name}\" is reached through ${folder.holders()}, which isn't answering. Swarm has to be open there. Tell the person; don't guess what's in it.")
 
 /** Why [folder] can't be used just now, as far as this device knows, or null. */
 fun SwarmState.away(folder: ProjectFolder): String? {
@@ -141,6 +179,9 @@ fun SwarmState.away(folder: ProjectFolder): String? {
         else -> null
     }
 }
+
+/** Where it is and which devices know the way, like "D:\\Plans on My PC". */
+fun ProjectFolder.whereabouts(holders: String = holders()): String = if (kind == FolderKind.DEVICE) "$where on $holders" else "$where, through $holders"
 
 /** The devices that hold it, like "My PC or Laptop". */
 fun ProjectFolder.holders(): String = on.values.map { visible(it) }.sorted().joinToString(" or ").ifEmpty { "another device" }

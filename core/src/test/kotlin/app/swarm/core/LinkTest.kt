@@ -428,7 +428,7 @@ class LinkTest {
         assertEquals("hi", File(photos, "new/a.txt").readText())
         assertTrue(results[2], "reading only" in results[2])
         assertFalse(File(taxes, "a.txt").exists())
-        assertTrue("Taxes/: ${taxes.path} on laptop (read only)" in model.takeRequest().body!!.utf8())
+        assertTrue("Taxes/: ${taxes.path.replace("\\", "\\\\")} on laptop (read only)" in model.takeRequest().body!!.utf8())
         model.takeRequest()
 
         // One that's away is said to be, and doesn't hide the others.

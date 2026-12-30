@@ -57,7 +57,7 @@ android {
     }
 
     // iroh's desktop builds come along in its jar. The Android ones are separate.
-    packaging { resources { excludes += listOf("win32-*/**", "linux-*/**", "darwin-*/**") } }
+    packaging { resources { excludes += listOf("win32-*/**", "linux-*/**", "darwin-*/**", "META-INF/versions/*/OSGI-INF/MANIFEST.MF") } }
 
     buildFeatures {
         compose = true

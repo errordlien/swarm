@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 /** Holds the controller, so a reply outlives the screen. [ReplyService] keeps it going in the background. */
 class SwarmApplication : Application() {
     val swarm: SwarmController by lazy {
-        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, places = FolderPlaces({ TreeFiles(contentResolver, Uri.parse(it)) }))
+        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, places = FolderPlaces({ TreeFiles(contentResolver, Uri.parse(it)) }, network = true))
     }
 
     override fun onCreate() {

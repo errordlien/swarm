@@ -48,7 +48,7 @@ fun main() {
     }
     clearPages()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true))
+    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true))
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         Window(

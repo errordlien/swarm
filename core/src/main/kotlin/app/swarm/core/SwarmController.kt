@@ -130,7 +130,7 @@ class SwarmController(
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
-    private val folders = LinkedFolders(places, { state.value }) { device, ask, content -> links.folder(device, ask, content) }
+    private val folders = LinkedFolders(places, { state.value }, scope, keys::get) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
@@ -156,10 +156,11 @@ class SwarmController(
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
-                val held = settings.held.filterKeys { id -> settings.projects.any { p -> p.links.any { it.id == id } } }
-                mutable.update { it.copy(loaded = true, settings = settings.copy(held = held), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
+                mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
+                // With settings that couldn't be read, every password would look left over.
+                if (store.unreadable == 0) dropLooseFolders()
                 account.loaded()
                 serverChats.start()
                 // Even with no devices left, so it ends rather than waiting for good.
@@ -217,30 +218,47 @@ class SwarmController(
         return file
     }
 
-    /** Whether this device can link its own folders. */
+    /** Whether this device can link its own folders, and ones on the network. */
     val linksOwnFolders: Boolean get() = places?.local != null
+    val linksNetworkFolders: Boolean get() = places?.network == true
 
     /**
      * Sets this device up to reach a folder, and returns the link to add to a
-     * project. Until the project has it, nothing can use it.
+     * project. Until the project has it, nothing can use it. With [same], a
+     * folder other devices already reach, this one learns the way too.
      */
-    suspend fun holdFolder(name: String, held: HeldFolder, where: String): ProjectFolder {
-        if (places?.local == null) throw ChatException("This device can't link its own folders.")
+    suspend fun holdFolder(name: String, held: HeldFolder, where: String, password: String? = null, privateKey: String? = null, same: ProjectFolder? = null): ProjectFolder {
+        if (keysUnreadable && held.kind != FolderKind.DEVICE) throw ChatException("Your saved keys couldn't be read, so a new password would be lost. Restart Swarm first.")
         // Now, rather than the first time a model needs it.
-        places.local.invoke(held.address).list("")
-        val folder = ProjectFolder(name = name.trim().ifEmpty { "Folder" }.take(60), kind = held.kind, where = where, readOnly = held.readOnly, on = mapOf(links.identity() to deviceName))
-        mutable.update { it.copy(settings = it.settings.copy(held = it.settings.held + (folder.id to held))) }
-        saveSettings()
+        val files = folders.connect(held, password, privateKey)
+        try { files.list("") } finally { (files as? java.io.Closeable)?.let { withContext(NonCancellable + Dispatchers.IO) { it.close() } } }
+        val me = links.identity() to deviceName
+        val folder = same?.copy(on = (same.on + me).toSortedMap())
+            ?: ProjectFolder(name = name.trim().ifEmpty { "Folder" }.take(60), kind = held.kind, where = where, readOnly = held.readOnly, on = mapOf(me))
+        withContext(NonCancellable) {
+            fun keep(kind: String, value: String?) { if (value.isNullOrEmpty()) keys.remove(folder.id + kind) else keys[folder.id + kind] = value }
+            keep(LinkedFolders.PASSWORD, password)
+            keep(LinkedFolders.PRIVATE_KEY, privateKey)
+            if (held.kind != FolderKind.DEVICE) saveKeys()
+            mutable.update { it.copy(settings = it.settings.copy(held = it.settings.held + (folder.id to held))) }
+            saveSettings()
+        }
         return folder
     }
 
     /** Forgets how to reach folders that aren't in any project, such as after a dialog was closed without saving. */
     fun dropLooseFolders() {
         val live = state.value.settings.projects.flatMap { it.links }.map { it.id }.toSet()
-        if (state.value.settings.held.keys.all { it in live }) return
+        folders.tidy()
+        if (state.value.settings.held.keys.all { it in live } && loosePasswords(live).isEmpty()) return
         mutable.update { it.copy(settings = it.settings.copy(held = it.settings.held.filterKeys { id -> id in live })) }
         saveSettings()
+        if (keysUnreadable) return
+        loosePasswords(live).forEach(keys::remove)
+        scope.launch { saveKeys() }
     }
+
+    private fun loosePasswords(live: Set<String>) = keys.keys.filter { (it.endsWith(LinkedFolders.PASSWORD) || it.endsWith(LinkedFolders.PRIVATE_KEY)) && it.substringBefore('#') !in live }
 
     /** What the model is told ahead of the chat. */
     private suspend fun instructions(general: String, project: Project?): String {

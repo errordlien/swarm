@@ -4,6 +4,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import app.swarm.core.NewServerException
+import app.swarm.core.networkAddress
+import app.swarm.core.whereabouts
+import kotlinx.coroutines.Job
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -42,18 +54,22 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
     val scope = rememberCoroutineScope()
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     var picked by remember { mutableStateOf<PickedFolder?>(null) }
+    // A network folder being set up, and the link it's for if other devices reach it already.
+    var network by remember { mutableStateOf<Pair<FolderKind, ProjectFolder?>?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     Text("Folders", style = MaterialTheme.typography.titleSmall)
-    Text("The AI can look through these in every chat here, and asks before it changes a file. Nothing is copied: each folder stays where it is, and your linked devices use it through the device that has it.", color = quiet, style = MaterialTheme.typography.bodySmall)
+    Text("The AI can look through these in every chat here, and asks before it changes a file. Nothing is copied: each folder stays where it is, and your linked devices use it through the device that set it up.", color = quiet, style = MaterialTheme.typography.bodySmall)
     links.forEach { folder ->
+        val here = folder.id in state.settings.held
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(folder.name + if (folder.readOnly) " (read only)" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val away = state.away(folder)
                 Text(
-                    "${folder.where} on ${if (folder.id in state.settings.held) "this device" else folder.holders()}" + away?.let { "\n$it" }.orEmpty(),
+                    folder.whereabouts(if (here) "this device" else folder.holders()) + away?.let { "\n$it" }.orEmpty(),
                     maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (away == null) quiet else MaterialTheme.colorScheme.error,
                 )
+                if (!here && folder.kind != FolderKind.DEVICE && swarm.linksNetworkFolders) TextButton({ network = folder.kind to folder }) { Text("Reach it from this device too") }
             }
             IconButton({ onRemove(folder) }) { Icon(Icons.Outlined.Close, "Unlink ${folder.name}") }
         }
@@ -65,6 +81,7 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
             try { picked = platform.pickProjectFolder() } catch (e: ChatException) { problem = e.message }
         }
     }) { Text("Link a folder on this device") }
+    if (swarm.linksNetworkFolders) TextButton({ problem = null; network = FolderKind.SMB to null }) { Text("Link a network folder") }
     picked?.let { folder ->
         LinkFolderDialog(folder, onClose = { picked = null }) { name, readOnly ->
             picked = null
@@ -80,6 +97,90 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
             }
         }
     }
+    network?.let { (kind, same) -> NetworkFolderDialog(kind, same, swarm, onClose = { network = null }) { network = null; onAdd(it) } }
+}
+
+/** Sets up a folder on another computer. [same] is one that's linked already, for this device to reach by itself. */
+@Composable
+internal fun NetworkFolderDialog(first: FolderKind, same: ProjectFolder?, swarm: SwarmController, onClose: () -> Unit, onLinked: (ProjectFolder) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var kind by remember { mutableStateOf(first) }
+    var address by remember { mutableStateOf(same?.where.orEmpty()) }
+    var user by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var withKey by remember { mutableStateOf(false) }
+    var key by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var readOnly by remember { mutableStateOf(same?.readOnly == true) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var newServer by remember { mutableStateOf<NewServerException?>(null) }
+    var trying by remember { mutableStateOf<Job?>(null) }
+    fun link(hostKey: String? = null) {
+        problem = null
+        newServer = null
+        trying = scope.launch {
+            try {
+                val where = networkAddress(kind, address)
+                val held = HeldFolder(kind, where, readOnly, user.trim().ifEmpty { null }, hostKey)
+                val called = name.ifBlank { where.trimEnd('/').substringAfterLast('/') }
+                onLinked(swarm.holdFolder(called, held, where, password.ifEmpty { null }, key.takeIf { withKey && kind == FolderKind.SFTP }, same))
+            } catch (e: NewServerException) {
+                newServer = e
+            } catch (e: ChatException) {
+                problem = e.message
+            } finally {
+                trying = null
+            }
+        }
+    }
+    val busy = trying != null
+    AlertDialog(
+        // Not by tapping beside it, with all that typed.
+        onDismissRequest = {},
+        title = { Text(if (same == null) "Link a network folder" else "Reach ${same.name} from here") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (same == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(FolderKind.SMB to "SMB", FolderKind.SFTP to "SFTP", FolderKind.WEBDAV to "WebDAV").forEach { (it, label) ->
+                        FilterChip(kind == it, { kind = it; problem = null; newServer = null }, { Text(label) }, enabled = !busy)
+                    }
+                }
+                Text(
+                    when (kind) {
+                        FolderKind.SFTP -> "For Linux servers and anything else with SSH."
+                        FolderKind.WEBDAV -> "For Nextcloud, ownCloud and others. Nextcloud shows the address under Files settings, and wants an app password."
+                        else -> "For shares from Windows, Unraid, Synology and other NAS."
+                    }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                )
+                val example = when (kind) { FolderKind.SFTP -> "server/mnt/user/photos"; FolderKind.WEBDAV -> "https://cloud.example.com/remote.php/dav/files/me"; else -> "tower/photos" }
+                OutlinedTextField(address, { address = it; newServer = null }, Modifier.fillMaxWidth(), enabled = !busy && same == null, label = { Text("Address") }, placeholder = { Text(example) }, singleLine = true)
+                OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), enabled = !busy, label = { Text(if (kind == FolderKind.SMB) "User name (blank for a public share)" else "User name") }, singleLine = true)
+                if (kind == FolderKind.SFTP) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!withKey, { withKey = false }, { Text("Password") }, enabled = !busy)
+                    FilterChip(withKey, { withKey = true }, { Text("Private key") }, enabled = !busy)
+                }
+                val keyed = withKey && kind == FolderKind.SFTP
+                if (keyed) OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), enabled = !busy, label = { Text("Private key") }, placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") }, maxLines = 4)
+                OutlinedTextField(
+                    password, { password = it }, Modifier.fillMaxWidth(), enabled = !busy, label = { Text(if (keyed) "The key's passphrase, if it has one" else "Password") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+                Text("Saved encrypted on this device only.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (same == null) {
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), enabled = !busy, label = { Text("What the AI calls it") }, placeholder = { Text("The folder's own name") }, singleLine = true)
+                    ReadOnlySwitch(readOnly) { readOnly = it }
+                }
+                if (busy) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(20.dp)); Text("Connecting") }
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                newServer?.let { Text("Swarm hasn't seen this server before. If you can, check its fingerprint on the server itself. Then choose Trust and link.\n\n${it.fingerprint}") }
+            }
+        },
+        confirmButton = {
+            val new = newServer
+            TextButton({ link(new?.key) }, enabled = !busy && address.isNotBlank()) { Text(if (new != null) "Trust and link" else "Link") }
+        },
+        dismissButton = { TextButton({ trying?.cancel(); onClose() }) { Text("Cancel") } },
+    )
 }
 
 @Composable

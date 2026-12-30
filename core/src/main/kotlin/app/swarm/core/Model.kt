@@ -245,7 +245,7 @@ data class Project(
 
 /** What kind of place a linked folder is in. */
 @Serializable
-enum class FolderKind { DEVICE }
+enum class FolderKind { DEVICE, SMB, SFTP, WEBDAV }
 
 /** A folder linked to a [Project], as every device knows it. The devices in [on] know how to reach it, and do so for the others. */
 @Serializable
@@ -271,6 +271,10 @@ data class HeldFolder(
     val kind: FolderKind,
     val address: String,
     val readOnly: Boolean = false,
+    /** Who to sign in as, for a network folder. */
+    val user: String? = null,
+    /** The key an SFTP server has to show, once the person has said it's the right one. */
+    val hostKey: String? = null,
 )
 
 @Serializable

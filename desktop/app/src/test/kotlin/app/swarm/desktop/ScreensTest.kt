@@ -20,6 +20,7 @@ import app.swarm.core.HeldFolder
 import app.swarm.core.LocalFiles
 import app.swarm.core.ProjectFolder
 import app.swarm.core.SwarmState
+import app.swarm.ui.NetworkFolderDialog
 import app.swarm.ui.ProjectDialog
 import app.swarm.core.Conversation
 import app.swarm.core.Device
@@ -155,12 +156,13 @@ class ScreensTest {
     @Test fun `draws a project's folders`() {
         val pc = Device("0".repeat(64), "Home PC", "")
         val here = ProjectFolder("h", "Plans", FolderKind.DEVICE, "C:\\Users\\me\\Plans", on = mapOf("me" to "Laptop"))
-        val project = Project("p", "Garden", "Keep it short.", folders = listOf(here, ProjectFolder("f", "Receipts", FolderKind.DEVICE, "D:\\Receipts", readOnly = true, on = mapOf(pc.id to pc.name))))
+        val project = Project("p", "Garden", "Keep it short.", folders = listOf(here, ProjectFolder("f", "Receipts", FolderKind.SMB, "smb://tower/receipts", readOnly = true, on = mapOf(pc.id to pc.name))))
         val settings = Settings(devices = listOf(pc), projects = listOf(project), held = mapOf("h" to HeldFolder(FolderKind.DEVICE, "x")))
         ChatStore(folder.root).saveSettings(settings)
-        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default), places = FolderPlaces({ LocalFiles(File(it)) }))
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default), places = FolderPlaces({ LocalFiles(File(it)) }, network = true))
         val state = SwarmState(loaded = true, settings = settings, reached = mapOf(pc.id to false))
         draw("project-phone", 400, 900, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(project, state, swarm, DesktopPlatform()) {} } }
+        draw("network-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NetworkFolderDialog(FolderKind.SFTP, null, swarm, {}) {} } }
     }
 
     @Test fun `draws comparing emoji`() {
