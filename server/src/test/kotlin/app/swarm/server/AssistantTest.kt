@@ -108,7 +108,15 @@ class AssistantTest {
         assertTrue("https://page/#t=1" in heard().second)
         assertTrue(asked.isEmpty())
         // Nothing readable is left on the disk.
-        folder.root.walk().filter { it.isFile }.forEach { file -> val text = file.readBytes().decodeToString(); assertFalse(file.name, "there" in text || "key-123" in text || "!r:x" in text) }
+        // One that's being saved right then is moved into place, so look again until a whole round found every file.
+        withTimeout(10_000) {
+            while (true) {
+                val texts = try { folder.root.walk().filter { it.isFile }.toList().map { it.name to it.readBytes().decodeToString() } } catch (_: java.io.FileNotFoundException) { delay(50); continue }
+                assertTrue(texts.isNotEmpty())
+                texts.forEach { (name, text) -> assertFalse(name, "there" in text || "key-123" in text || "!r:x" in text) }
+                break
+            }
+        }
     }
 
     @Test fun `sends the files it makes`() = runBlocking {
