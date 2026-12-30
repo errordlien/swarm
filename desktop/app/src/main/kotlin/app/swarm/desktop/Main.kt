@@ -34,7 +34,7 @@ fun main() {
         exitProcess(0)
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools)
+    val swarm = SwarmController(ChatStore(dataDir), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools, usualName = System.getenv("COMPUTERNAME") ?: "My PC")
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         Window(

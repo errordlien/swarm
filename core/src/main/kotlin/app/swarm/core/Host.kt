@@ -1,0 +1,126 @@
+package app.swarm.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Does work for the person's other devices. A handed-over reply runs here from
+ * start to finish, with this device's keys, tools and folders, and carries on
+ * if the device that asked goes away.
+ */
+internal class Host(
+    private val scope: CoroutineScope,
+    private val store: ChatStore,
+    private val engine: Engine,
+    private val settings: () -> Settings,
+    private val key: (String) -> String?,
+    /** How many replies are being written for other devices. */
+    private val onBusy: (Int) -> Unit,
+) {
+    private class Running(val device: String, val folder: String?, val now: MutableStateFlow<Message>, val job: Job)
+    private val running = ConcurrentHashMap<String, Running>()
+    /** Replies told to stop, in case that got here before the reply itself. */
+    private val stopped: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
+
+    fun hi(name: String): Told.Hi {
+        val settings = settings()
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty()) }, settings.sharedFolders)
+    }
+
+    suspend fun serve(device: String, ask: Ask, wire: Wire) {
+        when (ask) {
+            is Ask.Run -> run(device, ask, wire)
+            is Ask.Follow -> mine(device, ask.messageId)?.let { follow(it, wire) } ?: wire.send(GONE)
+            is Ask.Reply -> mine(device, ask.messageId)?.let { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) } ?: wire.send(GONE)
+            is Ask.Stop -> { stopped += device to ask.messageId; mine(device, ask.messageId)?.job?.cancel(); wire.send(Told.Ok) }
+            is Ask.Hello, is Ask.Pair -> Unit
+        }
+    }
+
+    private fun mine(device: String, messageId: String) = running[messageId]?.takeIf { it.device == device }
+
+    private suspend fun run(device: String, ask: Ask.Run, wire: Wire) {
+        val id = ask.blank.id
+        // Asked twice, because the first answer got lost on the way.
+        mine(device, id)?.let { return follow(it, wire) }
+        if (running.containsKey(id)) return wire.send(GONE)
+        val settings = settings()
+        val provider = settings.providers.firstOrNull { it.id == ask.model.providerId }
+            ?: return wire.send(Told.No("That model isn't set up on this device any more."))
+        if (ask.folder != null && ask.folder !in settings.sharedFolders) {
+            return wire.send(Told.No("Linked devices aren't allowed to work in ${ask.folder}."))
+        }
+        val files = ask.history.flatMap { it.attachments }.distinctBy { it.id }
+        val missing = files.filter { store.readFile(it.id) == null }
+        wire.send(Told.Need(missing.map { it.id }))
+        missing.forEach { file ->
+            val bytes = wire.read(SwarmController.MAX_FILE.toInt())
+            if (store.addFile(file.name, file.mime, bytes, file.kind).id != file.id) return wire.send(Told.No("\"${file.name}\" was damaged on the way."))
+        }
+        val now = MutableStateFlow(ask.blank)
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) { now.value = it } }
+        }
+        val mine = Running(device, ask.folder, now, job)
+        running.putIfAbsent(id, mine)?.let { return if (it.device == device) follow(it, wire) else wire.send(GONE) }
+        // Either could have changed while the files were arriving.
+        if (device to id in stopped || (ask.folder != null && ask.folder !in settings().sharedFolders)) job.cancel()
+        busy()
+        job.invokeOnCompletion {
+            // Stopped before it even began.
+            if (now.value.state == MessageState.STREAMING) now.value = now.value.stopped("Stopped.")
+            busy()
+            // Kept a while, for a device that dropped off and comes back for it.
+            scope.launch { delay(KEEP_MS); running.remove(id, mine) }
+        }
+        job.start()
+        follow(mine, wire)
+    }
+
+    /** One at a time, so an older count can't land on top of a newer one. */
+    @Synchronized
+    private fun busy() = onBusy(running.values.count { it.job.isActive || it.now.value.state == MessageState.STREAMING })
+
+    private suspend fun follow(it: Running, wire: Wire) {
+        var sent: Message? = null
+        it.now.transformWhile { message -> emit(message); message.state == MessageState.STREAMING }.collect { message ->
+            val before = sent
+            sent = message
+            if (before != null && message.text.startsWith(before.text) && message.reasoning.startsWith(before.reasoning) &&
+                message.copy(text = before.text, reasoning = before.reasoning) == before
+            ) {
+                wire.send(Told.More(message.text.substring(before.text.length), message.reasoning.substring(before.reasoning.length)))
+            } else {
+                wire.send(Told.Now(message))
+            }
+            // Changes meanwhile go together in the next one.
+            if (message.state == MessageState.STREAMING) delay(PACE_MS)
+        }
+    }
+
+    /** Stops everything a device asked for, once it's no longer linked. */
+    fun drop(device: String) = running.values.filter { it.device == device }.forEach { it.job.cancel(CancellationException("Unlinked")) }
+
+    /** Stops whatever is working in a folder that's no longer shared. */
+    fun dropFolder(folder: String) = running.values.filter { it.folder == folder }.forEach { it.job.cancel() }
+
+    /** Stops everything, running commands included, before the app closes. */
+    suspend fun stop() = running.values.map { it.job }.forEach { it.cancelAndJoin() }
+
+    private companion object {
+        val GONE = Told.No("The other device no longer has this reply. Swarm may have restarted there.")
+        const val PACE_MS = 100L
+        const val KEEP_MS = 6 * 60 * 60 * 1000L
+        const val LONGEST_MS = 24 * 60 * 60 * 1000L
+    }
+}

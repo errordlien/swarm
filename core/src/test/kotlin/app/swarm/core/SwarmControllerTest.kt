@@ -69,7 +69,8 @@ class SwarmControllerTest {
         val third = swarm.settled().open!!
         assertEquals(listOf("Bye", "three"), third.path().map { it.text })
         val saved = File(folder.root, "chats/${third.id}.json")
-        withTimeout(5_000) { while ("three" !in saved.readText()) kotlinx.coroutines.delay(20) }
+        // Windows won't open it while it's being swapped for a newer one.
+        withTimeout(5_000) { while (runCatching { "three" in saved.readText() }.getOrDefault(false).not()) kotlinx.coroutines.delay(20) }
 
         val again = create()
         val state = again.until { it.loaded }
@@ -94,11 +95,11 @@ class SwarmControllerTest {
         val first = swarm.asking()
         assertEquals("eggs\n", first.steps[0].calls[0].result)
         assertFalse(work.resolve("out.txt").exists())
-        swarm.answer(first.id, 0, 1, Answer.ALWAYS)
+        swarm.answer(first, 0, 1, Answer.ALWAYS)
         // The second write is covered, the command isn't.
         val second = swarm.until { s -> s.open!!.path().last().steps.getOrNull(1)?.calls?.get(1)?.asking == true }.open!!.path().last()
         assertEquals("ham" to "2", work.resolve("out.txt").readText() to work.resolve("two.txt").readText())
-        swarm.answer(second.id, 1, 1, Answer.NO)
+        swarm.answer(second, 1, 1, Answer.NO)
         val done = swarm.settled().open!!.path().last()
         assertEquals("all done" to MessageState.DONE, done.text to done.state)
         assertEquals(CallState.REFUSED, done.steps[1].calls[1].state)
@@ -135,7 +136,7 @@ class SwarmControllerTest {
         swarm.workIn(folder.newFolder("one").path)
         server.enqueue(calls(write)); server.enqueue(sse("ok"))
         swarm.send("Go")
-        swarm.answer(swarm.asking().id, 0, 0, Answer.ALWAYS)
+        swarm.answer(swarm.asking(), 0, 0, Answer.ALWAYS)
         swarm.settled()
         swarm.workIn(folder.newFolder("two").path)
         server.enqueue(calls(write))

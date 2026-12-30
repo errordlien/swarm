@@ -1,0 +1,236 @@
+package app.swarm.core
+
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import computer.iroh.Connection
+import computer.iroh.Endpoint
+import computer.iroh.EndpointAddr
+import computer.iroh.EndpointId
+import computer.iroh.EndpointOptions
+import computer.iroh.EndpointTicket
+import computer.iroh.IrohException
+import computer.iroh.Preset
+import computer.iroh.RecvStream
+import computer.iroh.SecretKey
+import computer.iroh.SendStream
+import computer.iroh.presetN0
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+
+/** Models another device can run, by the provider they're set up under there. */
+@Serializable
+data class Offer(val providerId: String, val name: String, val models: List<String>)
+
+/** Another of the person's devices. */
+@Serializable
+data class Device(
+    /** Its public key. Nothing else can answer to it. */
+    val id: String,
+    val name: String,
+    /** Where it was last seen, to find it sooner. */
+    val ticket: String,
+    val offers: List<Offer> = emptyList(),
+    /** Folders there that linked devices may work in. */
+    val folders: List<String> = emptyList(),
+)
+
+/** What one device asks another. Each goes on its own stream. */
+@Serializable
+internal sealed interface Ask {
+    /** Link up, with the secret from the other device's code. */
+    @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
+    @Serializable data class Hello(val name: String, val ticket: String) : Ask
+    /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
+    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>) : Ask
+    @Serializable data class Follow(val messageId: String) : Ask
+    @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
+    @Serializable data class Stop(val messageId: String) : Ask
+}
+
+@Serializable
+internal sealed interface Told {
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>) : Told
+    /** Attached files it doesn't have yet. They come next, one frame each. */
+    @Serializable data class Need(val files: List<String>) : Told
+    /** The reply as it stands. */
+    @Serializable data class Now(val message: Message) : Told
+    /** Added to the end since the last [Now] or [More]. */
+    @Serializable data class More(val text: String, val reasoning: String) : Told
+    @Serializable data object Ok : Told
+    /** Asking again won't help. */
+    @Serializable data class No(val reason: String) : Told
+}
+
+private val wireJson = Json { ignoreUnknownKeys = true }
+
+/** One question and its answers. Frames are a length and then that many bytes. */
+internal class Wire(private val out: SendStream, private val into: RecvStream) {
+    suspend fun send(ask: Ask) {
+        try {
+            send(wireJson.encodeToString(ask).encodeToByteArray())
+        } catch (_: IrohException) {
+            // It may have stopped listening because it already said no. Reading the answer shows which.
+        }
+    }
+    suspend fun send(told: Told) = send(wireJson.encodeToString(told).encodeToByteArray())
+    suspend fun ask(limit: Int): Ask = wireJson.decodeFromString(read(limit).decodeToString())
+    suspend fun told(): Told = wireJson.decodeFromString(read(MAX_FRAME).decodeToString())
+
+    suspend fun send(bytes: ByteArray) = out.writeAll(ByteBuffer.allocate(4 + bytes.size).putInt(bytes.size).put(bytes).array())
+
+    suspend fun read(limit: Int): ByteArray {
+        val size = ByteBuffer.wrap(into.readExact(4u)).int
+        if (size !in 0..limit) throw ChatException("The other device sent something too big.")
+        return if (size == 0) ByteArray(0) else into.readExact(size.toUInt())
+    }
+
+    /** Finished with this question. If the other side is still sending, that tells it not to. */
+    suspend fun close() {
+        out.finish()
+        into.stop(0u)
+    }
+
+    /** Nothing more to send. What was sent still arrives. */
+    suspend fun end() = out.finish()
+
+    companion object { const val MAX_FRAME = 48 * 1024 * 1024 }
+}
+
+/** How devices find each other. */
+class Network(val preset: () -> Preset, val relayed: Boolean) {
+    companion object {
+        /** Anywhere with internet, helped by the relays iroh's makers run. */
+        val Everywhere = Network(::presetN0, relayed = true)
+    }
+}
+
+/** The other device can't be reached just now. */
+class UnreachableException(cause: Throwable? = null) : ChatException("Can't reach that device. Is Swarm open there?", cause)
+
+/**
+ * This device's encrypted line to the others. They connect straight to each
+ * other when their networks allow it, and through a relay that can't read
+ * anything when not. [serve] answers one question from the device it names.
+ */
+internal class Link(private val secret: ByteArray, private val network: Network, private val serve: suspend (String, Wire) -> Unit) {
+    private val scope = CoroutineScope(SupervisorJob())
+    private val opening = Mutex()
+    @Volatile private var endpoint: Endpoint? = null
+    @Volatile private var waited = !network.relayed
+    private val connections = ConcurrentHashMap<String, Connection>()
+    private val incoming: MutableSet<Connection> = ConcurrentHashMap.newKeySet()
+
+    private suspend fun endpoint(): Endpoint = opening.withLock {
+        endpoint ?: Endpoint.bind(EndpointOptions(preset = network.preset(), secretKey = secret, alpns = listOf(ALPN))).also { made ->
+            endpoint = made
+            scope.launch { while (true) { val next = made.acceptNext() ?: break; launch { answer { next.accept().connect() } } } }
+        }
+    }
+
+    suspend fun start() { attempt { endpoint() } }
+
+    /** Where to find this device, relay included if one answers in time. */
+    suspend fun ticket(): String = attempt {
+        val here = endpoint()
+        // Once is enough: with no internet there's no relay to wait for, and home networks work without.
+        if (!waited) { waited = true; withTimeoutOrNull(5_000) { here.online() } }
+        EndpointTicket.fromAddr(here.addr()).toString()
+    }
+
+    private suspend fun answer(connect: suspend () -> Connection) {
+        val connection = try { withTimeout(CONNECT_MS) { connect() } } catch (e: CancellationException) { return } catch (e: Exception) { return }
+        val from = connection.remoteId().toString()
+        incoming += connection
+        try {
+            while (true) {
+                val stream = connection.acceptBi()
+                scope.launch {
+                    val wire = Wire(stream.send(), stream.recv())
+                    // A device that hangs up, or talks nonsense, only spoils its own question.
+                    try {
+                        serve(from, wire)
+                    } catch (e: IrohException) {
+                        return@launch
+                    } catch (e: Exception) {
+                        if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                        // Say why, or the other device would wait for nothing.
+                        runCatching { wire.send(Told.No((e as? ChatException)?.message ?: "Something went wrong on that device: ${e.message ?: e::class.simpleName}")) }
+                    }
+                    runCatching { wire.close() }
+                }
+            }
+        } catch (_: IrohException) {
+        } finally {
+            incoming -= connection
+        }
+    }
+
+    /** Asks [id] something. [ticket] helps find it. */
+    suspend fun <T> call(id: String, ticket: String, talk: suspend (Wire) -> T): T = attempt {
+        val stream = try {
+            connect(id, ticket).openBi()
+        } catch (e: IrohException) {
+            // The old connection may have died while nobody was looking.
+            connections.remove(id)
+            connect(id, ticket).openBi()
+        }
+        talk(Wire(stream.send(), stream.recv()))
+    }
+
+    private suspend fun connect(id: String, ticket: String): Connection {
+        connections[id]?.takeIf { it.closeReason() == null }?.let { return it }
+        val target = EndpointId.fromString(id)
+        // Only ever to that key, whatever the ticket says.
+        val hint = runCatching { EndpointTicket.fromString(ticket).endpointAddr() }.getOrNull()
+        val address = EndpointAddr(target, hint?.relayUrl(), hint?.directAddresses().orEmpty())
+        val made = withTimeoutOrNull(CONNECT_MS) { endpoint().connect(address, ALPN) } ?: throw UnreachableException()
+        connections[id] = made
+        return made
+    }
+
+    private suspend fun <T> attempt(action: suspend () -> T): T = try {
+        action()
+    } catch (e: IrohException) {
+        throw UnreachableException(e)
+    }
+
+    /** Drops a device that's no longer linked. */
+    fun hangUp(id: String) {
+        val gone = listOfNotNull(connections.remove(id)) + incoming.filter { it.remoteId().toString() == id }
+        gone.forEach { runCatching { it.close(0, ByteArray(0)) } }
+    }
+
+    fun networkChanged(): Job = scope.launch { runCatching { endpoint?.networkChange() } }
+
+    suspend fun stop() {
+        scope.cancel()
+        withTimeoutOrNull(2_000) { runCatching { endpoint?.shutdown() } }
+    }
+
+    companion object {
+        private val ALPN = "swarm/1".encodeToByteArray()
+        private const val CONNECT_MS = 20_000L
+        fun newSecret(): ByteArray = SecretKey.generate().toBytes()
+        fun idIn(ticket: String): String? = runCatching { EndpointTicket.fromString(ticket).endpointAddr().id().toString() }.getOrNull()
+    }
+}
+
+/** The dark squares of a QR code, row by row. */
+fun qrCode(text: String): List<BooleanArray> {
+    val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(com.google.zxing.EncodeHintType.MARGIN to 2))
+    return List(matrix.height) { y -> BooleanArray(matrix.width) { x -> matrix[x, y] } }
+}

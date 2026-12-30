@@ -1,0 +1,208 @@
+package app.swarm.core
+
+import computer.iroh.presetMinimal
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** Two devices with real encrypted connections, on this machine only. */
+class LinkTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val model = MockWebServer().apply { start() }
+    private val made = mutableListOf<Node>()
+
+    private inner class Node(val name: String, val dir: File = folder.newFolder(name), val secrets: SecretStore = Secrets()) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val swarm = SwarmController(ChatStore(dir), secrets, scope, computer = ::computerTools, usualName = name, network = Network(::presetMinimal, relayed = false))
+        init { made += this; runBlocking { until { it.loaded } } }
+        suspend fun until(test: (SwarmState) -> Boolean): SwarmState = withTimeout(40_000) { swarm.state.first(test) }
+        suspend fun settled() = until { it.open != null && !it.replying }.open!!.path().last()
+        suspend fun quit() { swarm.close(); scope.cancel() }
+    }
+    private class Secrets : SecretStore {
+        @Volatile var text: String? = null
+        override fun read() = text
+        override fun write(text: String) { this.text = text }
+    }
+
+    @After fun stop() = runBlocking {
+        made.forEach { it.quit() }
+        model.close()
+    }
+
+    private suspend fun code(node: Node): String { node.swarm.invite(); return node.until { it.code != null }.code!! }
+
+    /** A phone linked to a PC that has the only model. */
+    private suspend fun pair(): Pair<Node, Node> {
+        val pc = Node("pc")
+        val phone = Node("phone")
+        model.enqueue(MockResponse(body = """{"data":[{"id":"m1"}]}"""))
+        pc.swarm.saveProvider(Provider(id = "p", name = "Ollama", baseUrl = model.url("/v1").toString()), "pc-key")
+        model.takeRequest()
+        assertTrue(phone.swarm.offered(code(pc)))
+        phone.swarm.acceptInvitation()
+        val device = phone.until { it.settings.devices.isNotEmpty() }.settings.devices.single()
+        assertEquals("pc" to listOf(Offer("p", "Ollama", listOf("m1"))), device.name to device.offers)
+        pc.until { it.settings.devices.singleOrNull()?.name == "phone" }
+        phone.swarm.pickModel(ModelRef("p", "m1", device.id))
+        assertEquals(device.id, phone.swarm.state.value.device?.id)
+        return phone to pc
+    }
+
+    private fun sse(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+    // The pace holds for what it's sent as well, so it can't be too slow.
+    private fun slow(text: String) = MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\n" + ": wait\n\n".repeat(320) + "data: {\"choices\":[{\"delta\":{\"content\":\" end\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").throttleBody(512, 500, TimeUnit.MILLISECONDS).build()
+
+    @Test fun `hands over the whole job, and asks where the person is`() = runBlocking {
+        val (phone, pc) = pair()
+        val work = folder.newFolder("work")
+        phone.swarm.workIn(work.path)
+        assertTrue(phone.swarm.send("Try"))
+        assertTrue(phone.settled().notice!!.contains("aren't allowed to work in"))
+
+        pc.swarm.shareFolder(work.path, true)
+        phone.swarm.refreshDevices()
+        phone.until { work.path in it.settings.devices.single().folders }
+        val note = phone.swarm.attach("notes.md", null, "remember milk".encodeToByteArray())
+        val args = kotlinx.serialization.json.JsonPrimitive("{\"path\":\"out.txt\",\"content\":\"ham\"}")
+        model.enqueue(MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"write_file\",\"arguments\":$args}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+        model.enqueue(sse("done"))
+        phone.swarm.send("Write it", listOf(note))
+        val asked = phone.until { it.open!!.path().last().steps.firstOrNull()?.calls?.first()?.asking == true }.open!!.path().last()
+        assertEquals(1, pc.swarm.state.value.hosting)
+        assertFalse(File(work, "out.txt").exists())
+        phone.swarm.answer(asked, 0, 0, Answer.ONCE)
+        val done = phone.settled()
+        assertEquals("done" to MessageState.DONE, done.text to done.state)
+        assertEquals(CallState.DONE, done.steps.single().calls.single().state)
+        assertEquals("ham", File(work, "out.txt").readText())
+        val sent = model.takeRequest()
+        assertEquals("Bearer pc-key", sent.headers["Authorization"])
+        assertTrue("remember milk" in sent.body!!.utf8())
+        // The PC did the work, but the chat is the phone's.
+        assertTrue(pc.swarm.state.value.chats.isEmpty())
+        assertFalse(phone.dir.walk().filter { it.isFile }.any { "pc-key" in it.readText() })
+        pc.until { it.hosting == 0 }
+        Unit
+    }
+
+    @Test fun `carries on when the line drops or the phone closes`() = runBlocking {
+        val (phone, pc) = pair()
+        model.enqueue(slow("start"))
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "start" }
+        val chat = phone.swarm.state.value.openId!!
+        phone.quit()
+        assertEquals(1, pc.swarm.state.value.hosting)
+
+        val again = Node("phone2", phone.dir, phone.secrets)
+        val back = again.until { it.chats.getValue(chat).path().last().state != MessageState.STREAMING }.chats.getValue(chat).path().last()
+        assertEquals("start end" to MessageState.DONE, back.text to back.state)
+        assertNull(back.notice)
+    }
+
+    @Test fun `stops the other device too`() = runBlocking {
+        val (phone, pc) = pair()
+        model.enqueue(slow("start"))
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "start" }
+        phone.swarm.stop()
+        assertEquals(MessageState.STOPPED, phone.settled().state)
+        withTimeout(3_000) { pc.until { it.hosting == 0 } }
+        Unit
+    }
+
+    @Test fun `stops work when a folder is taken away or the PC closes`() = runBlocking {
+        val (phone, pc) = pair()
+        val work = folder.newFolder("work")
+        pc.swarm.shareFolder(work.path, true)
+        phone.swarm.workIn(work.path)
+        model.enqueue(slow("start"))
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "start" }
+        pc.swarm.shareFolder(work.path, false)
+        assertEquals(MessageState.STOPPED, phone.settled().state)
+
+        phone.swarm.open(null)
+        model.enqueue(slow("again"))
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "again" }
+        // What arrived is on the phone's disk before the end.
+        withTimeout(10_000) { while (phone.dir.resolve("chats").walk().none { it.isFile && runCatching { "again" in it.readText() }.getOrDefault(false) }) delay(50) }
+        val busy = pc.scope
+        pc.swarm.close()
+        assertEquals(0, pc.swarm.state.value.hosting)
+        busy.cancel()
+    }
+
+    @Test fun `tells a device to stop once it can be reached again`() = runBlocking {
+        val (phone, pc) = pair()
+        model.enqueue(MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"start\"}}]}\n\n" + ": wait\n\n".repeat(32000)).throttleBody(512, 500, TimeUnit.MILLISECONDS).build())
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "start" }
+        phone.swarm.stop()
+        // Closed straight away, so it may not have got through.
+        phone.quit()
+        val again = Node("phone2", phone.dir, phone.secrets)
+        again.swarm.refreshDevices()
+        pc.until { it.hosting == 0 }
+        again.until { it.settings.unsentStops.isEmpty() }
+        Unit
+    }
+
+    @Test fun `leaves saved keys alone when they can't be read`() = runBlocking {
+        val (phone, _) = pair()
+        phone.quit()
+        val locked = object : SecretStore {
+            var wrote = false
+            override fun read(): String = error("locked")
+            override fun write(text: String) { wrote = true }
+        }
+        val again = Node("phone2", phone.dir, locked)
+        again.swarm.refreshDevices()
+        delay(500)
+        assertFalse(locked.wrote)
+    }
+
+    @Test fun `only lets in devices with a fresh code`() = runBlocking {
+        val (_, pc) = pair()
+        val used = code(pc)
+        val first = Node("tablet")
+        first.swarm.offered(used); first.swarm.acceptInvitation()
+        first.until { it.settings.devices.isNotEmpty() }
+
+        val stranger = Node("stranger")
+        stranger.swarm.offered(used); stranger.swarm.acceptInvitation()
+        assertTrue(stranger.until { it.alert != null }.alert!!.contains("expired"))
+        assertEquals(2, pc.swarm.state.value.settings.devices.size)
+        assertFalse(stranger.swarm.offered("swarm://link?t=nope"))
+
+        // Unlinked, it's a stranger again.
+        val tablet = pc.swarm.state.value.settings.devices.first { it.name == "tablet" }
+        pc.swarm.unlink(tablet.id)
+        delay(200)
+        first.swarm.pickModel(ModelRef("p", "m1", first.swarm.state.value.settings.devices.single().id))
+        first.swarm.send("Hi ".repeat(3_000_000))
+        assertTrue(first.settled().notice!!, first.settled().notice!!.contains("Link them again"))
+        assertEquals(1, model.requestCount)
+        assertNotNull(qrCode(used))
+    }
+}

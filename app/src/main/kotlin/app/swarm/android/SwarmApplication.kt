@@ -1,9 +1,13 @@
 package app.swarm.android
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
 import app.swarm.core.ChatStore
 import app.swarm.core.MessageState
 import app.swarm.core.SwarmController
+import computer.iroh.IrohAndroid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -15,13 +19,18 @@ import kotlinx.coroutines.launch
 /** Holds the controller, so a reply outlives the screen. [ReplyService] keeps it going in the background. */
 class SwarmApplication : Application() {
     val swarm: SwarmController by lazy {
-        SwarmController(ChatStore(filesDir), KeystoreSecretStore(this), CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        SwarmController(ChatStore(filesDir), KeystoreSecretStore(this), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL)
     }
 
     override fun onCreate() {
         super.onCreate()
+        // Lets the link to other devices look up addresses. Has to come before it starts.
+        IrohAndroid.installAndroidContext(this)
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = swarm.networkChanged()
+        })
         MainScope().launch {
-            swarm.state.map { it.chats.values.any { chat -> chat.messages.any { m -> m.state == MessageState.STREAMING } } }
+            swarm.state.map { it.hosting > 0 || it.chats.values.any { chat -> chat.messages.any { m -> m.state == MessageState.STREAMING } } }
                 .distinctUntilChanged()
                 .collect { replying -> ReplyService.set(this@SwarmApplication, replying) }
         }

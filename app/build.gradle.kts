@@ -23,7 +23,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
@@ -31,9 +31,12 @@ android {
     sourceSets.getByName("main").kotlin.directories.add(rootDir.resolve("ui/src/main/kotlin").path)
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
+
+    // iroh's desktop builds come along in its jar. The Android ones are separate.
+    packaging { resources { excludes += listOf("win32-*/**", "linux-*/**", "darwin-*/**") } }
 
     buildFeatures {
         compose = true
@@ -43,6 +46,8 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    // The encrypted line between linked devices.
+    implementation(libs.iroh.android)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)

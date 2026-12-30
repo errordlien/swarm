@@ -39,6 +39,8 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,9 +80,11 @@ import app.swarm.core.AttachmentKind
 import app.swarm.core.CallState
 import app.swarm.core.ChatException
 import app.swarm.core.Conversation
+import app.swarm.core.Device
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
+import app.swarm.core.Offer
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -104,7 +108,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
-                state.settings.providers.isEmpty() && chat == null -> Welcome(onSettings)
+                state.settings.providers.isEmpty() && state.settings.devices.isEmpty() && chat == null -> Welcome(onSettings)
                 chat == null -> Text("What are we working on?", style = MaterialTheme.typography.headlineSmall)
                 else -> Messages(chat, state, swarm, platform)
             }
@@ -125,7 +129,7 @@ private fun Welcome(onSettings: () -> Unit) {
     Column(Modifier.widthIn(max = 420.dp).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Connect your first model", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Swarm works with models on your own PC, like Ollama or LM Studio, and with cloud models through an API key.",
+            "Swarm works with models on your own PC, like Ollama or LM Studio, and with cloud models through an API key. Already use Swarm on another device? Link it in Settings to use the models there.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Button(onSettings) { Text("Add a provider") }
@@ -203,7 +207,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
         message.steps.forEachIndexed { at, step ->
             if (step.reasoning.isNotBlank()) Thinking(step.reasoning, false)
             if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform) }
-            step.calls.forEachIndexed { i, call -> ToolView(call) { swarm.answer(message.id, at, i, it) } }
+            step.calls.forEachIndexed { i, call -> ToolView(call) { swarm.answer(message, at, i, it) } }
         }
         // While a tool runs or waits for an answer, that's what's being waited for.
         val usingTool = message.steps.lastOrNull()?.calls.orEmpty().any { it.state == CallState.RUNNING || it.state == CallState.WAITING }
@@ -211,7 +215,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
         else if (streaming && message.text.isEmpty() && !usingTool) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                Text("Waiting for ${message.model?.model.orEmpty()}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Waiting for ${writer(message, state)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform) }
@@ -229,11 +233,15 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
                 Versions(chat, message, busy, swarm)
                 Action(Icons.Outlined.ContentCopy, "Copy", message.fullText.isNotEmpty()) { platform.copy(message.fullText) }
                 Action(Icons.Outlined.Refresh, "Try again", !busy) { swarm.retry(message) }
-                Text(message.model?.model.orEmpty(), Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(writer(message, state), Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
+
+/** The model that wrote it, and where if not here. */
+private fun writer(message: Message, state: SwarmState): String =
+    message.model?.model.orEmpty() + message.model?.device?.let { id -> state.settings.devices.firstOrNull { it.id == id }?.name }?.let { " on $it" }.orEmpty()
 
 @Composable
 private fun Thinking(text: String, now: Boolean) {
@@ -297,6 +305,7 @@ private fun Composer(
     onSend: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    var choosing by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val shape = RoundedCornerShape(22.dp)
@@ -307,9 +316,9 @@ private fun Composer(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { Draft(it.text, it.files - gone) } }
-        if (platform.isDesktop) state.folder?.let { folder ->
+        state.folder?.let { folder ->
             Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Working in $folder", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                Text("Working in $folder" + state.device?.let { " on ${it.name}" }.orEmpty(), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 Action(Icons.Outlined.Close, "Stop working in this folder", !state.replying) { swarm.workIn(null) }
             }
         }
@@ -345,9 +354,16 @@ private fun Composer(
                     }
                 }
             }) { Icon(Icons.Outlined.AttachFile, "Attach files") }
-            if (platform.isDesktop) IconButton({ scope.launch { platform.pickFolder()?.let(swarm::workIn) } }, enabled = !state.replying) { Icon(Icons.Outlined.FolderOpen, "Work in a folder") }
-            TextButton({ if (state.settings.providers.isEmpty()) onSettings() else picking = true }, Modifier.weight(1f, fill = false)) {
-                Text(state.model?.model ?: "Pick a model", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val device = state.device
+            if (device != null || platform.isDesktop) Box {
+                IconButton({ if (device != null) choosing = true else scope.launch { platform.pickFolder()?.let(swarm::workIn) } }, enabled = !state.replying) { Icon(Icons.Outlined.FolderOpen, "Work in a folder") }
+                if (device != null) DropdownMenu(choosing, { choosing = false }) {
+                    if (device.folders.isEmpty()) Text("To work on ${device.name}, open Swarm's Settings there and add a folder for linked devices.", Modifier.widthIn(max = 280.dp).padding(16.dp))
+                    device.folders.forEach { folder -> DropdownMenuItem({ Text(folder) }, { swarm.workIn(folder); choosing = false }) }
+                }
+            }
+            TextButton({ if (state.settings.providers.isEmpty() && state.settings.devices.isEmpty()) onSettings() else picking = true }, Modifier.weight(1f, fill = false)) {
+                Text(state.model?.model?.plus(state.device?.let { " on ${it.name}" }.orEmpty()) ?: "Pick a model", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp))
             }
             Spacer(Modifier.weight(1f))
@@ -361,28 +377,37 @@ private fun Composer(
 @Composable
 private fun ModelPicker(state: SwarmState, swarm: SwarmController, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { swarm.refreshDevices() }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Pick a model") },
+        title = { Text(if (state.settings.devices.isEmpty()) "Pick a model" else "Pick a model and device") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search models") })
                 LazyColumn(Modifier.heightIn(max = 420.dp).fillMaxWidth()) {
-                    state.settings.providers.forEach { provider ->
-                        val typed = query.trim()
-                        val all = state.settings.models[provider.id].orEmpty()
-                        val models = all.filter { it.contains(typed, ignoreCase = true) }
-                        item(key = provider.id) { Text(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
-                        // Some providers don't list everything they serve.
-                        val rows = if (typed.isNotEmpty() && all.none { it.equals(typed, ignoreCase = true) }) models + typed else models
-                        items(rows, key = { "${provider.id}/$it" }) { model ->
-                            val ref = ModelRef(provider.id, model)
-                            Text(
-                                if (model in all) model else "Use \"$model\"",
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .background(if (ref == state.model) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .clickable { swarm.pickModel(ref); onClose() }.padding(12.dp),
-                            )
+                    val here = state.settings.providers.map { Offer(it.id, it.name, state.settings.models[it.id].orEmpty()) }
+                    val places = listOf<Device?>(null) + state.settings.devices
+                    places.forEach { device ->
+                        (device?.offers ?: here).forEach { offer ->
+                            val typed = query.trim()
+                            val models = offer.models.filter { it.contains(typed, ignoreCase = true) }
+                            item(key = "${device?.id}/${offer.providerId}") {
+                                Text(
+                                    offer.name + if (device == null) "" else " on ${device.name}" + if (state.reached[device.id] == false) " (not answering)" else "",
+                                    Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            // Some providers don't list everything they serve.
+                            val rows = if (typed.isNotEmpty() && offer.models.none { it.equals(typed, ignoreCase = true) }) models + typed else models
+                            items(rows, key = { "${device?.id}/${offer.providerId}/$it" }) { model ->
+                                val ref = ModelRef(offer.providerId, model, device?.id)
+                                Text(
+                                    if (model in offer.models) model else "Use \"$model\"",
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                        .background(if (ref == state.model) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .clickable { swarm.pickModel(ref); onClose() }.padding(12.dp),
+                                )
+                            }
                         }
                     }
                 }
