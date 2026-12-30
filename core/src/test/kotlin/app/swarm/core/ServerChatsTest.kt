@@ -128,7 +128,7 @@ class ServerChatsTest {
         override fun write(text: String) { this.text = text }
     }
 
-    private inner class Device(name: String, val clock: AtomicLong = AtomicLong(1_000_000, private val second: Long = 20)) {
+    private inner class Device(name: String, val clock: AtomicLong = AtomicLong(1_000_000), private val second: Long = 20) {
         val secrets = Secrets()
         val store = ChatStore(folder.newFolder(name))
         private var scope = scope()
