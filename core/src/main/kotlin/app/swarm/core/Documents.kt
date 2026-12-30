@@ -180,7 +180,7 @@ private fun dates(styles: String?, book: String?): Dates {
         when (name) {
             "numFmt" -> {
                 // What's in quotes or brackets is shown as it is, or is a colour.
-                val code = CODE.find(tag)?.groupValues?.get(1).orEmpty().take(MAX_FORMAT).let(::plainText).replace(Regex("\"[^\"]*\"|\\[[^]]*]|\\\\."), "").lowercase()
+                val code = CODE.find(tag)?.groupValues?.get(1).orEmpty().take(MAX_FORMAT).let(::plainText).replace(Regex("\"[^\"]*\"|\\[[^\\[\\]]*]|\\\\."), "").lowercase()
                 if (code.any { it in "ymdhs" } && "general" !in code) FORMAT.find(tag)?.let { own += it.groupValues[1].toInt() }
             }
             "cellXfs" -> inside = true

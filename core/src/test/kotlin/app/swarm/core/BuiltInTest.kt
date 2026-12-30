@@ -154,6 +154,8 @@ class BuiltInTest {
         fun sheet(cells: String) = "<worksheet><sheetData><row>$cells</row></sheetData></worksheet>"
         val brackets = zip("xl/styles.xml" to "<styleSheet><numFmt numFmtId=\"164\" formatCode=\"${"[".repeat(100_000)}\"/></styleSheet>", "xl/worksheets/sheet1.xml" to sheet("<c><v>1</v></c>"))
         assertEquals("Sheet 1\n1", documentText("a.xlsx", brackets))
+        val many = zip("xl/styles.xml" to "<styleSheet>${"<numFmt numFmtId=\"164\" formatCode=\"${"[".repeat(240)}\"/>".repeat(80_000)}</styleSheet>", "xl/worksheets/sheet1.xml" to sheet("<c><v>1</v></c>"))
+        assertEquals("Sheet 1\n1", documentText("a.xlsx", many))
         val word = "<sst><si><t>${"a".repeat(5_000_000)}</t></si></sst>"
         val repeats = zip("xl/sharedStrings.xml" to word, *Array(2_000) { "xl/worksheets/sheet${it + 1}.xml" to sheet("<c t=\"s\"><v>0</v></c>") })
         assertTrue(documentText("a.xlsx", repeats)!!.length < 2_000_100)
