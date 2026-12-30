@@ -27,7 +27,17 @@ jobs:
           cache-provider: basic  # the open-source one; the default is proprietary
       - name: Accept Android SDK licences
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Start file servers for the network folder tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq samba openssh-server
+          python3 -m venv /tmp/dav
+          /tmp/dav/bin/pip install -q wsgidav==4.4.1 cheroot==11.1.2
+          sudo WSGIDAV=/tmp/dav/bin/wsgidav sh scripts/test-folder-servers.sh /tmp/folders
       - name: Tests, lint and APKs
+        env:
+          SWARM_TEST_FOLDERS: /tmp/folders
+          LC_ALL: C.UTF-8
         run: ./gradlew :core:test :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace -Pswarm.version=0.0.1-ci.${{ github.run_number }} -Pswarm.versionCode=${{ github.run_number }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
