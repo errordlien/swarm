@@ -1,54 +1,61 @@
 package app.swarm.desktop
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
-import app.swarm.core.Attachment
-import app.swarm.core.AttachmentKind
-import app.swarm.core.CheckEmoji
-import app.swarm.core.DeviceCheck
-import app.swarm.ui.DeviceCheckDialog
-import app.swarm.ui.ImportDialog
-import org.junit.Assume.assumeTrue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import app.swarm.core.Attachment
+import app.swarm.core.AttachmentKind
 import app.swarm.core.CallState
 import app.swarm.core.ChatStore
+import app.swarm.core.CheckEmoji
+import app.swarm.core.Conversation
+import app.swarm.core.Device
+import app.swarm.core.DeviceCheck
 import app.swarm.core.FolderKind
 import app.swarm.core.FolderPlaces
 import app.swarm.core.HeldFolder
 import app.swarm.core.LocalFiles
-import app.swarm.core.ProjectFolder
-import app.swarm.core.SwarmState
-import app.swarm.ui.CloudFolderDialog
-import app.swarm.ui.NetworkFolderDialog
-import app.swarm.ui.ProjectDialog
-import app.swarm.core.Conversation
-import app.swarm.core.Device
 import app.swarm.core.Mail
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Offer
 import app.swarm.core.Project
+import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
 import app.swarm.core.Role
 import app.swarm.core.SecretStore
 import app.swarm.core.Settings
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
+import app.swarm.core.SwarmState
 import app.swarm.core.ToolCall
 import app.swarm.core.artifacts
 import app.swarm.core.coordinatorId
 import app.swarm.ui.ArtifactPanel
+import app.swarm.ui.CloudFolderDialog
+import app.swarm.ui.DeviceCheckDialog
+import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
+import app.swarm.ui.ImportDialog
+import app.swarm.ui.NetworkFolderDialog
 import app.swarm.ui.OpenArtifact
 import app.swarm.ui.ProjectDialog
+import app.swarm.ui.SearchBox
+import app.swarm.ui.SettingsPage
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
+import app.swarm.ui.SwarmMark
 import app.swarm.ui.SwarmTheme
 import java.io.File
 import java.util.concurrent.Executors
@@ -62,6 +69,7 @@ import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -75,7 +83,7 @@ class ScreensTest {
         override fun write(text: String) = Unit
     }
 
-    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, before: (SwarmController) -> Unit = {}, content: (@Composable () -> Unit)? = null) {
+    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, before: (SwarmController) -> Unit = {}, content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
@@ -86,8 +94,8 @@ class ScreensTest {
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { ui ->
             runBlocking(ui) {
                 val scene = ImageComposeScene(width * 2, height * 2, Density(2f), ui) { 
-                    SwarmTheme(dark) {
-                        if (content != null) Surface { content() } else if (settings) SettingsScreen(swarm.state.collectAsState().value, swarm, DesktopPlatform()) {} else SwarmApp(swarm, DesktopPlatform())
+                    SwarmTheme(dark, desktopFonts) {
+                        if (content != null) Surface { content() } else if (settings) Surface { SettingsScreen(swarm.state.collectAsState().value, swarm, DesktopPlatform(), page, {}) {} } else SwarmApp(swarm, DesktopPlatform())
                     }
                 }
                 try {
@@ -156,10 +164,39 @@ class ScreensTest {
         draw("chat-wide-light", 1180, 900, dark = false, open = chat.id)
         store.saveChat(chat.copy(id = "far", folder = "/srv/app", model = ModelRef("x", "qwen3:14b", pc.id)))
         draw("far-phone", 400, 860, dark = true, open = "far")
-        draw("settings-wide", 1180, 1800, dark = true, open = null, settings = true)
+        SettingsPage.entries.forEach { draw("settings-${it.name.lowercase()}-wide", 1180, 900, dark = it.ordinal % 2 == 0, open = null, settings = true, page = it) }
+        draw("settings-phone", 400, 860, dark = true, open = null, settings = true)
+        draw("settings-tools-phone", 400, 860, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)
         draw("tools-wide", 1180, 900, dark = true, open = "work")
         draw("tools-phone", 400, 860, dark = false, open = "work")
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
+    }
+
+    @Test fun `draws parts that need something going on`() {
+        draw("working", 400, 400, dark = true, open = null) {
+            Column {
+                SwarmMark(160.dp, busy = true)
+                HoneyButton(Icons.Outlined.ArrowUpward, "Send") {}
+                SearchBox("solar", {}, "Search chats", Icons.Outlined.Search)
+            }
+        }
+    }
+
+    @Test fun `draws a new chat`() {
+        val store = ChatStore(folder.root)
+        val provider = Provider(name = "Home PC", baseUrl = "http://localhost:11434/v1")
+        val model = ModelRef(provider.id, "qwen3-coder:30b-instruct-q4_K_M")
+        val projects = listOf(Project(id = "home", name = "Home energy", icon = "home", color = "teal"), Project(id = "garden", name = "Garden", icon = "🌱", color = "green"))
+        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model)), projects = projects))
+        val day = 86_400_000L
+        listOf("Backing up the NAS" to 0L, "Dinner for eight on Saturday" to 0L, "Rewriting the cover letter" to day, "Why the garage door sensor drops off Zigbee" to 4 * day, "Queensland stamp duty" to 12 * day, "Python for reading meter data" to 90 * day).forEachIndexed { i, (title, ago) ->
+            val at = System.currentTimeMillis() - ago - i
+            store.saveChat(Conversation("c$i", title, at, at, listOf(Message("a", null, Role.USER, title, createdAt = at)), "a", model))
+        }
+        draw("new-chat-wide-dark", 1180, 800, dark = true, open = null)
+        draw("new-chat-wide-light", 1180, 800, dark = false, open = null)
+        draw("new-chat-phone", 400, 860, dark = true, open = null)
+        draw("new-chat-in-project", 1180, 800, dark = false, open = null, before = { it.openProject("home") })
     }
 
     @Test fun `draws a project's folders`() {

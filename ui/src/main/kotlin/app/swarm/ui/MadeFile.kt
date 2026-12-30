@@ -64,7 +64,7 @@ fun MadeFile(file: Attachment, swarm: SwarmController, platform: Platform, arriv
         }
     }
     val open = if (ending in OPENS) ({ with { platform.openFile(file.name, file.mime, it) } }) else null
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (file.kind == AttachmentKind.IMAGE) {
             val picture by produceState<ImageBitmap?>(null, file.id, arrived) {
@@ -79,7 +79,7 @@ fun MadeFile(file: Attachment, swarm: SwarmController, platform: Platform, arriv
         }
         Row(
             Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                .clickable(enabled = open != null, onClickLabel = "Open") { open?.invoke() }.padding(start = 14.dp, end = 4.dp),
+                .clickable(enabled = open != null, onClickLabel = "Open") { open?.invoke() }.padding(start = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val icon = when {
@@ -88,7 +88,7 @@ fun MadeFile(file: Attachment, swarm: SwarmController, platform: Platform, arriv
                 ending == "pptx" -> Icons.Outlined.Slideshow
                 else -> Icons.Outlined.Description
             }
-            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Tile(icon)
             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 Text(size(file.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

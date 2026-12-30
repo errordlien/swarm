@@ -50,6 +50,7 @@ android {
 
     // The screens, shared with Windows.
     sourceSets.getByName("main").kotlin.directories.add(rootDir.resolve("ui/src/main/kotlin").path)
+    sourceSets.getByName("main").res.directories.add(rootDir.resolve("ui/src/main/res").path)
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

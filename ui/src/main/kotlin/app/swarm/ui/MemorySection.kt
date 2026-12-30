@@ -3,9 +3,9 @@ package app.swarm.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -17,14 +17,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,19 +36,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import app.swarm.core.ChatException
+import app.swarm.core.MAX_FOUND
 import app.swarm.core.MAX_NOTE
 import app.swarm.core.MAX_NOTES
 import app.swarm.core.MEMORY_PROMPT
-import app.swarm.core.ChatException
-import app.swarm.core.MAX_FOUND
-import app.swarm.core.lookTwice
-import app.swarm.core.memoriesIn
-import app.swarm.core.memoriesInFile
-import app.swarm.core.newTo
-import app.swarm.core.memorySources
 import app.swarm.core.Note
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.lookTwice
+import app.swarm.core.memoriesIn
+import app.swarm.core.memoriesInFile
+import app.swarm.core.memorySources
+import app.swarm.core.newTo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,13 +62,11 @@ internal fun MemorySection(state: SwarmState, swarm: SwarmController, platform: 
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val notes = state.notes
     Text("Memory", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-    Text("Notes about you that go to every model you chat with, cloud ones included. Models that can use tools add to them as you talk.", color = quiet)
-    Row(Modifier.fillMaxWidth().toggleable(state.settings.memory, role = Role.Switch, onValueChange = swarm::useMemory), verticalAlignment = Alignment.CenterVertically) {
-        Text("Use memory on this device", Modifier.weight(1f))
-        Switch(state.settings.memory, null)
-    }
-    if (notes.isNotEmpty()) Card(Modifier.fillMaxWidth()) {
+    Text("Notes about you that go to every model you chat with, cloud ones included. Models that can use tools add to them as you talk.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    Panel {
+        SwitchRow("Use memory on this device", state.settings.memory, onChange = swarm::useMemory)
         notes.forEach { note ->
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Change") { editing = note }.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(note.text, Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
                 IconButton({ swarm.deleteNotes(listOf(note.id)) }) { Icon(Icons.Outlined.Close, "Delete \"${note.text}\"", tint = quiet) }

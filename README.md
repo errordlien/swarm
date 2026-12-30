@@ -35,7 +35,7 @@ Ollama has no password.
 Models that support tools can work in steps, and Swarm asks you before anything
 that changes something.
 
-- **On a PC**, pick a folder beside the message box. The model can read and
+- **On a PC**, press **+** beside the message box and pick a folder. The model can read and
   search files there. It asks before changing a file or running a command.
   Commands run as you, so they can reach anything you can: read them first.
 - **In a project**, link as many folders as you like, each on any of your
@@ -55,7 +55,7 @@ that changes something.
   once its admin turns on AI tools and you're signed in with Matrix. Pages a
   search found can be read without asking, because the model didn't make up the
   address. No Honeycomb? Add Exa or Tavily under **Add tools**.
-- **Research** (the globe beside the message box) has the model search widely,
+- **Research** (under **+** beside the message box) has the model search widely,
   check sources against each other and write a report with links.
 - **Code** in Python, JavaScript or shell runs in a sandbox on your Honeycomb,
   from your phone too. It can use files in the chat, and charts and files it
@@ -65,7 +65,7 @@ that changes something.
   browser's sandbox with no internet and no access to your files. Swarm downloads
   Python (about 6 MB) from jsDelivr the first time, and packages like pandas when
   code first uses them, and checks each against a known hash.
-- **Code review**: pick **Review code** beside the message box, then paste a
+- **Code review**: press **+** beside the message box, pick **Review code**, then paste a
   GitHub pull request's link, pick a folder on a PC, or paste code. Public pull
   requests need nothing set up. With GitHub added in Settings, private ones work
   too, and the model can post its review, asking you first. Changes to files show
@@ -296,3 +296,6 @@ New versions of libraries are tested and merged by themselves: see
 ## Licence
 
 AGPL-3.0. See [LICENSE](LICENSE).
+
+The lettering is [Geist](https://github.com/vercel/geist-font), under the
+[SIL Open Font License](ui/src/main/res/raw/geist_font_licence.txt).
