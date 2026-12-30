@@ -88,7 +88,9 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
             else if (state.trust.available && state.sync.lock != SettingsLock.LOCKED && state.sync.lock != SettingsLock.UNKNOWN) {
                 Text("This device isn't verified yet, so it can't vouch for new ones.", style = body, color = quiet)
                 TextButton(::verify, enabled = !asking) { Text("Verify with another device") }
+                if (state.sync.lock == SettingsLock.OPEN) TextButton({ unlocking = true }) { Text("Verify with recovery key") }
             }
+            state.trust.problem?.let { Text("Checking devices has a problem and will be tried again. $it", style = body, color = MaterialTheme.colorScheme.error) }
             val chats = state.serverChats
             when (chats.state) {
                 ServerChatsState.UNKNOWN -> if (chats.problem != null) Text("Couldn't check for chat storage. ${chats.problem}", style = body, color = MaterialTheme.colorScheme.error)

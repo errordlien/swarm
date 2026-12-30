@@ -148,7 +148,7 @@ class ScreensTest {
     @Test fun `draws comparing emoji`() {
         val emoji = listOf("🐶" to "Dog", "☂️" to "Umbrella", "🔧" to "Spanner", "💡" to "Light Bulb", "👍" to "Thumbs Up", "🚲" to "Bicycle", "⚓" to "Anchor").map { CheckEmoji(it.first, it.second) }
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
-        draw("emoji-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { DeviceCheckDialog(DeviceCheck("1", DeviceCheck.Step.COMPARE, "Nectar on Pixel", emoji), swarm) } }
+        draw("emoji-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { DeviceCheckDialog(DeviceCheck("1", DeviceCheck.Step.COMPARE, "Nectar on Pixel", emoji), null, swarm) } }
     }
 
     /** The Windows half of the Matrix library has to be in the app, and match the other half. */

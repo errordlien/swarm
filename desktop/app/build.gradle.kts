@@ -84,5 +84,11 @@ afterEvaluate {
     }
 }
 
+// An installer without the Matrix library can't verify devices, and nothing else would notice.
+tasks.withType<AbstractJPackageTask>().configureEach {
+    val missing = System.getenv("CI") != null && System.getenv("SWARM_CRYPTO_DIR")?.let { File(it, "matrix_sdk_crypto_ffi.dll").isFile } != true
+    doFirst { check(!missing) { "Build matrix_sdk_crypto_ffi.dll with desktop/scripts/build-crypto.sh and set SWARM_CRYPTO_DIR." } }
+}
+
 // These run in CI, where the log is all there is to go by.
 tasks.test { testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }

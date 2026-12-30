@@ -187,10 +187,13 @@ internal class SettingsSync(
             while (true) {
                 awake.first { it }
                 trying {
-                    trust.resume(account)
-                    suspend fun next(since: String?, wait: Long) = matrix.changes(account, WATCHED, since, wait).also { trust.receive(account, it) }
+                    checking { trust.resume(account) }
+                    // Whether this device had the account's signing key when it last looked for the settings key.
+                    var vouched = false
+                    suspend fun next(since: String?, wait: Long) = matrix.changes(account, WATCHED, since, wait).also { checking { trust.receive(account, it) } }
+                    suspend fun checkKey() { vouched = signing() != null; checkKey(account) }
                     var since = next(null, 0).next
-                    checkKey(account)
+                    checkKey()
                     exchange(account)
                     tell { it.copy(problem = null) }
                     pause = 5 * second
@@ -200,8 +203,8 @@ internal class SettingsSync(
                         val news = next(since, 30_000)
                         val changed = news.changed
                         since = news.next
-                        if (KEY_TYPE in changed || DEFAULT_KEY in changed || SHARED_KEY in changed || (mutable.value.sync.lock == SettingsLock.LOCKED && trust.signingKey() != null)) {
-                            checkKey(account)
+                        if (KEY_TYPE in changed || DEFAULT_KEY in changed || SHARED_KEY in changed || (!vouched && signing() != null)) {
+                            checkKey()
                             if (settingsKey != null && copy?.sealed != true) exchange(account)
                         }
                         if (changed.isNotEmpty()) exchange(account, prompted = true)
@@ -230,6 +233,18 @@ internal class SettingsSync(
         }
     }
 
+    /** Trouble with checking devices is no reason to stop syncing. */
+    private suspend fun <T> checking(work: suspend () -> T): T? = try {
+        work()
+    } catch (e: SignedOutException) {
+        throw e
+    } catch (e: ChatException) {
+        mutable.update { it.copy(trust = it.trust.copy(problem = e.message)) }
+        null
+    }
+
+    private suspend fun signing(): ByteArray? = checking { trust.signingKey() }
+
     /** Null if it didn't work, which the person is told. */
     private suspend fun trying(action: suspend () -> Boolean): Boolean? = try {
         action()
@@ -247,13 +262,21 @@ internal class SettingsSync(
 
     // The settings key
 
-    private suspend fun checkKey(account: MatrixAccount) = busy.withLock {
+    private suspend fun checkKey(account: MatrixAccount): Unit = busy.withLock {
         val stored = matrix.get(account, KEY_TYPE)
         val current = matrix.get(account, DEFAULT_KEY)?.text("key")
         // What the verified devices share is the last word. Without it, there's only what the recovery key opens.
-        val shared = trust.signingKey()?.let { share(account, it, stored) }
+        val shared = signing()?.let { share(account, it, stored) }
         synchronized(this) {
-            if (shared != null) return@synchronized use(shared, stored)
+            // Signed out meanwhile.
+            if (this.account != account) return@withLock
+            if (shared != null) {
+                use(shared, stored)
+                // Apps that only know the recovery key need it under the new one.
+                val old = stored != null && current != null && (stored["encrypted"] as? JsonObject)?.get(current) == null
+                if (old) tell { it.copy(lock = SettingsLock.REPLACED) }
+                return@synchronized
+            }
             // Another device stored one since. It may be a different key, so this one can't be used until that's known.
             if (secrets[KEY] != null && stored != null && fingerprint(stored) != copy?.key) {
                 secrets.remove(KEY)
@@ -336,6 +359,12 @@ internal class SettingsSync(
                 delay(2 * second)
                 stored = matrix.get(account, KEY_TYPE)
                 open(stored) ?: throw ChatException("Another device changed your settings key at the same time. Try again.")
+            }
+            // For devices and apps that only have the recovery key to go by.
+            if (shared != null && (try { open(stored) } catch (_: ChatException) { null })?.id != shared.id) {
+                val again = buildJsonObject { putJsonObject("encrypted") { put(id, recovery.encrypt(KEY_TYPE, text64(shared.bytes))) } }
+                matrix.put(account, KEY_TYPE, again)
+                stored = again
             }
             if (signing != null && shared == null) share(account, signing, stored, key)
             withContext(NonCancellable) {

@@ -62,6 +62,8 @@ data class DeviceTrustStatus(
     /** Whether the account vouches for this device. */
     val verified: Boolean = false,
     val check: DeviceCheck? = null,
+    /** Something didn't get through. It's tried again by itself. */
+    val problem: String? = null,
 )
 
 /**
@@ -97,6 +99,8 @@ internal class DeviceTrust(
     private var counts = emptyMap<String, Int>()
     /** Requests that were turned down or are over, so they don't come up again. */
     private val past = HashSet<String>()
+    /** What the library said once and won't say again, so it's kept until the server has it. */
+    private val pending = ArrayDeque<suspend () -> Unit>()
 
     private val available: Boolean by lazy {
         try {
@@ -137,6 +141,8 @@ internal class DeviceTrust(
     }
 
     private suspend fun machine(account: MatrixAccount): Open {
+        // Signed out meanwhile. Its keys are gone, and shouldn't come back.
+        if (secrets[SettingsSync.ACCOUNT] == null) throw ChatException("Sign in with Matrix first.")
         open?.let { if (it.account.token == account.token) return it else shut() }
         if (!available) throw ChatException("This build of Swarm can't check devices.")
         val device = account.deviceId ?: matrix.device(account)
@@ -156,6 +162,7 @@ internal class DeviceTrust(
     private fun shut() {
         request?.destroy()
         request = null
+        pending.clear()
         open?.machine?.destroy()
         open = null
         counts = emptyMap()
@@ -168,7 +175,7 @@ internal class DeviceTrust(
             past.clear()
             secrets.remove(STORE_KEY)
             folder.deleteRecursively()
-            tell { it.copy(verified = false, check = null) }
+            tell { it.copy(verified = false, check = null, problem = null) }
         }
     }
 
@@ -181,28 +188,65 @@ internal class DeviceTrust(
             // The first time the server doesn't say who changed, so look again at the only one that matters.
             val changed = if (news.first) listOf(account.userId) else strings("changed").filter { it == account.userId }
             news.keyCounts?.let { all -> counts = all.mapNotNull { (kind, count) -> (count as? JsonPrimitive)?.intOrNull?.let { kind to it } }.toMap() }
+            var failed: ChatException? = null
+            // The server forgets these after this, so nothing that goes wrong may keep the library from getting them.
+            suspend fun trying(work: suspend () -> Unit) {
+                try { work() } catch (e: SignedOutException) { throw e } catch (e: ChatException) { if (failed == null) failed = e }
+            }
             // It ignores requests from devices it hasn't heard of, and a new one asks straight after it signs in.
             if (changed.isNotEmpty() && news.toDevice.any { (it as? JsonObject)?.text("type") == "m.key.verification.request" }) {
-                send(open, Request.KeysQuery("before-asking", listOf(account.userId)))
+                trying { send(open, Request.KeysQuery("before-asking", listOf(account.userId))) }
             }
             open.machine.receiveSyncChanges(
                 buildJsonObject { put("events", JsonArray(news.toDevice)) }.toString(), DeviceLists(changed, emptyList()),
                 counts,
                 (news.fallbackKeys as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }, news.next, DECRYPTION,
             )
-            flush(open)
+            trying { flush(open) }
             learn()
-            step(open)
+            trying { step(open) }
+            trying { deliver(open) }
+            tell { it.copy(problem = failed?.message) }
         }
     }
 
     // Requests the library wants made
 
     private suspend fun flush(open: Open) {
+        var failed: ChatException? = null
         repeat(8) {
+            // One that the server refuses stays in the library's queue, and shouldn't hold up the others.
             val all = open.machine.outgoingRequests()
-            if (all.isEmpty()) return
-            all.forEach { send(open, it) }
+            if (all.isEmpty() || failed != null) return@repeat
+            all.forEach { try { send(open, it) } catch (e: SignedOutException) { throw e } catch (e: ChatException) { if (failed == null) failed = e } }
+        }
+        failed?.let { throw it }
+    }
+
+    private fun later(open: Open, request: OutgoingVerificationRequest?) {
+        if (request is OutgoingVerificationRequest.ToDevice) pending += { matrix.toDevice(open.account, request.eventType, request.requestId, request.body) }
+    }
+
+    /** Sends what's waiting, in order. Sending one twice does nothing, because it has the same id. */
+    private suspend fun deliver(open: Open) {
+        while (pending.isNotEmpty()) {
+            pending.first()()
+            pending.removeFirst()
+        }
+    }
+
+    /** The same after the person did something. If it doesn't get through, it goes with the next sync. */
+    private suspend fun deliverSoon(open: Open) {
+        repeat(3) { round ->
+            try {
+                deliver(open)
+                return tell { it.copy(problem = null) }
+            } catch (e: SignedOutException) {
+                throw e
+            } catch (e: ChatException) {
+                tell { it.copy(problem = e.message) }
+                if (round < 2) delay(second)
+            }
         }
     }
 
@@ -233,10 +277,6 @@ internal class DeviceTrust(
         return answer
     }
 
-    private suspend fun send(open: Open, request: OutgoingVerificationRequest?) {
-        if (request is OutgoingVerificationRequest.ToDevice) matrix.toDevice(open.account, request.eventType, request.requestId, request.body)
-    }
-
     // Checking
 
     /** Asks the person's other devices to compare emoji. */
@@ -256,7 +296,8 @@ internal class DeviceTrust(
         request = asked.verification
         weAsked = true
         tell { it.copy(check = DeviceCheck(asked.verification.flowId(), DeviceCheck.Step.WAITING)) }
-        send(open, asked.request)
+        later(open, asked.request)
+        deliverSoon(open)
     }
 
     /** The person wants to do the check another device asked for. */
@@ -264,8 +305,9 @@ internal class DeviceTrust(
         val open = open ?: return@alone
         val request = request ?: return@alone
         check { it.copy(step = DeviceCheck.Step.CONNECTING) }
-        send(open, request.accept(METHODS))
+        later(open, request.accept(METHODS))
         step(open)
+        deliverSoon(open)
     }
 
     /** The emoji are the same on both. */
@@ -274,32 +316,35 @@ internal class DeviceTrust(
         val sas = sas(open) ?: return@alone
         check { it.copy(step = DeviceCheck.Step.CONFIRMING) }
         val said = sas.confirm() ?: return@alone
-        said.signatureRequest?.let { sign(open.account, it.body) }
-        said.requests.forEach { send(open, it) }
+        said.signatureRequest?.let { pending += { sign(open.account, it.body) } }
+        said.requests.forEach { later(open, it) }
         step(open)
+        deliverSoon(open)
     }
 
     /** They aren't, or the person doesn't want this one. Also puts away one that's over. */
     suspend fun leave(different: Boolean) = alone {
         val open = open
         if (open != null) {
-            if (different) send(open, sas(open)?.cancel(MISMATCH))
-            drop(open)
+            drop(open, different)
         }
         tell { it.copy(check = if (different) it.check?.copy(step = DeviceCheck.Step.FAILED, problem = "The emoji didn't match, so nothing was shared. If you were looking at the right devices, someone may be interfering with the connection.") else null) }
     }
 
-    private suspend fun drop(open: Open) {
+    private suspend fun drop(open: Open, different: Boolean = false) {
         val old = request ?: return
+        val no = if (different) sas(open)?.cancel(MISMATCH) else null
         request = null
+        pending.clear()
         past += old.flowId()
         began = false
         accepted = false
         weAsked = false
         try {
-            if (!old.isDone() && !old.isCancelled()) send(open, old.cancel())
+            if (no != null) later(open, no) else if (!old.isDone() && !old.isCancelled()) later(open, old.cancel())
+            deliver(open)
         } catch (_: ChatException) {
-            // The other device gives up by itself after a while.
+            // It goes with the next sync, or the other device gives up by itself after a while.
         }
         old.destroy()
     }
@@ -324,7 +369,12 @@ internal class DeviceTrust(
                 this.request = null
                 began = false
                 accepted = false
-                check { it.copy(step = DeviceCheck.Step.DONE) }
+                // Some apps also ask devices that nobody vouches for.
+                val vouched = open.machine.isIdentityVerified(me)
+                check {
+                    if (vouched) it.copy(step = DeviceCheck.Step.DONE)
+                    else it.copy(step = DeviceCheck.Step.FAILED, problem = "They match, but the other device isn't verified itself, so it can't vouch for this one. Compare with a device that is, or use your recovery key.")
+                }
                 open.machine.queryMissingSecretsFromOtherSessions()
                 flush(open)
                 learn()
@@ -359,14 +409,16 @@ internal class DeviceTrust(
             sas != null && !sas.weStarted() && !accepted -> {
                 accepted = true
                 check { it.copy(step = DeviceCheck.Step.CONNECTING, device = name(open) ?: it.device) }
-                send(open, sas.accept())
+                later(open, sas.accept())
+                deliver(open)
             }
             sas == null && request.isReady() -> {
                 check { it.copy(step = DeviceCheck.Step.CONNECTING, device = name(open) ?: it.device) }
                 // Whoever asked starts, as in the other apps.
                 if (weAsked && !began) {
                     began = true
-                    send(open, request.startSasVerification()?.request)
+                    later(open, request.startSasVerification()?.request)
+                    deliver(open)
                 }
             }
         }

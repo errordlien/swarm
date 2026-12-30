@@ -131,7 +131,7 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 platform.OnBack(drawer.isOpen) { scope.launch { drawer.close() } }
             }
             if (state.invitation != null) InvitationDialog(swarm)
-            state.trust.check?.let { DeviceCheckDialog(it, swarm) }
+            state.trust.check?.let { DeviceCheckDialog(it, state.trust.problem, swarm) }
             SnackbarHost(messages, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
         }
     }

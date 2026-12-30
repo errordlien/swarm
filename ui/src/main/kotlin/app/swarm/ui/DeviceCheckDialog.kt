@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 
 /** Comparing emoji with another of the person's Matrix devices, whichever of the two asked. */
 @Composable
-fun DeviceCheckDialog(check: DeviceCheck, swarm: SwarmController) {
+fun DeviceCheckDialog(check: DeviceCheck, problem: String?, swarm: SwarmController) {
     val scope = rememberCoroutineScope()
     // One tap each.
     var busy by remember(check.id, check.step) { mutableStateOf(false) }
@@ -78,6 +78,7 @@ fun DeviceCheckDialog(check: DeviceCheck, swarm: SwarmController) {
                     DeviceCheck.Step.DONE -> Text("Your devices trust each other now.", style = body)
                     DeviceCheck.Step.FAILED -> Text(check.problem ?: "Try again.", style = body)
                 }
+                if (problem != null && !check.over) Text("That didn't get through. Trying again. $problem", style = body, color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {

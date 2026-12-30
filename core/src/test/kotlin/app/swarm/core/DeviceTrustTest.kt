@@ -34,6 +34,11 @@ import org.matrix.rustcomponents.sdk.crypto.RequestType
 import org.matrix.rustcomponents.sdk.crypto.SasState
 import uniffi.matrix_sdk_crypto.DecryptionSettings
 import uniffi.matrix_sdk_crypto.TrustRequirement
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import org.matrix.rustcomponents.sdk.crypto.Request as Wanted
 
@@ -65,7 +70,7 @@ class DeviceTrustTest {
         override fun write(text: String) { this.text = text }
     }
 
-    private inner class Swarm(private val name: String) {
+    private inner class Swarm(private val name: String, private val at: String = server!!) {
         val secrets = Secrets()
         private val store = ChatStore(folder.newFolder(name))
         private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -73,7 +78,7 @@ class DeviceTrustTest {
         val state get() = app.state.value
         suspend fun signIn() {
             app.state.first { it.loaded }
-            assertNull(app.signInTo(app.findHomeserver(server!!), user, "right") { false }.result())
+            assertNull(app.signInTo(app.findHomeserver(at), user, "right") { false }.result())
         }
         suspend fun until(what: String, test: (SwarmState) -> Boolean) = assertNotNull("$name $what: ${state.trust} ${state.sync} ${state.alert}", withTimeoutOrNull(20_000) { app.state.first(test) })
         suspend fun untilStep(step: DeviceCheck.Step) = until("$step") { it.trust.check?.step == step }
@@ -276,5 +281,86 @@ class DeviceTrustTest {
         pc.app.confirmCheck(); phone.app.confirmCheck()
         phone.until("open") { it.trust.verified && it.sync.lock == SettingsLock.OPEN }
         phone.stop(); pc.stop()
+    }
+
+    @Test fun `without a recovery key, emoji are enough`() = runBlocking {
+        ready()
+        val nectar = Other(signIn("Nectar"))
+        nectar.setUp(store = false)
+        val pc = Swarm("pc")
+        pc.signIn()
+        pc.until("no recovery") { it.sync.lock == SettingsLock.NO_RECOVERY && it.trust.available }
+        val answering = scope.async { nectar.answer({ pc.emoji().also { pc.app.confirmCheck() } }) }
+        pc.app.checkDevice()
+        answering.await()
+        nectar.syncUntil("pc is open") { pc.state.trust.verified && pc.state.sync.lock == SettingsLock.OPEN }
+        pc.stop()
+    }
+
+    @Test fun `a device nobody vouches for isn't asked`() = runBlocking {
+        ready()
+        Other(signIn("Nectar")).setUp()
+        val pc = Swarm("pc")
+        val phone = Swarm("phone")
+        pc.signIn(); phone.signIn()
+        pc.app.checkDevice()
+        pc.app.leaveCheck()
+        phone.app.checkDevice()
+        delay(3_000)
+        assertNull(pc.state.trust.check)
+        assertEquals(DeviceCheck.Step.WAITING, phone.state.trust.check?.step)
+        phone.stop(); pc.stop()
+    }
+
+    @Test fun `messages that don't get through are sent again, and settings still sync`() = runBlocking {
+        ready()
+        Other(signIn("Nectar")).setUp()
+        val pc = Swarm("pc")
+        pc.signIn()
+        pc.until("locked") { it.sync.lock == SettingsLock.LOCKED }
+        pc.app.unlockSettings(recovery)
+        pc.until("verified") { it.trust.verified }
+        val left = AtomicInteger(0)
+        val flaky = flaky { "sendToDevice" in it && left.getAndDecrement() > 0 }
+        val phone = Swarm("phone", "http://127.0.0.1:${flaky.address.port}")
+        phone.signIn()
+        phone.until("locked") { it.sync.lock == SettingsLock.LOCKED }
+        phone.app.checkDevice()
+        pc.untilStep(DeviceCheck.Step.ASKED)
+        pc.app.acceptCheck()
+        phone.emoji(); pc.emoji()
+        // More than it tries by itself after the tap.
+        left.set(5)
+        phone.app.confirmCheck()
+        pc.app.setInstructions("Be brief.")
+        pc.app.confirmCheck()
+        phone.until("open") { it.trust.verified && it.settings.instructions == "Be brief." }
+        phone.untilStep(DeviceCheck.Step.DONE); pc.untilStep(DeviceCheck.Step.DONE)
+        assertTrue(left.get() <= 0)
+        phone.stop(); pc.stop()
+        flaky.stop(0)
+    }
+
+    /** The homeserver, over a line that drops the requests [drop] picks by their path. */
+    private fun flaky(drop: (String) -> Boolean): HttpServer {
+        val client = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
+        return HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = Executors.newCachedThreadPool()
+            createContext("/") { call ->
+                val body = call.requestBody.readBytes()
+                if (drop(call.requestURI.path)) return@createContext call.close()
+                val request = Request.Builder().url(server + call.requestURI).method(call.requestMethod, if (call.requestMethod == "GET") null else body.toRequestBody("application/json".toMediaType()))
+                call.requestHeaders.getFirst("Authorization")?.let { request.header("Authorization", it) }
+                client.newCall(request.build()).execute().use {
+                    val answer = it.body.bytes()
+                    // Synapse names itself, which would go around this.
+                    val text = answer.decodeToString().replace(server!!, "http://127.0.0.1:${address.port}").encodeToByteArray()
+                    call.responseHeaders.add("Content-Type", "application/json")
+                    call.sendResponseHeaders(it.code, if (text.isEmpty()) -1 else text.size.toLong())
+                    call.responseBody.use { out -> out.write(text) }
+                }
+            }
+            start()
+        }
     }
 }
