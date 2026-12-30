@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
 import app.swarm.core.Homeserver
@@ -207,6 +208,7 @@ private fun UnlockDialog(swarm: SwarmController, onClose: () -> Unit) {
     var key by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     var replaced by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     val body = MaterialTheme.typography.bodyMedium
     fun unlock(startOver: Boolean) {
@@ -229,10 +231,12 @@ private fun UnlockDialog(swarm: SwarmController, onClose: () -> Unit) {
         title = { Text("Recovery key") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("The one you saved when you set up encryption in Nectar or Element. Swarm uses it once and doesn't keep it.", style = body)
+                Text("The 48 letters and numbers you saved when you set up encryption in Nectar or Element. If you chose a security phrase in Element, that works too. Swarm uses it once and doesn't keep it.", style = body)
                 OutlinedTextField(
-                    key, { key = it; replaced = false }, Modifier.fillMaxWidth(), label = { Text("Recovery key") }, enabled = !checking,
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    key, { key = it; replaced = false }, Modifier.fillMaxWidth(), label = { Text("Recovery key or phrase") }, enabled = !checking,
+                    visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = { TextButton({ shown = !shown }) { Text(if (shown) "Hide" else "Show") } },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 )
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
                 if (replaced) TextButton({ unlock(true) }, enabled = !checking) { Text("Start over", color = MaterialTheme.colorScheme.error) }

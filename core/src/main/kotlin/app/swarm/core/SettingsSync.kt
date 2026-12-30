@@ -1,6 +1,7 @@
 package app.swarm.core
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -343,10 +344,16 @@ internal class SettingsSync(
     /** Opens the encrypted settings with the account's recovery key, which isn't kept. */
     suspend fun unlock(typed: String, startOver: Boolean) {
         val account = account ?: return
-        val recovery = RecoveryKey.read(typed) ?: throw ChatException("That isn't a recovery key, or part of it is wrong. It's 48 letters and numbers.")
         busy.withLock {
             val id = matrix.get(account, DEFAULT_KEY)?.text("key") ?: throw ChatException("Your account has no recovery key yet. Set up recovery in Nectar or Element first.")
             val about = matrix.get(account, "m.secret_storage.key.$id") ?: throw ChatException("Your account's recovery information is damaged. Set up recovery again in Nectar or Element.")
+            val recovery = RecoveryKey.read(typed) ?: withContext(Dispatchers.Default) {
+                // A space can come along when pasting, but may also belong to it.
+                listOf(typed, typed.trim()).distinct().firstNotNullOfOrNull { RecoveryKey.fromPhrase(it, about) }
+            } ?: throw ChatException(
+                if (RecoveryKey.hasPhrase(about)) "That's neither your account's recovery key nor its security phrase. Check it for typing mistakes."
+                else "That isn't a recovery key, or part of it is wrong. It's 48 letters and numbers, and what you entered has ${typed.count { !it.isWhitespace() }}. Your account has no security phrase, so only the key works.",
+            )
             if (!recovery.opens(about)) throw ChatException("That's a recovery key, but not the one your account uses now.")
 
             fun open(stored: JsonObject?): SettingsKey? {

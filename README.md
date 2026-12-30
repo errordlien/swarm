@@ -107,7 +107,7 @@ All Hive apps store settings [the same way](https://github.com/errordlien/Honeyc
 
 After signing in, choose **Verify with another device** and compare emoji with
 Nectar, Element or another Swarm where you're signed in, as those apps do with each
-other. Or use your account's recovery key. Either way your other devices trust this
+other. Or use your account's recovery key, or the security phrase if you chose one in Element. Either way your other devices trust this
 one, and it can open your encrypted settings and chats. A verified Swarm can also
 verify new devices: the request pops up in it.
 

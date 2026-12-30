@@ -11,6 +11,9 @@ import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import kotlinx.serialization.json.intOrNull
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -185,6 +188,21 @@ internal class RecoveryKey private constructor(private val bytes: ByteArray) {
     companion object {
         const val ALGORITHM = "m.secret_storage.v1.aes-hmac-sha2"
         private const val DIGITS = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+        /** Whether the key [description] is about can also be made from a phrase the person chose, as Element offers. */
+        fun hasPhrase(description: JsonObject) = (description["passphrase"] as? JsonObject)?.text("algorithm") == "m.pbkdf2"
+
+        /** The key that [phrase] makes, or null if it isn't the right one. Slow on purpose, so that guessing is too. */
+        fun fromPhrase(phrase: String, description: JsonObject): RecoveryKey? {
+            if (!hasPhrase(description) || phrase.isEmpty()) return null
+            val how = description["passphrase"] as JsonObject
+            val salt = how.text("salt")?.encodeToByteArray()?.takeIf { it.isNotEmpty() } ?: return null
+            // The server says how many. More than this would only keep the phone busy.
+            val rounds = (how["iterations"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..5_000_000 } ?: return null
+            if (((how["bits"] as? JsonPrimitive)?.intOrNull ?: 256) != 256) return null
+            val made = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(PBEKeySpec(phrase.toCharArray(), salt, rounds, 256)).encoded
+            return RecoveryKey(made).takeIf { it.opens(description) }
+        }
 
         /** Null if [typed] isn't a recovery key, or has a mistake in it. */
         fun read(typed: String): RecoveryKey? {
