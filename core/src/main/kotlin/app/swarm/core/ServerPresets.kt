@@ -1,18 +1,77 @@
 package app.swarm.core
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
+
 /** How a server knows who's asking. */
 enum class ServerAccess { OPEN, KEY, SIGN_IN, OWN_APP }
 
-/** A tool server run or published by the company whose service it is. [url] is null when it's at the person's own address. */
-data class ServerPreset(val id: String, val name: String, val url: String?, val access: ServerAccess, val about: String, val setup: String = "", val help: String? = null, val example: String = "")
+/** A tool server run or published by the company whose service it is, or a service Swarm brings the tools for. */
+data class ServerPreset(
+    val id: String,
+    val name: String,
+    /** Null when it's at the person's own address. */
+    val url: String?,
+    val access: ServerAccess,
+    val about: String,
+    /** What to do first. For [ServerAccess.OWN_APP], how to register an app of your own. */
+    val setup: String = "",
+    val help: String? = null,
+    val example: String = "",
+    /** Swarm's own registration with the service, so nobody has to make one. */
+    val app: OwnClient? = null,
+    /** What signing in with [app] takes. */
+    val ready: String = "",
+    /** What a workplace's admin approves for [app]. */
+    val approval: List<String> = emptyList(),
+    /** Someone may have more than one: two homes, or a work and a personal account. */
+    val many: Boolean = url == null,
+)
+
+/**
+ * The ids of Swarm's apps at Microsoft, made by scripts/register-microsoft-apps.ps1.
+ * They aren't secret: every sign-in shows them. Until one is filled in, people
+ * register an app themselves. They're apart so each asks only for what it needs.
+ */
+private object MicrosoftApps {
+    const val FILES_AND_MAIL = ""
+    const val ADMIN = ""
+    const val WORK_IQ = ""
+}
+
+private fun app(id: String, tenant: String) = if (id.isEmpty()) null else OwnClient(id, tenant)
+
+/** Only looking, across what Microsoft's admin server covers. It can ask an admin for more when it needs it. */
+private val ADMIN_READS = listOf(
+    "User.Read.All", "Group.Read.All", "Application.Read.All", "Policy.Read.All", "RoleManagement.Read.Directory", "AuditLog.Read.All", "Organization.Read.All",
+    "DeviceManagementManagedDevices.Read.All", "DeviceManagementConfiguration.Read.All",
+)
 
 /** Checked against each company's own documentation on 30 December 2026. */
 val serverPresets = listOf(
     ServerPreset("microsoft-learn", "Microsoft Learn", "https://learn.microsoft.com/api/mcp", ServerAccess.OPEN, "Search and read Microsoft's documentation and code samples."),
     ServerPreset(
-        "microsoft-365", "Microsoft 365", "https://workiq.svc.cloud.microsoft/mcp", ServerAccess.OWN_APP, "Mail, calendar, files and Teams, through Microsoft's Work IQ.",
+        "microsoft-graph", "Microsoft 365", Microsoft365.URL, ServerAccess.OWN_APP, "Read your Outlook mail, calendar and OneDrive files. For work, school and personal accounts.",
+        "Register an app in Microsoft Entra for any organisation and personal accounts, and add http://localhost under \"Mobile and desktop applications\". Leave the tenant ID empty, unless the app is only for one organisation. At work, an admin may have to approve it.",
+        "https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app",
+        app = app(MicrosoftApps.FILES_AND_MAIL, "common"),
+        ready = "You'll sign in on Microsoft's own page, in your browser. At work, an admin may have to approve Swarm once first. Personal accounts don't need that.",
+        approval = Microsoft365.SCOPES.map { "https://graph.microsoft.com/$it" }, many = true,
+    ),
+    ServerPreset(
+        "microsoft-365-admin", "Microsoft 365 Admin", "https://mcp.svc.cloud.microsoft/admin", ServerAccess.OWN_APP, "Look up users, groups, sign-ins, licences, policies and Intune devices in your organisation, through Microsoft's server for IT admins. It can't change anything from Swarm yet.",
+        "Work accounts only. An admin registers an app in Microsoft Entra: add http://localhost under \"Mobile and desktop applications\", give it the delegated Microsoft Graph permissions MCP.Server.Access, User.Read and whichever others you need, like User.Read.All, then grant admin consent.",
+        "https://learn.microsoft.com/en-us/graph/mcp-server/get-started",
+        app = app(MicrosoftApps.ADMIN, "organizations"),
+        ready = "Work accounts only. An admin has to approve it once for your organisation, before anyone signs in. You only see what your own admin roles allow.",
+        approval = (listOf("MCP.Server.Access", "User.Read") + ADMIN_READS).map { "https://graph.microsoft.com/$it" },
+    ),
+    ServerPreset(
+        "microsoft-365", "Microsoft 365 (WorkIQ)", "https://workiq.svc.cloud.microsoft/mcp", ServerAccess.OWN_APP, "Mail, calendar, files and Teams, through Microsoft's Work IQ.",
         "Work or school accounts only, and Microsoft bills your organisation for use. An admin has to turn on Work IQ, then register an app in Microsoft Entra: add http://localhost under \"Mobile and desktop applications\", and grant it the delegated permission WorkIQAgent.Ask.",
         "https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/claude",
+        app = app(MicrosoftApps.WORK_IQ, "organizations"),
+        ready = "Work or school accounts only, and Microsoft bills your organisation for use. An admin has to turn on Work IQ, then approve Swarm once.",
+        approval = listOf("api://workiq.svc.cloud.microsoft/WorkIQAgent.Ask"),
     ),
     ServerPreset(
         "github", "GitHub", "https://api.githubcopilot.com/mcp/", ServerAccess.KEY, "Repositories, issues, pull requests and Actions.",
@@ -23,8 +82,9 @@ val serverPresets = listOf(
         "Add the \"Model Context Protocol Server\" integration in Home Assistant, then make a long-lived access token at the bottom of your profile's Security tab.",
         "https://www.home-assistant.io/integrations/mcp_server/", "http://homeassistant.local:8123/api/mcp",
     ),
+    ServerPreset("terraform-registry", "Terraform", TerraformRegistry.URL, ServerAccess.OPEN, "Provider documentation, modules and policies from the public Terraform registry."),
     ServerPreset(
-        "terraform", "Terraform", "https://mcp.terraform.io/mcp", ServerAccess.KEY, "Terraform's registry, and your HCP Terraform workspaces.",
+        "terraform", "Terraform (HCP)", "https://mcp.terraform.io/mcp", ServerAccess.KEY, "Your HCP Terraform workspaces, runs, variables and private registry.",
         "Needs a user or team API token from HCP Terraform. The free plan works. HashiCorp calls this a beta, not for production.", "https://developer.hashicorp.com/terraform/cloud-docs/integrations/mcp-server",
     ),
     ServerPreset("cloudflare", "Cloudflare", "https://mcp.cloudflare.com/mcp", ServerAccess.SIGN_IN, "Your Cloudflare account: DNS, Workers, storage and the rest."),
@@ -37,3 +97,20 @@ val serverPresets = listOf(
     ServerPreset("hugging-face", "Hugging Face", "https://huggingface.co/mcp", ServerAccess.KEY, "Find models, datasets and Spaces.", "Make an access token on Hugging Face. Read access is enough for searching.", "https://huggingface.co/settings/tokens"),
     ServerPreset("stripe", "Stripe", "https://mcp.stripe.com", ServerAccess.SIGN_IN, "Payments, customers and invoices. It can move money, so keep it asking first. You'll sign in again every 14 days."),
 )
+
+/** The preset's app of Swarm's own, but only at the address it was made for. */
+internal fun sharedApp(server: ToolServer): OwnClient? = serverPresets.firstOrNull { it.id == server.preset && it.url == server.url }?.app
+
+/** Where an admin approves [ServerPreset.app] for everyone in their organisation. */
+fun approvalPage(preset: ServerPreset): String? = preset.app?.takeIf { preset.approval.isNotEmpty() }?.let { app ->
+    // Microsoft's own blank page, for apps with no website to come back to.
+    "https://login.microsoftonline.com/organizations/v2.0/adminconsent".toHttpUrl().newBuilder().addQueryParameter("client_id", app.id)
+        .addQueryParameter("scope", preset.approval.joinToString(" ")).addQueryParameter("redirect_uri", "https://login.microsoftonline.com/common/oauth2/nativeclient").build().toString()
+}
+
+/** These two had their names before there were others like them. */
+internal fun ToolServer.named(): ToolServer = when {
+    preset == "microsoft-365" && name == "Microsoft 365" -> copy(name = "Microsoft 365 (WorkIQ)")
+    preset == "terraform" && name == "Terraform" -> copy(name = "Terraform (HCP)")
+    else -> this
+}

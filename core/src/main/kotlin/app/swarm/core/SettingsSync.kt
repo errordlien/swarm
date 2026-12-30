@@ -571,10 +571,10 @@ internal class SettingsSync(
                 }
                 else -> {
                     val client = (value["client"] as? JsonObject)?.let { c -> c.text("id")?.let { OwnClient(it, c.text("tenant")) } }
-                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client)
+                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client).named()
                     if (new.name.isEmpty() || normaliseServerUrl(new.url) != new.url || isThisDevice(new.url)) false else {
                         val key = value.text("key")
-                        if (matching && now.servers.none { it.id == id }) now.servers.firstOrNull { it.url == new.url && SERVER + it.id !in news && (secrets[it.id] ?: key) == key }?.let { host.renameServer(it.id, id) }
+                        if (matching && now.servers.none { it.id == id }) now.servers.firstOrNull { it.url == new.url && (it.name == new.name || serverPresets.none { p -> p.many && p.url == new.url }) && SERVER + it.id !in news && (secrets[it.id] ?: key) == key }?.let { host.renameServer(it.id, id) }
                         val old = mutable.value.settings.servers.firstOrNull { it.id == id }
                         val same = old?.url == new.url && secrets[id] == key && old.client == new.client
                         if (same) new = new.copy(tools = old.tools)
