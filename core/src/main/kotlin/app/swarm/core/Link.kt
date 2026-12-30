@@ -48,6 +48,8 @@ data class Device(
     val folders: List<String> = emptyList(),
     /** Keep the same chats on both. Off for links from before this existed, as nobody agreed to it then. */
     val chats: Boolean = false,
+    /** Its Swarm is new enough for folders linked to projects. */
+    val projectFolders: Boolean = false,
 )
 
 /** What one device asks another. Each goes on its own stream. */
@@ -57,7 +59,7 @@ internal sealed interface Ask {
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
     @Serializable data class Hello(val name: String, val ticket: String) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
-    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false) : Ask
+    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val folders: List<ProjectFolder> = emptyList()) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
@@ -67,11 +69,19 @@ internal sealed interface Ask {
     @Serializable data class Buried(val chats: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList()) : Ask
     /** A file attached to a chat both have. */
     @Serializable data class File(val id: String) : Ask
+    /** Something with the files in a linked folder. A [size] means that much content comes next. [passOn]: ask the device that holds it, if this one doesn't. */
+    @Serializable data class Folder(
+        val id: String, val what: FolderAsk, val path: String, val text: String = "", val limit: Long = 0,
+        val version: String? = null, val size: Int? = null, val passOn: Boolean = false,
+    ) : Ask
 }
 
 @Serializable
+internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
+
+@Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val projectFolders: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */
@@ -80,6 +90,8 @@ internal sealed interface Told {
     @Serializable data class More(val text: String, val reasoning: String) : Told
     /** This many chats come next, one frame each. Then it wants these back, the same way. The [deleted] ones are gone there. */
     @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val sameProjects: Boolean = true, val notes: List<Note> = emptyList(), val sameNotes: Boolean = true) : Told
+    /** What came of an [Ask.Folder]. A [size] means a file's content comes next. */
+    @Serializable data class Folder(val entries: List<FolderEntry> = emptyList(), val version: String? = null, val size: Int? = null, val hits: List<String> = emptyList(), val more: Boolean = false) : Told
     @Serializable data object Ok : Told
     /** Asking again won't help. */
     @Serializable data class No(val reason: String) : Told

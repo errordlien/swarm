@@ -23,6 +23,7 @@ internal class Host(
     private val engine: Engine,
     private val settings: () -> Settings,
     private val key: (String) -> String?,
+    private val folders: LinkedFolders,
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
@@ -33,7 +34,7 @@ internal class Host(
 
     fun hi(name: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty()) }, settings.sharedFolders)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty()) }, settings.sharedFolders, projectFolders = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -43,6 +44,7 @@ internal class Host(
             is Ask.Reply -> mine(device, ask.messageId)?.let { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Stop -> { stopped += device to ask.messageId; mine(device, ask.messageId)?.job?.cancel(); wire.send(Told.Ok) }
             is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File -> Unit
+            is Ask.Folder -> folders.serve(ask, wire)
         }
     }
 
@@ -67,7 +69,7 @@ internal class Host(
             if (store.addFile(file.name, file.mime, bytes, file.kind).id != file.id) return wire.send(Told.No("\"${file.name}\" was damaged on the way."))
         }
         val now = MutableStateFlow(ask.blank)
-        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files)
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, folders.mounts(ask.folders, device))
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) { now.value = it } }
         }

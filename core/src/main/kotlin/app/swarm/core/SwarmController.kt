@@ -115,6 +115,8 @@ class SwarmController(
     /** What linked devices call this one until the person names it. */
     private val usualName: String = "This device",
     private val network: Network = Network.Everywhere,
+    /** Which folders this device can hold for projects. None unless it's set. */
+    private val places: FolderPlaces? = null,
     /** Shorter in tests. */
     second: Long = 1_000,
 ) {
@@ -128,7 +130,8 @@ class SwarmController(
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val folders = LinkedFolders(places, { state.value }) { device, ask, content -> links.folder(device, ask, content) }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
@@ -153,7 +156,8 @@ class SwarmController(
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
-                mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
+                val held = settings.held.filterKeys { id -> settings.projects.any { p -> p.links.any { it.id == id } } }
+                mutable.update { it.copy(loaded = true, settings = settings.copy(held = held), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 account.loaded()
@@ -211,6 +215,31 @@ class SwarmController(
         val file = attach(name, mime, bytes)
         if ((project.files + file).distinctBy { it.id }.sumOf { it.size } > MAX_PROJECT) throw ChatException("With \"$name\", this project's files would be over 2 MB, more than most models can take.")
         return file
+    }
+
+    /** Whether this device can link its own folders. */
+    val linksOwnFolders: Boolean get() = places?.local != null
+
+    /**
+     * Sets this device up to reach a folder, and returns the link to add to a
+     * project. Until the project has it, nothing can use it.
+     */
+    suspend fun holdFolder(name: String, held: HeldFolder, where: String): ProjectFolder {
+        if (places?.local == null) throw ChatException("This device can't link its own folders.")
+        // Now, rather than the first time a model needs it.
+        places.local.invoke(held.address).list("")
+        val folder = ProjectFolder(name = name.trim().ifEmpty { "Folder" }.take(60), kind = held.kind, where = where, readOnly = held.readOnly, on = mapOf(links.identity() to deviceName))
+        mutable.update { it.copy(settings = it.settings.copy(held = it.settings.held + (folder.id to held))) }
+        saveSettings()
+        return folder
+    }
+
+    /** Forgets how to reach folders that aren't in any project, such as after a dialog was closed without saving. */
+    fun dropLooseFolders() {
+        val live = state.value.settings.projects.flatMap { it.links }.map { it.id }.toSet()
+        if (state.value.settings.held.keys.all { it in live }) return
+        mutable.update { it.copy(settings = it.settings.copy(held = it.settings.held.filterKeys { id -> id in live })) }
+        saveSettings()
     }
 
     /** What the model is told ahead of the chat. */
@@ -341,7 +370,11 @@ class SwarmController(
         val folder = state.value.allowed(started.folder, model.device)
         mutable.update { it.copy(chats = it.chats + (started.id to started), openId = started.id, draftModel = null, draftFolder = null) }
         val project = state.value.project(started.projectId)
+        val linked = project?.links.orEmpty()
         suspend fun prepare(): String? = try {
+            state.value.settings.devices.firstOrNull { it.id == model.device && !it.projectFolders }?.takeIf { linked.isNotEmpty() }?.let {
+                throw ChatException("${it.name} needs the newest Swarm to use this project's linked folders. Update it, open it, then try again.")
+            }
             links.bring(history.flatMap { it.attachments } + project?.files.orEmpty())
             instructions(settings.instructions, project)
         } catch (e: Exception) {
@@ -354,7 +387,7 @@ class SwarmController(
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.notesById(), !project?.files.isNullOrEmpty())
+        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.notesById(), !project?.files.isNullOrEmpty(), folders = folders.mounts(linked))
         start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }
@@ -609,7 +642,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, projectFolders = hi.projectFolders))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -635,7 +668,7 @@ class SwarmController(
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, projectFolders = hi.projectFolders) }
                 sendStops()
                 sync(id)
             }
@@ -719,6 +752,22 @@ class SwarmController(
             wire.told().also { if (it is Told.No) throw ChatException(it.reason) }
         }
 
+        suspend fun folder(id: String, ask: Ask.Folder, content: ByteArray?): Pair<Told.Folder, ByteArray?> {
+            val device = device(id) ?: throw ChatException("That device isn't linked any more.")
+            val answer = link().call(id, device.ticket) { wire ->
+                wire.send(ask)
+                if (content != null) wire.send(content)
+                wire.end()
+                when (val told = wire.told()) {
+                    is Told.Folder -> told to told.size?.let { wire.read(LinkedFolders.MAX_CONTENT) }
+                    is Told.No -> throw ChatException(told.reason)
+                    else -> throw ChatException("That device gave an odd answer.")
+                }
+            }
+            mutable.update { if (it.reached[id] == true) it else it.copy(reached = it.reached + (id to true)) }
+            return answer
+        }
+
         /** Has a linked device write [blank], or with no [run], collects one it's already writing. */
         suspend fun follow(chatId: String, blank: Message, run: Ask.Run?) {
             val id = blank.model?.device!!
@@ -750,7 +799,7 @@ class SwarmController(
                                     is Told.Now -> { accepted = true; tries = 0; put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps, state = told.message.state, notice = told.message.notice)) }
                                     is Told.More -> put(last.copy(text = last.text + told.text, reasoning = last.reasoning + told.reasoning))
                                     is Told.No -> throw GoneException(told.reason)
-                                    is Told.Hi, is Told.Differ, Told.Ok -> Unit
+                                    is Told.Hi, is Told.Differ, is Told.Folder, Told.Ok -> Unit
                                 }
                             }
                         }
@@ -787,7 +836,7 @@ class SwarmController(
     /** Models are named from the point of view of the device that gets this. */
     private fun handover(chat: Conversation, model: ModelRef, instructions: String, reply: Message, history: List<Message>): Ask.Run {
         fun there(ref: ModelRef?) = ref?.let { if (it.device == model.device) it.copy(device = null) else it.copy(device = it.device ?: "elsewhere") }
-        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, state.value.notesById(), !state.value.project(chat.projectId)?.files.isNullOrEmpty())
+        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, state.value.notesById(), !state.value.project(chat.projectId)?.files.isNullOrEmpty(), state.value.project(chat.projectId)?.links.orEmpty())
     }
 
     /** Trying again won't help. */

@@ -38,6 +38,8 @@ that changes something.
 - **On a PC**, pick a folder beside the message box. The model can read and
   search files there. It asks before changing a file or running a command.
   Commands run as you, so they can reach anything you can: read them first.
+- **In a project**, link as many folders as you like, each on any of your
+  devices. See [Folders in projects](#folders-in-projects).
 - **Tool servers (MCP)** are added in Settings. Pick an official one from the
   list (Microsoft Learn, Microsoft 365, GitHub, Home Assistant, Terraform,
   Cloudflare, AWS, GitLab, Atlassian, Notion, Linear, Sentry, Hugging Face or
@@ -46,6 +48,22 @@ that changes something.
   work yet.
 - **Web pages** can be read, asking once per site. There's no web search yet; a
   tool server can add one.
+
+## Folders in projects
+
+Edit a project and choose **Link a folder on this device**, on Windows or
+Android. Every chat in the project can then list, read and search its folders,
+and asks before changing a file. Link a folder as read only and it can't.
+
+- Nothing is copied. A folder stays on the device that has it, and your other
+  devices use it through that one, so Swarm has to be open there. If it isn't,
+  the AI is told so instead of leaving the folder out.
+- It doesn't matter where the model runs. A PC working on a chat from your phone
+  can use the phone's folders, and those of devices only your phone is linked to.
+- Linking a folder lets your linked devices use it. They never get a way to
+  reach anything outside it, except that commands, which run only on the PC doing
+  the work and only in folders that aren't read only, can go anywhere you can.
+- If a file changed since the AI read it, it has to read it again first.
 
 ## Pages, documents and code
 

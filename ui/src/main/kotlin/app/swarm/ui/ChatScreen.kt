@@ -91,6 +91,7 @@ import app.swarm.core.Offer
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.away
 import app.swarm.core.artifacts
 import app.swarm.core.spot
 import kotlinx.coroutines.Dispatchers
@@ -351,6 +352,14 @@ private fun Composer(
                 Text("Working in $folder" + state.device?.let { " on ${it.name}" }.orEmpty(), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 Action(Icons.Outlined.Close, "Stop working in this folder", !state.replying) { swarm.workIn(null) }
             }
+        }
+        val links = (state.open?.let { state.project(it.projectId) } ?: state.project.takeIf { state.openId == null })?.links.orEmpty()
+        if (links.isNotEmpty()) {
+            val away = links.mapNotNull { folder -> state.away(folder)?.let { "${folder.name}: $it" } }
+            Text(
+                "Project folders: " + links.joinToString { it.name } + away.joinToString("") { "\n$it" }, Modifier.padding(horizontal = 10.dp), maxLines = 4, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall, color = if (away.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
         }
         problem?.let { Text(it, Modifier.padding(horizontal = 8.dp).clickable { problem = null }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         BasicTextField(
