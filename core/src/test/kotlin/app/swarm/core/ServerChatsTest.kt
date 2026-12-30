@@ -403,8 +403,9 @@ class ServerChatsTest {
         pc.swarm.open("a")
         assertTrue(pc.swarm.send("question"))
         pc.until("busy") { it.chats["a"]?.busy == true }
-        phone.swarm.rename("a", "From phone")
+        // Before it's renamed, as that may be stored at once.
         val before = at.get()
+        phone.swarm.rename("a", "From phone")
         eventually("phone's is stored") { at.get() > before }
         delay(300)
         assertTrue(pc.state.chats.getValue("a").busy)

@@ -137,7 +137,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         if (isEncrypted(room)) return@withLock room
         if (homeserver.encrypt(room)) {
             encrypted += room
-            if (assistant.person.value.roomMadeAt < System.currentTimeMillis() - 60_000) say(room, text(LOCKED), assistant.person.value.userId)
+            say(room, text(LOCKED), assistant.person.value.userId)
             return@withLock room
         }
         makeRoom(assistant)
@@ -162,7 +162,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
     private suspend fun makeRoom(assistant: Assistant) {
         val room = homeserver.createRoom(assistant.person.value.userId)
         encrypted += room
-        assistant.change { it.copy(room = room, roomMadeAt = System.currentTimeMillis(), greeting = HELLO) }
+        assistant.change { it.copy(room = room, greeting = HELLO) }
     }
 
     // What Synapse sends
@@ -250,7 +250,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
             val old = assistant.person.value.room
             if (isEncrypted(room) || homeserver.encrypt(room)) {
                 encrypted += room
-                assistant.change { it.copy(room = room, roomMadeAt = System.currentTimeMillis(), greeting = null) }
+                assistant.change { it.copy(room = room, greeting = null) }
                 say(room, text(HELLO), sender)
             } else {
                 // Only who started a chat may turn on its encryption. One the assistant starts has it.

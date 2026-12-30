@@ -43,8 +43,6 @@ data class Person(
     val userId: String,
     /** The Matrix chat they talk in. Without one, tasks wait. */
     val room: String? = null,
-    /** When the assistant last started a chat with them. */
-    val roomMadeAt: Long = 0,
     /** What to say when they join [room]. Said earlier, a device they get later couldn't open it. */
     val greeting: String? = null,
     /** The one chat that carries on. */

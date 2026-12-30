@@ -487,13 +487,15 @@ def main():
     found = docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', 'grep -rlE "sk-very-secret|Morning brief|Said while" /data || true; stat -c %u /data/people')
     assert found == '10095', found
     devices = lambda: list(errol('POST', 'keys/query', {'device_keys': {BOT: []}})['device_keys'][BOT])
+    # The new one is there for a moment before the old one is gone.
+    replaced = lambda old, now: len(now) == 1 and now != old
     assert devices() == [device]
 
     step('After a backup, which has no chat keys')
     docker('rm', '-f', 'swarmtest-swarm')
     docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', 'mv /data/matrix /data/old-matrix')
     start_swarm()
-    until('a new device', lambda: len(devices()) == 1 and devices() != [device], 60)
+    until('a new device', lambda: replaced([device], devices()), 60)
     after = errol('POST', 'keys/query', {'device_keys': {BOT: []}})
     assert after['master_keys'] == keys['master_keys'] and len(devices()) == 1
     assert self_signing in after['device_keys'][BOT][devices()[0]]['signatures'][BOT]
@@ -509,12 +511,12 @@ def main():
     sam2 = Matrix('sam')
     sam2.say(invited, 'From a new device')
     sam2.hear('I need a model', 60)
-    replaced = devices()
+    before = devices()
     docker('stop', '-t', '15', 'swarmtest-swarm')
     inside_data('rm -r /data/matrix && mv /data/old-matrix /data/matrix')
     docker('start', 'swarmtest-swarm')
     find_port()
-    until('another device', lambda: len(devices()) == 1 and devices() != replaced, 90)
+    until('another device', lambda: replaced(before, devices()), 90)
     errol.say(room, 'With old keys')
     errol.hear('You said: With old keys', 60)
 
@@ -547,7 +549,6 @@ def main():
     docker('rm', '-f', 'swarmtest-swarm')
     pat.say(room, 'Said without encryption')
     register('swarm-service')
-    time.sleep(61)
     start_swarm()
     pat.hear('turned on encryption', 90)
     pat.say(room, 'hello')
