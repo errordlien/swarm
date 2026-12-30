@@ -245,7 +245,11 @@ data class Project(
 
 /** What kind of place a linked folder is in. */
 @Serializable
-enum class FolderKind { DEVICE, SMB, SFTP, WEBDAV }
+enum class FolderKind {
+    DEVICE, SMB, SFTP, WEBDAV,
+    /** Named already, so a device that hasn't been updated can still read projects with them. */
+    ONEDRIVE, GOOGLE_DRIVE, DROPBOX,
+}
 
 /** A folder linked to a [Project], as every device knows it. The devices in [on] know how to reach it, and do so for the others. */
 @Serializable

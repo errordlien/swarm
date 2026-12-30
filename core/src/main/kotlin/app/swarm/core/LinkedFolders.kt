@@ -64,6 +64,7 @@ internal class LinkedFolders(
             FolderKind.SMB -> DriveFiles(scope) { SmbDrive(place(held.address), held.user, password) }
             FolderKind.SFTP -> DriveFiles(scope) { SftpDrive(place(held.address), held.user, password, key, held.hostKey) }
             FolderKind.WEBDAV -> WebDavFiles(held.address, held.user, password, baseHttp)
+            else -> throw ChatException("This version of Swarm can't connect to that kind of folder.")
         }
     }
 
