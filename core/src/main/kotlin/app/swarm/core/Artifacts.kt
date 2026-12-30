@@ -108,7 +108,7 @@ fun boxedPage(code: String): String {
     val inside = ((start ?: "<!doctype html>") + PAGE_START + code.drop(start?.length ?: 0)).replace("&", "&amp;").replace("\"", "&quot;")
     return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="x-dns-prefetch-control" content="off">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com; font-src data: https://cdnjs.cloudflare.com; img-src data: blob:; media-src data: blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com; font-src data: https://cdnjs.cloudflare.com; img-src data: blob:; media-src data: blob:; form-action 'none'; base-uri 'none'">
 <title>Swarm</title><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;background:#fff}iframe{position:fixed;inset:0}</style></head>
 <body><iframe sandbox="allow-scripts allow-forms allow-modals" srcdoc="$inside"></iframe></body></html>"""
 }

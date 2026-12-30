@@ -38,6 +38,8 @@ dependencies {
     // Each app brings its own build of this, with the native code it needs.
     compileOnly(libs.iroh)
     testImplementation(libs.iroh)
+    compileOnly(libs.conscrypt.openjdk)
+    testImplementation(libs.conscrypt.openjdk)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
 }
@@ -47,4 +49,6 @@ tasks.test {
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
     // Where build-crypto.sh put the library. Tests that need it are skipped without.
     System.getenv("SWARM_CRYPTO_DIR")?.let { systemProperty("jna.library.path", it) }
+    // Or the log only says which test failed, not why.
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
 }

@@ -110,6 +110,8 @@ internal class SettingsSync(
     /** Comparing emoji goes on while the person looks at their other app. */
     private val awake = mutable.combine(visible) { s, on -> on || s.trust.check?.over == false }.distinctUntilChanged()
     @Volatile private var job: Job? = null
+    /** Which start of [job] it is, or null while signed out. */
+    @Volatile private var run: Any? = null
 
     private val account: MatrixAccount? get() = secrets[ACCOUNT]?.let { runCatching { Json.decodeFromString<MatrixAccount>(it) }.getOrNull() }
     private val settingsKey: SettingsKey? get() = secrets[KEY]?.let(::bytes64)?.takeIf { it.size == 32 }?.let(::SettingsKey)
@@ -154,22 +156,29 @@ internal class SettingsSync(
     /** Settings stay as they are on this device. */
     suspend fun signOut() {
         val old = account
-        forget(ended = false)
+        forget()
         if (old != null) try { matrix.signOut(old) } catch (_: ChatException) { /* The person can end it from another Matrix app. */ }
     }
 
-    /** Signed out by the person, or [ended] by the server. */
-    private suspend fun forget(ended: Boolean) = withContext(NonCancellable) {
-        job?.cancel()
-        job = null
+    /**
+     * Signed out by the person, or by the server, which [ended] that run. Two
+     * requests can find that out, and the second mustn't undo what was kept for
+     * the next sign-in, or end that one. False if it was done already.
+     */
+    private suspend fun forget(ended: Any? = null): Boolean = withContext(NonCancellable) {
         // Not halfway through taking something in.
         synchronized(this@SettingsSync) {
+            if (ended != null && ended !== run) return@withContext false
+            job?.cancel()
+            job = null
+            run = null
             secrets.remove(ACCOUNT)
             secrets.remove(KEY)
-            mutable.update { it.copy(settings = it.settings.copy(hive = null, paused = it.settings.hive.takeIf { ended }), sync = SyncStatus()) }
+            mutable.update { it.copy(settings = it.settings.copy(hive = null, paused = it.settings.hive.takeIf { ended != null }), sync = SyncStatus()) }
         }
         trust.forget()
         host.save()
+        true
     }
 
     /** The signed-in account, for checking devices. */
@@ -181,12 +190,14 @@ internal class SettingsSync(
         // Only half of it was saved last time, so what's here can't be told from a change. The account's is right.
         if (mutable.value.settings.keysPrint != keysPrint(secrets)) edit { it.forgetSealed() }
         job?.cancel()
+        val run = Any()
+        this.run = run
         job = scope.launch {
-            launch { sendChanges() }
+            launch { sendChanges(run) }
             var pause = 5 * second
             while (true) {
                 awake.first { it }
-                trying {
+                trying(run) {
                     checking { trust.resume(account) }
                     // Whether this device had the account's signing key when it last looked for the settings key.
                     var vouched = false
@@ -218,7 +229,7 @@ internal class SettingsSync(
         }
     }
 
-    private suspend fun sendChanges() {
+    private suspend fun sendChanges(run: Any) {
         for (poke in pokes) {
             // Typing changes a setting with every letter.
             delay(second)
@@ -226,7 +237,7 @@ internal class SettingsSync(
             if (!notice()) continue
             host.save()
             var pause = 5 * second
-            while (trying { exchange(account ?: return@trying true); tell { it.copy(problem = null) }; true } == null) {
+            while (trying(run) { exchange(account ?: return@trying true); tell { it.copy(problem = null) }; true } == null) {
                 delay(pause)
                 pause = (pause * 2).coerceAtMost(300 * second)
             }
@@ -246,12 +257,11 @@ internal class SettingsSync(
     private suspend fun signing(): ByteArray? = checking { trust.signingKey() }
 
     /** Null if it didn't work, which the person is told. */
-    private suspend fun trying(action: suspend () -> Boolean): Boolean? = try {
+    private suspend fun trying(run: Any, action: suspend () -> Boolean): Boolean? = try {
         action()
     } catch (e: SignedOutException) {
         scope.launch {
-            forget(ended = true)
-            mutable.update { it.copy(alert = "Your homeserver signed Swarm out, so settings stopped syncing. Sign in again in Settings.") }
+            if (forget(ended = run)) mutable.update { it.copy(alert = "Your homeserver signed Swarm out, so settings stopped syncing. Sign in again in Settings.") }
         }
         throw kotlinx.coroutines.CancellationException("Signed out", e)
     } catch (e: Exception) {
@@ -409,7 +419,11 @@ internal class SettingsSync(
         return (name.startsWith(PROVIDER) && s.providers.any { it.id == id && isThisDevice(it.baseUrl) }) || (name.startsWith(SERVER) && s.servers.any { it.id == id && isThisDevice(it.url) })
     }
 
-    /** Runs [change] with nothing being synced halfway through it, so a key can't be paired with an address it isn't for. */
+    /**
+     * Runs [change] with nothing being synced halfway through it. Otherwise a
+     * key could be paired with an address it isn't for, or a change taken for
+     * one that just came in and never sent. Every synced setting needs this.
+     */
     @Synchronized fun <T> whole(change: () -> T): T = change()
 
     /** Puts what the person changed here into the copy. False if nothing. */

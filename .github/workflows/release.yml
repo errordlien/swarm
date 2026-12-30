@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # the notes say what changed since the last nightly
+          persist-credentials: false  # the build has no business with a token that can write
       - name: Check for the signing key
         id: key
         env:
@@ -42,7 +43,6 @@ jobs:
             echo "::warning::Nothing was released, because the SWARM_SIGNING_KEY secret isn't set. See README > Releases."
             exit 0
           fi
-          echo "$SWARM_SIGNING_KEY" | base64 -di > "$RUNNER_TEMP/swarm.p12"
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Work out the version
         id: version
@@ -63,16 +63,24 @@ jobs:
       - name: Accept Android SDK licences
         if: steps.key.outputs.ready
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-      - name: Tests and APK
+      # Before the key is anywhere on the machine.
+      - name: Tests
+        if: steps.key.outputs.ready
+        run: ./gradlew :core:test --stacktrace
+      - name: APK
         if: steps.key.outputs.ready
         env:
+          SWARM_SIGNING_KEY: ${{ secrets.SWARM_SIGNING_KEY }}
           SWARM_KEY_FILE: ${{ runner.temp }}/swarm.p12
-        run: ./gradlew :core:test :app:assembleRelease --stacktrace -Pswarm.version=${{ steps.version.outputs.name }} -Pswarm.versionCode=${{ steps.version.outputs.build }}
+        run: |
+          trap 'rm -f "$SWARM_KEY_FILE"' EXIT
+          echo "$SWARM_SIGNING_KEY" | base64 -di > "$SWARM_KEY_FILE"
+          unset SWARM_SIGNING_KEY
+          ./gradlew :app:assembleRelease --stacktrace -Pswarm.version=${{ steps.version.outputs.name }} -Pswarm.versionCode=${{ steps.version.outputs.build }}
       - name: Check the signature
         if: steps.key.outputs.ready
         id: signature
         run: |
-          rm -f "$RUNNER_TEMP/swarm.p12"
           cp app/build/outputs/apk/release/app-release.apk swarm.apk
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
           "$apksigner" verify --print-certs swarm.apk | tee certs.txt
@@ -115,9 +123,11 @@ jobs:
     needs: android
     if: needs.android.outputs.published
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -125,8 +135,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
+      # The Matrix project's encryption library, once per version. Its key is the script, which names the exact code.
+      - id: crypto
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crypto/matrix_sdk_crypto_ffi.dll
+          key: matrix-crypto-windows-x64-${{ hashFiles('desktop/scripts/build-crypto.sh') }}
+      - name: Build the Matrix encryption library
+        if: steps.crypto.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          SWARM_CRYPTO_WORK: ${{ runner.temp }}/rs  # Windows trips over long paths
+        run: desktop/scripts/build-crypto.sh crypto
       - name: Tests and installer
         shell: bash
+        env:
+          SWARM_CRYPTO_DIR: ${{ github.workspace }}/crypto
         run: ./gradlew -p desktop :core:test :app:test :app:packageMsi --stacktrace -Pswarm.version=${{ needs.android.outputs.name }} -Pswarm.build=${{ needs.android.outputs.build }}
       - name: Attach to the release
         shell: bash

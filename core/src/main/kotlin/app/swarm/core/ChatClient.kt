@@ -41,12 +41,14 @@ sealed interface ChatEvent {
 
 /** Speaks the OpenAI-compatible API: `GET /models` and streamed `POST /chat/completions`. */
 class ChatClient(
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    http: OkHttpClient = baseHttp.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         // A home PC can take minutes to load a big model before its first word.
         .readTimeout(10, TimeUnit.MINUTES)
         .build(),
 ) {
+    private val http = http.newBuilder().stayPut().build()
+
     suspend fun models(provider: Provider, key: String?): List<String> {
         val claude = provider.baseUrl.startsWith("https://api.anthropic.com/")
         val request = request("${provider.baseUrl}/models" + if (claude) "?limit=1000" else "", key).get().apply {
@@ -57,7 +59,7 @@ class ChatClient(
             }
         }.build()
         val events = exchange(request, missing = ::NoModelListException) { response, emit ->
-            val root = parse(response.body.string())
+            val root = parse(response.source(MAX_ANSWER).readUtf8())
             val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray ?: throw NoModelListException()
             data.forEach { item -> (item as? JsonObject)?.text("id")?.let(emit) }
         }.toList()
@@ -80,7 +82,7 @@ class ChatClient(
     private fun readReply(response: Response, emit: (ChatEvent) -> Unit) {
         val think = ThinkSplitter(emit)
         val calls = CallCollector()
-        val source = response.body.source()
+        val source = response.source(MAX_ANSWER)
         var finish: String? = null
         var done = false
         val plain = StringBuilder()
@@ -162,6 +164,7 @@ class ChatClient(
 
     private companion object {
         const val MAX_ERROR_BYTES = 64L * 1024
+        const val MAX_ANSWER = 64L * 1024 * 1024
         val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)
         val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
         // Gemma's, OpenAI's early reasoning models' and Mistral's older templates' ways of saying it.
