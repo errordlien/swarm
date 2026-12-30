@@ -30,14 +30,12 @@ internal const val FORGET = "forget"
 
 private fun JsonObject.noteId() = text("id")?.trim(' ', '[', ']')?.ifEmpty { null }
 
-/** The same wherever it's worked out, since the reply may be written on another device. */
-private fun newNote(messageId: String, text: String) =
-    MessageDigest.getInstance("SHA-256").digest("$messageId $text".encodeToByteArray()).joinToString("") { "%02x".format(it) }.take(NOTE_ID)
-
-private fun change(messageId: String, name: String, arguments: JsonObject): NoteChange? {
+/** The same wherever it's worked out, since the reply may be written on another device. [at] counts the changes before it in the reply. */
+private fun change(messageId: String, at: Int, name: String, arguments: JsonObject): NoteChange? {
     if (name == FORGET) return arguments.noteId()?.let { NoteChange(it, null) }
     val text = arguments.text("text")?.trim()?.ifEmpty { null } ?: return null
-    return NoteChange(arguments.noteId() ?: newNote(messageId, text), text)
+    val new = MessageDigest.getInstance("SHA-256").digest("$messageId $at".encodeToByteArray()).joinToString("") { "%02x".format(it) }.take(NOTE_ID)
+    return NoteChange(arguments.noteId() ?: new, text)
 }
 
 /**
@@ -46,34 +44,38 @@ private fun change(messageId: String, name: String, arguments: JsonObject): Note
  */
 internal fun Message.noteChanges(): List<NoteChange> = steps.flatMap { it.calls }
     .filter { (it.name == REMEMBER || it.name == FORGET) && it.state == CallState.DONE }
-    .mapNotNull { call -> (parse(call.arguments) as? JsonObject)?.let { change(id, call.name, it) } }
+    .mapIndexedNotNull { at, call -> (parse(call.arguments) as? JsonObject)?.let { change(id, at, call.name, it) } }
 
-/** For a reply that can use the notes with these ids. */
-internal fun memoryTools(messageId: String, notes: Set<String>): List<Tool> {
-    val known = notes.toMutableSet()
+/** For one reply, which can use these notes. */
+internal fun memoryTools(messageId: String, notes: Map<String, String>): List<Tool> {
+    val known = notes.toMutableMap()
+    var done = 0
     fun unknown(id: String) = ToolResult("There's no note $id.", failed = true)
+    fun about(args: JsonObject) = args.noteId()?.let { known[it] }
     return listOf(
         Tool(
             REMEMBER, "Remember this",
             "Keeps a short fact about the person for every future chat. Use it when they ask you to remember something, or tell you something lasting that will clearly help later, like a preference or what they work on. " +
                 "Not for things that only matter in this chat, passwords or keys, or anything private they didn't ask you to keep.",
             schema(Triple("text", "string", "One fact, in a short sentence"), Triple("id?", "string", "Only to correct a note you already have: its id")),
-            asks = false, wary = true,
+            asks = false, wary = true, about = ::about,
         ) { args ->
-            val change = change(messageId, REMEMBER, args) ?: return@Tool ToolResult("There was nothing to remember.", failed = true)
+            val (id, text) = change(messageId, done, REMEMBER, args) ?: return@Tool ToolResult("There was nothing to remember.", failed = true)
+            val same = known.entries.firstOrNull { it.value == text }?.key
             when {
-                change.text!!.length > MAX_NOTE -> ToolResult("That's too long. Keep it under $MAX_NOTE characters.", failed = true)
-                args.noteId() != null && change.id !in known -> unknown(change.id)
-                change.id !in known && known.size >= MAX_NOTES -> ToolResult("Memory is full. The person can clear some of it in Settings.", failed = true)
-                else -> { known += change.id; ToolResult("Saved as ${change.id}.") }
+                text!!.length > MAX_NOTE -> ToolResult("That's too long. Keep it under $MAX_NOTE characters.", failed = true)
+                args.noteId() != null && id !in known -> unknown(id)
+                args.noteId() == null && same != null -> { done++; ToolResult("Already noted, as $same.") }
+                id !in known && known.size >= MAX_NOTES -> ToolResult("Memory is full. The person can clear some of it in Settings.", failed = true)
+                else -> { done++; known[id] = text; ToolResult("Saved as $id.") }
             }
         },
         Tool(
             FORGET, "Forget this", "Deletes a note about the person, when they ask or it's no longer true.",
-            schema(Triple("id", "string", "The note's id")), asks = false, wary = true,
+            schema(Triple("id", "string", "The note's id")), asks = false, wary = true, about = ::about,
         ) { args ->
             val id = args.noteId() ?: return@Tool ToolResult("Say which note.", failed = true)
-            if (known.remove(id)) ToolResult("Deleted.") else unknown(id)
+            if (known.remove(id) == null) unknown(id) else { done++; ToolResult("Deleted.") }
         },
     )
 }

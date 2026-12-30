@@ -27,6 +27,8 @@ class Tool(
     val wary: Boolean = false,
     /** What "always in this chat" covers. Calls with the same answer here are allowed together. */
     val covers: (JsonObject) -> String = { "" },
+    /** What the person should see besides the arguments. */
+    val about: (JsonObject) -> String? = { null },
     val run: suspend (JsonObject) -> ToolResult,
 ) {
     fun forModel(): JsonObject = buildJsonObject {

@@ -57,7 +57,7 @@ internal sealed interface Ask {
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
     @Serializable data class Hello(val name: String, val ticket: String) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
-    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Set<String>? = null) : Ask
+    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask

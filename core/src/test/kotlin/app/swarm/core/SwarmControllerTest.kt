@@ -208,6 +208,43 @@ class SwarmControllerTest {
         swarm.answer(asked, 0, 0, Answer.NO)
         swarm.settled()
         assertTrue(swarm.state.value.notes.isEmpty())
+
+        // A project's files count too, and it says which note it's about.
+        swarm.saveNote("Allergic to penicillin")
+        val id = swarm.state.value.notes.single().id
+        val project = Project(name = "P", files = listOf(file))
+        swarm.saveProject(project)
+        swarm.openProject(project.id)
+        server.enqueue(calls("forget" to "{\"id\":\"$id\"}")); server.enqueue(sse("ok"))
+        swarm.send("Hi")
+        val again = swarm.asking()
+        assertEquals("Allergic to penicillin", again.steps.single().calls.single().about)
+        swarm.answer(again, 0, 0, Answer.NO)
+        swarm.settled()
+        assertEquals(1, swarm.state.value.notes.size)
+    }
+
+    @Test fun `keeps what it says it kept`() = runBlocking {
+        val tools = memoryTools("m", mapOf("aaaa1111" to "Has a dog"))
+        suspend fun run(name: String, vararg args: Pair<String, String>) = tools.first { it.name == name }.run(kotlinx.serialization.json.JsonObject(args.associate { it.first to kotlinx.serialization.json.JsonPrimitive(it.second) }))
+        assertEquals("Already noted, as aaaa1111.", run("remember", "text" to "Has a dog").text)
+        val first = run("remember", "text" to "Prefers tea").text.substringAfter("as ").trimEnd('.')
+
+        // Said, taken back, and said again, in one reply. The tools and the chat have to agree on every id.
+        val message = Message("m", null, Role.ASSISTANT, "", createdAt = 1, steps = listOf(Step("", "", listOf(
+            "remember" to "{\"text\":\"Has a dog\"}", "remember" to "{\"text\":\"Prefers tea\"}", "forget" to "{\"id\":\"$first\"}", "remember" to "{\"text\":\"Prefers tea\"}",
+        ).map { (name, args) -> ToolCall("c", name, arguments = args, state = CallState.DONE) })))
+        assertEquals("Deleted.", run("forget", "id" to first).text)
+        val second = run("remember", "text" to "Prefers tea").text.substringAfter("as ").trimEnd('.')
+        assertTrue(first != second)
+        assertEquals(listOf(first, first, second), message.noteChanges().drop(1).map { it.id })
+
+        // Changed after it was deleted elsewhere: what was typed is kept.
+        swarm.saveNote("Old")
+        val gone = swarm.state.value.notes.single().id
+        swarm.deleteNotes(listOf(gone))
+        swarm.saveNote("New", gone)
+        assertEquals("New", swarm.state.value.notes.single().text)
     }
 
     private fun rpc(result: String) = MockResponse(body = "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":$result}")

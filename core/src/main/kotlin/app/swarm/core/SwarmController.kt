@@ -329,7 +329,7 @@ class SwarmController(
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.noteIds())
+        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.notesById(), !project?.files.isNullOrEmpty())
         start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }
@@ -350,7 +350,7 @@ class SwarmController(
 
     // Memory
 
-    private fun SwarmState.noteIds() = if (settings.memory) notes.map { it.id }.toSet() else null
+    private fun SwarmState.notesById() = if (settings.memory) notes.associate { it.id to it.text } else null
 
     private fun Settings.noting(changes: List<NoteChange>) = copy(notes = changes.fold(notes) { notes, (id, text) ->
         val old = notes.firstOrNull { it.id == id }
@@ -370,8 +370,10 @@ class SwarmController(
     /** Adds a note, or changes the one with this [id]. */
     fun saveNote(text: String, id: String? = null) {
         val clean = text.trim().take(MAX_NOTE).ifEmpty { return }
-        if (id == null && state.value.notes.size >= MAX_NOTES) { alert("Memory is full. Delete something first."); return }
-        note(listOf(NoteChange(id ?: newId().take(8), clean)))
+        // Deleted while it was being changed: keep what was typed.
+        val here = id?.takeIf { state.value.notes.any { note -> note.id == it } }
+        if (here == null && state.value.notes.size >= MAX_NOTES) { alert("Memory is full. Delete something first."); return }
+        note(listOf(NoteChange(here ?: newId().take(8), clean)))
     }
 
     fun deleteNotes(ids: Collection<String>) = note(ids.map { NoteChange(it, null) })
@@ -738,7 +740,7 @@ class SwarmController(
     /** Models are named from the point of view of the device that gets this. */
     private fun handover(chat: Conversation, model: ModelRef, instructions: String, reply: Message, history: List<Message>): Ask.Run {
         fun there(ref: ModelRef?) = ref?.let { if (it.device == model.device) it.copy(device = null) else it.copy(device = it.device ?: "elsewhere") }
-        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, state.value.noteIds())
+        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, state.value.notesById(), !state.value.project(chat.projectId)?.files.isNullOrEmpty())
     }
 
     /** Trying again won't help. */

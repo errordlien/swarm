@@ -36,8 +36,10 @@ internal data class Work(
     val model: ModelRef,
     val history: List<Message>,
     val instructions: String,
-    /** The ids of the notes it can change, or null with memory off. */
-    val notes: Set<String>? = null,
+    /** The notes it can change, by id, or null with memory off. */
+    val notes: Map<String, String>? = null,
+    /** Whether [instructions] has files in it. */
+    val files: Boolean = false,
 )
 
 /** Writes replies: talks to the model, runs its tools, and asks the person when it should. */
@@ -131,7 +133,7 @@ internal class Engine(
                 } catch (e: NoToolsException) {
                     if (e.certain) withoutTools += model
                     tools = emptyList()
-                    notice = if (!e.certain) "The provider didn't accept the tools, so it answered without them. It said: ${e.message?.take(300)}" else if (wanted) NO_TOOLS else null
+                    notice = if (!e.certain && wanted) "The provider didn't accept the tools, so it answered without them. It said: ${e.message?.take(300)}" else if (wanted) NO_TOOLS else null
                     continue
                 }
                 when {
@@ -147,7 +149,7 @@ internal class Engine(
                     reasoningField = null
                 }
                 val step = steps.lastIndex
-                val outside = history.any { it.attachments.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name != REMEMBER && it.name != FORGET }
+                val outside = work.files || history.any { it.attachments.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name != REMEMBER && it.name != FORGET }
                 calls.indices.forEach { at ->
                     fun set(edit: (ToolCall) -> ToolCall) {
                         synchronized(lock) { steps[step] = steps[step].copy(calls = steps[step].calls.mapIndexed { i, c -> if (i == at) edit(c) else c }) }
@@ -176,6 +178,7 @@ internal class Engine(
         fun done(result: ToolResult) = set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(result.text)) }
         val tool = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
+        tool.about(arguments)?.let { about -> set { it.copy(about = about) } }
         val covered = listOf(work.chatId, work.folder.orEmpty(), tool.name, tool.title, tool.covers(arguments))
         if ((tool.asks || (tool.wary && outside)) && covered !in allowed) {
             val key = place(messageId, step, at)
@@ -202,7 +205,8 @@ internal class Engine(
         if (folder != null && computer != null) tools += computer(File(folder))
         if (settings.webPages) tools += webPageTool(web)
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
-        val names = tools.mapTo(HashSet()) { it.name }
+        // Always taken, as what those two return isn't treated as coming from outside.
+        val names = tools.mapTo(hashSetOf(REMEMBER, FORGET)) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
             // Taken now, so a key typed in later can't go to an address it wasn't meant for.
             val key = key(server.id)
