@@ -61,6 +61,18 @@ that changes something.
   from your phone too. It can use files in the chat, and charts and files it
   makes land in the chat. Code and those files go to that server unencrypted and
   are deleted after the run. A switch in Settings turns this and search off.
+  Without a Honeycomb, Python and JavaScript run on the phone or PC itself, in a
+  browser's sandbox with no internet and no access to your files. Swarm downloads
+  Python (about 6 MB) from jsDelivr the first time, and packages like pandas when
+  code first uses them, and checks each against a known hash.
+- **Code review**: pick **Review code** beside the message box, then paste a
+  GitHub pull request's link, pick a folder on a PC, or paste code. Public pull
+  requests need nothing set up. With GitHub added in Settings, private ones work
+  too, and the model can post its review, asking you first. Changes to files show
+  side by side, also before you allow one.
+- **Pictures**: pick an image model in Settings, such as OpenAI's or OpenRouter's,
+  or one on your own machine that speaks OpenAI's images API. Any chat model can
+  then make pictures and change ones in the chat.
 - **Documents**: attach a PDF, Word, Excel or PowerPoint file (not the older .doc,
   .xls and .ppt) to a chat or project. Swarm reads the words on your device and
   sends those to the model, not the file. A scanned PDF goes as pictures of its

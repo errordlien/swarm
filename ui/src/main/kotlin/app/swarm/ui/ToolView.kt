@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import app.swarm.core.Answer
 import app.swarm.core.CallState
 import app.swarm.core.ToolCall
+import app.swarm.core.fileChange
 import app.swarm.core.toolArguments
 
 /** One use of a tool: a line to tap for the details, or a question the person has to answer. */
@@ -69,8 +70,10 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
         if (call.asking || opened) {
             Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // All of it, always: this is what the person is saying yes to.
-                arguments.forEach { (name, value) -> Block(name, value) }
-                call.about?.let { Block(if (call.name.endsWith("_thread")) "Thread" else "The note now", it) }
+                val change = remember(call.arguments, call.before) { fileChange(call) }
+                arguments.filter { (name, _) -> change == null || name !in CHANGED }.forEach { (name, value) -> Block(name, value) }
+                call.about?.let { Block(when { call.name in setOf("remember", "forget") -> "The note now"; call.name.endsWith("_thread") -> "Thread"; else -> "Where" }, it) }
+                change?.let { DiffView(it, Modifier.heightIn(max = 420.dp)) }
                 if (!call.asking) call.result?.let { Block("Result", it) }
                 if (call.asking) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -84,8 +87,13 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
     }
 }
 
+/** The arguments [fileChange] shows as a comparison instead. */
+private val CHANGED = setOf("Content", "Old text", "New text")
+
 private fun always(tool: String) = when (tool) {
     "run_command" -> "Allow this exact command in this chat"
+    "read_pull_request" -> "Allow this repository in this chat"
+    "review_pull_request" -> "Allow on this pull request in this chat"
     "read_web_page" -> "Allow this site in this chat"
     else -> "Always allow in this chat"
 }

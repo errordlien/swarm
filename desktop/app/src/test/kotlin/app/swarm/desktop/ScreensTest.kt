@@ -255,6 +255,15 @@ class ScreensTest {
         draw("files-phone", 400, 860, dark = false, open = "files")
     }
 
+    @Test fun `draws changes to code`() {
+        val edit = """{"path":"src/Quote.kt","old_text":"fun total(prices: List<Int>): Int {\\n    var sum = 0\\n    for (p in prices) sum += p\\n    return sum\\n}","new_text":"/** What it all costs, with GST. */\\nfun total(prices: List<Int>): Int {\\n    return prices.sum() * 11 / 10\\n}"}"""
+        val steps = listOf(Step(calls = listOf(ToolCall("1", "edit_file", "Change a file", edit, CallState.WAITING))))
+        val review = "One thing to fix:\n\n```diff\n--- a/src/Main.kt\n+++ b/src/Main.kt\n@@ -12,4 +12,4 @@\n fun main() {\n-    val total = total(prices)\n+    val total = total(prices.filter { it > 0 })\n     println(total)\n }\n```"
+        ChatStore(folder.root).saveChat(Conversation("diff", "Review", 1, 1, listOf(Message("a", null, Role.USER, "Review my folder", createdAt = 1), Message("b", "a", Role.ASSISTANT, review, steps = steps, createdAt = 2)), "b"))
+        draw("changes-wide", 1180, 1000, dark = true, open = "diff")
+        draw("changes-phone", 400, 1000, dark = false, open = "diff")
+    }
+
     @Test fun `draws what a model made`() {
         val document = "Here you go.\n\n```markdown name=quotes.md\n# Solar quotes\n\n| Installer | Price |\n|---|---|\n| A | ${'$'}7,900 |\n| B | ${'$'}8,400 |\n\nAsk both about **warranty** and switchboard work before you sign anything.\n```\n\n```html name=calculator.html\n<!doctype html><title>Calculator</title><p>Hi\n```"
         val messages = listOf(

@@ -38,6 +38,8 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.TravelExplore
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,7 +48,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -107,7 +108,7 @@ import kotlinx.coroutines.withContext
 
 private val ReadingWidth = 780.dp
 
-data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false)
+data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false, val review: Boolean = false)
 
 @Composable
 fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: () -> Unit) {
@@ -150,7 +151,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                         onChange = { change -> drafts[place] = change(drafts[place] ?: Draft()) },
                         onSend = {
                             val now = drafts[place] ?: Draft()
-                            if (swarm.send(now.text, now.files, now.research && state.searches)) drafts.remove(place)
+                            if (swarm.send(now.text, now.files, now.research && state.searches, now.review)) drafts.remove(place)
                         },
                     )
                 }
@@ -229,7 +230,7 @@ private fun UserMessage(chat: Conversation, message: Message, busy: Boolean, swa
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (message.research) Text("Research", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            if (message.research || message.review) Text(if (message.research) "Research" else "Code review", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Versions(chat, message, busy, swarm)
             Action(Icons.Outlined.ContentCopy, "Copy") { platform.copy(message.text) }
             Action(Icons.Outlined.Edit, "Edit", !busy) { editing = true }
@@ -367,6 +368,8 @@ private fun Composer(
     val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
+    var ways by remember { mutableStateOf(false) }
+    val researching = draft.research && state.searches
     var problem by remember { mutableStateOf<String?>(null) }
     val shape = RoundedCornerShape(22.dp)
     val ready = draft.text.isNotBlank() || draft.files.isNotEmpty()
@@ -391,6 +394,12 @@ private fun Composer(
                 style = MaterialTheme.typography.bodySmall, color = if (away.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             )
         }
+        if (researching || draft.review) {
+            Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (researching) "Research" else "Code review", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                Action(Icons.Outlined.Close, "An ordinary answer instead") { onChange { it.copy(research = false, review = false) } }
+            }
+        }
         problem?.let { Text(it, Modifier.padding(horizontal = 8.dp).clickable { problem = null }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         BasicTextField(
             draft.text, { text -> onChange { it.copy(text = text) } },
@@ -404,7 +413,7 @@ private fun Composer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { field ->
                 Box {
-                    if (draft.text.isEmpty()) Text(if (draft.research && state.searches) "What should be researched?" else "Message", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else "Message", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     field()
                 }
             },
@@ -431,8 +440,18 @@ private fun Composer(
                     device.folders.forEach { folder -> DropdownMenuItem({ Text(folder) }, { swarm.workIn(folder); choosing = false }) }
                 }
             }
-            if (state.searches) IconToggleButton(draft.research, { on -> onChange { it.copy(research = on) } }) {
-                Icon(Icons.Outlined.TravelExplore, if (draft.research) "Research is on for this message" else "Research this and write a report")
+            Box {
+                IconButton({ ways = true }) { Icon(Icons.Outlined.Tune, "Research or review") }
+                DropdownMenu(ways, { ways = false }) {
+                    DropdownMenuItem(
+                        { Way("Research", if (state.searches) "Search widely and write a report with sources" else "Needs web search. See Tools in Settings.") },
+                        { onChange { it.copy(research = true, review = false) }; ways = false }, enabled = state.searches, leadingIcon = { Icon(Icons.Outlined.TravelExplore, null) },
+                    )
+                    DropdownMenuItem(
+                        { Way("Review code", "A pull request, a folder's changes or code you paste") },
+                        { onChange { it.copy(research = false, review = true) }; ways = false }, leadingIcon = { Icon(Icons.Outlined.RateReview, null) },
+                    )
+                }
             }
             TextButton({ if (state.settings.providers.isEmpty() && state.settings.devices.isEmpty()) onSettings() else picking = true }, Modifier.weight(1f, fill = false)) {
                 Text(state.model?.model?.plus(state.device?.let { " on ${it.name}" }.orEmpty()) ?: "Pick a model", maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -446,6 +465,12 @@ private fun Composer(
         }
     }
     if (picking) ModelPicker(state, swarm, state.model, swarm::pickModel) { picking = false }
+}
+
+@Composable
+private fun Way(name: String, about: String) = Column(Modifier.widthIn(max = 280.dp).padding(vertical = 4.dp)) {
+    Text(name)
+    Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
