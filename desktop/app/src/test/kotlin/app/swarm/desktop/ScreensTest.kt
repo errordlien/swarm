@@ -11,6 +11,7 @@ import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Offer
+import app.swarm.core.Project
 import app.swarm.core.Provider
 import app.swarm.core.Role
 import app.swarm.core.SecretStore
@@ -88,7 +89,7 @@ class ScreensTest {
         val provider = Provider(name = "Home PC", baseUrl = "http://localhost:11434/v1")
         val model = ModelRef(provider.id, "qwen3:14b")
         val pc = Device("0".repeat(64), "Home PC", "", listOf(Offer("x", "Ollama", listOf("qwen3:14b"))), listOf("/srv/app"))
-        store.saveSettings(Settings(listOf(provider), model, devices = listOf(pc), sharedFolders = listOf("C:\\work"), models = mapOf(provider.id to listOf(model.model))))
+        store.saveSettings(Settings(listOf(provider), model, devices = listOf(pc), sharedFolders = listOf("C:\\work"), models = mapOf(provider.id to listOf(model.model)), projects = listOf(Project(id = "home", name = "Home energy"))))
         val reply = """
             Sort them by **wattage per dollar**, then check the warranty:
 
@@ -108,7 +109,7 @@ class ScreensTest {
             > Prices change weekly. See [the comparison](https://example.com).
         """.trimIndent()
         val chat = Conversation(
-            title = "Comparing solar panels", createdAt = 1, updatedAt = 1, model = model, leafId = "b2",
+            title = "Comparing solar panels", createdAt = 1, updatedAt = 1, model = model, leafId = "b2", projectId = "home",
             messages = listOf(
                 Message("a", null, Role.USER, "How should I compare these solar panels?", createdAt = 1),
                 Message("b1", "a", Role.ASSISTANT, "Old", model = model, createdAt = 2),

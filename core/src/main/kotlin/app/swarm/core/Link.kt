@@ -62,9 +62,9 @@ internal sealed interface Ask {
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
     /** Get both devices' chats the same. This is a fingerprint of each one here. */
-    @Serializable data class Compare(val chats: Map<String, String>) : Ask
-    /** The end of a comparison: these were deleted here. */
-    @Serializable data class Buried(val chats: Map<String, Set<String>>) : Ask
+    @Serializable data class Compare(val chats: Map<String, String>, val projects: String = "") : Ask
+    /** The end of a comparison: these were deleted here. The projects are all of them, or none if they already match. */
+    @Serializable data class Buried(val chats: Map<String, Set<String>>, val projects: List<Project> = emptyList()) : Ask
     /** A file attached to a chat both have. */
     @Serializable data class File(val id: String) : Ask
 }
@@ -79,7 +79,7 @@ internal sealed interface Told {
     /** Added to the end since the last [Now] or [More]. */
     @Serializable data class More(val text: String, val reasoning: String) : Told
     /** This many chats come next, one frame each. Then it wants these back, the same way. The [deleted] ones are gone there. */
-    @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>) : Told
+    @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val sameProjects: Boolean = true) : Told
     @Serializable data object Ok : Told
     /** Asking again won't help. */
     @Serializable data class No(val reason: String) : Told

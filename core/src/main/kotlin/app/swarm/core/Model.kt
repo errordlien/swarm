@@ -125,6 +125,8 @@ data class Conversation(
     val model: ModelRef? = null,
     /** The folder the AI may work in, on the device its model runs on. */
     val folder: String? = null,
+    /** The [Project] it's in. One that's been deleted counts as none. */
+    val projectId: String? = null,
     /** When the version shown, model or folder last changed. See [changed]. */
     val changedAt: Long = 0,
     /** When the person last renamed it. */
@@ -168,6 +170,19 @@ data class Conversation(
         copy(messages = messages.map { if (it.id == message.id) message else it })
 }
 
+/** Chats that go together, with instructions and files every one of them gets. */
+@Serializable
+data class Project(
+    val id: String = newId(),
+    val name: String,
+    val instructions: String = "",
+    /** Text only. */
+    val files: List<Attachment> = emptyList(),
+    val changedAt: Long = 0,
+    /** Only kept so that linked devices delete it too. */
+    val deleted: Boolean = false,
+)
+
 @Serializable
 data class Settings(
     val providers: List<Provider> = emptyList(),
@@ -193,6 +208,7 @@ data class Settings(
      * devices delete them too, unless theirs has a message that isn't here.
      */
     val deleted: Map<String, Set<String>> = emptyMap(),
+    val projects: List<Project> = emptyList(),
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
 )
