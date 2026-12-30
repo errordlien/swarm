@@ -400,7 +400,7 @@ class SwarmController(
     fun deleteNotes(ids: Collection<String>) = note(ids.map { NoteChange(it, null) })
 
     fun useMemory(on: Boolean) {
-        mutable.update { it.copy(settings = it.settings.copy(memory = on)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(memory = on)) } }
         saveSettings()
     }
 
@@ -814,7 +814,7 @@ class SwarmController(
     // Settings
 
     fun setInstructions(text: String) {
-        mutable.update { it.copy(settings = it.settings.copy(instructions = text)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(instructions = text)) } }
         saveSettings()
     }
 
@@ -988,7 +988,7 @@ class SwarmController(
     }
 
     fun setTheme(theme: String?) {
-        mutable.update { it.copy(settings = it.settings.copy(theme = theme)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(theme = theme)) } }
         saveSettings()
     }
 
@@ -1044,7 +1044,7 @@ class SwarmController(
     }
 
     fun switchServer(id: String, on: Boolean) {
-        mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(on = on) else it })) }
+        account.whole { mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(on = on) else it })) } }
         saveSettings()
     }
 
@@ -1060,7 +1060,7 @@ class SwarmController(
     }
 
     fun allowWebPages(on: Boolean) {
-        mutable.update { it.copy(settings = it.settings.copy(webPages = on)) }
+        account.whole { mutable.update { it.copy(settings = it.settings.copy(webPages = on)) } }
         saveSettings()
     }
 

@@ -335,7 +335,11 @@ internal class SettingsSync(
         return (name.startsWith(PROVIDER) && s.providers.any { it.id == id && isThisDevice(it.baseUrl) }) || (name.startsWith(SERVER) && s.servers.any { it.id == id && isThisDevice(it.url) })
     }
 
-    /** Runs [change] with nothing being synced halfway through it, so a key can't be paired with an address it isn't for. */
+    /**
+     * Runs [change] with nothing being synced halfway through it. Otherwise a
+     * key could be paired with an address it isn't for, or a change taken for
+     * one that just came in and never sent. Every synced setting needs this.
+     */
     @Synchronized fun <T> whole(change: () -> T): T = change()
 
     /** Puts what the person changed here into the copy. False if nothing. */

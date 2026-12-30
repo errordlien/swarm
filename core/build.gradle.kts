@@ -32,4 +32,8 @@ dependencies {
 }
 
 // The test classes don't share anything, so they can run side by side.
-tasks.test { maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4) }
+tasks.test {
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+    // Or the log only says which test failed, not why.
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+}
