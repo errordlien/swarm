@@ -11,8 +11,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** API keys, encrypted with a key that never leaves the Android Keystore. File: 12-byte IV, then the rest. */
-class KeystoreSecretStore(context: Context) : EncryptedFile(File(context.noBackupFilesDir, "keys.bin")) {
+/** Keeps [name] encrypted with a key that never leaves the Android Keystore. File: 12-byte IV, then the rest. */
+class KeystoreSecretStore(context: Context, name: String) : EncryptedFile(File(context.noBackupFilesDir, name)) {
     override fun decrypt(sealed: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 0, IV_LENGTH))

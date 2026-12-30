@@ -31,7 +31,7 @@ private val BY = Regex("[a-z0-9]{8,32}")
 internal fun bytes64(text: String): ByteArray? = runCatching { Base64.getDecoder().decode(text.trimEnd('=')) }.getOrNull()
 internal fun text64(bytes: ByteArray): String = Base64.getEncoder().withoutPadding().encodeToString(bytes)
 internal fun randomBytes(size: Int) = ByteArray(size).also(SecureRandom()::nextBytes)
-private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+internal fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
 private fun hmac(key: ByteArray, data: ByteArray) = Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(data) }
 
 /** The same text for the same JSON, whatever order it came in. */

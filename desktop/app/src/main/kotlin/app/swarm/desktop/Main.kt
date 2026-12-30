@@ -44,8 +44,9 @@ fun main() {
         JOptionPane.showMessageDialog(null, "Swarm is already open.", "Swarm", JOptionPane.INFORMATION_MESSAGE)
         exitProcess(0)
     }
+    clearPages()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools, usualName = System.getenv("COMPUTERNAME") ?: "My PC")
+    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = ::computerTools, usualName = System.getenv("COMPUTERNAME") ?: "My PC")
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         Window(
