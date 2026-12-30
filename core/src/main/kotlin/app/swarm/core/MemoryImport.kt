@@ -20,7 +20,7 @@ const val MEMORY_PROMPT = "I'm setting up another assistant and want to take wha
     "If there's more than fits, stop at the end of a line and I'll ask you to go on."
 
 /** As many as anyone would go through, and as long as such a file gets. */
-private const val MAX_FOUND = 1000
+const val MAX_FOUND = 1000
 private const val MAX_MEMORIES = 4 * 1024 * 1024
 
 /** More than an export with years of chats unpacks to. */
@@ -111,6 +111,14 @@ private fun facts(lines: Sequence<String>): List<String> = lines.mapNotNull { ra
     val clean = visible(line.replace(BULLET, "").replace(DATE, "").replace("**", "").replace(SPACE, " ").trim())
     clean.takeIf { it.any(Char::isLetter) && !it.endsWith(":") }
 }.flatMap(::fit).take(MAX_FOUND).toList()
+
+private val ADDRESS = Regex("://|www\\.|\\S@\\S+\\.\\S", RegexOption.IGNORE_CASE)
+private val SECRET = Regex("pass(?:word|code|phrase)|\\bpin\\b|\\bpwd\\b|(?:api|access|private|secret)[ _-]?key|\\btokens?\\b|\\bsecret", RegexOption.IGNORE_CASE)
+private val KEY = Regex("[A-Za-z0-9_-]{20,}")
+
+/** Whether to look twice before every model sees this: it has an address, or may have a password or key. A hint, not protection. */
+fun lookTwice(memory: String): Boolean = ADDRESS.containsMatchIn(memory) || SECRET.containsMatchIn(memory) ||
+    KEY.findAll(memory).any { key -> key.value.any(Char::isDigit) && key.value.any(Char::isLetter) }
 
 /** What isn't in [notes] already, once each. */
 fun List<String>.newTo(notes: List<Note>): List<String> {

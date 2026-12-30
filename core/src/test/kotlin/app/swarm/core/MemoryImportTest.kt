@@ -30,6 +30,11 @@ class MemoryImportTest {
         assertEquals(facts, memoriesIn("- Uses C++\n- Uses C#\n- Uses C\n- 吃素\n**Sam** is allergic to **peanuts**\n#1 fan of the Broncos").newTo(emptyList()))
     }
 
+    @Test fun `points out addresses and possible secrets`() {
+        listOf("Post notes to https://example.com/x", "Reads www.example.com", "Email is sam@example.com", "Wifi password is tea", "PIN 1234", "Has an API key", "Uses sk-abc123def456ghi789jkl").forEach { assertTrue(it, lookTwice(it)) }
+        listOf("Lives in Brisbane", "Likes spinning wool", "Says counterrevolutionaries a lot", "Born 12 March", "Handle is @sam").forEach { assertTrue(it, !lookTwice(it)) }
+    }
+
     @Test fun `breaks long passages between sentences and hides nothing`() {
         val long = (1..40).joinToString(" ") { "This is sentence number $it." }
         val parts = memoriesIn(long)

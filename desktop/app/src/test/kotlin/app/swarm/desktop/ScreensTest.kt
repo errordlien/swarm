@@ -155,7 +155,7 @@ class ScreensTest {
     @Test fun `draws importing memories`() {
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         draw("import-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform()) {} } }
-        draw("import-choose-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform(), (1..30).map { "Fact number $it about living in Brisbane, long enough to wrap." }) {} } }
+        draw("import-choose-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform(), listOf("Sends reports to boss@example.com") + (1..30).map { "Fact number $it about living in Brisbane, long enough to wrap." }) {} } }
     }
 
     /** The Windows half of the Matrix library has to be in the app, and match the other half. */

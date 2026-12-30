@@ -41,6 +41,8 @@ import app.swarm.core.MAX_NOTE
 import app.swarm.core.MAX_NOTES
 import app.swarm.core.MEMORY_PROMPT
 import app.swarm.core.ChatException
+import app.swarm.core.MAX_FOUND
+import app.swarm.core.lookTwice
 import app.swarm.core.memoriesIn
 import app.swarm.core.memoriesInFile
 import app.swarm.core.newTo
@@ -113,8 +115,10 @@ private fun NoteDialog(existing: Note?, swarm: SwarmController, onClose: () -> U
 fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, start: List<String>? = null, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var pasted by remember { mutableStateOf("") }
+    fun likely(all: List<String>) = all.indices.filterNot { lookTwice(all[it]) }
     var found by remember { mutableStateOf(start) }
-    var picked by remember { mutableStateOf(start.orEmpty().indices.toSet()) }
+    var picked by remember { mutableStateOf(likely(start.orEmpty()).toSet()) }
+    var cut by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -124,10 +128,12 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
         busy = true
         scope.launch {
             try {
-                val all = read()?.newTo(notes) ?: return@launch
+                val raw = read() ?: return@launch
+                cut = raw.size >= MAX_FOUND
+                val all = raw.newTo(notes).sortedByDescending(::lookTwice)
                 if (all.isEmpty()) problem = "Swarm didn't find anything new in that." else {
                     found = all
-                    picked = all.indices.take(room).toSet()
+                    picked = likely(all).take(room).toSet()
                 }
             } catch (e: ChatException) {
                 problem = e.message
@@ -160,6 +166,7 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             } else Column {
                 Text("Every model you chat with will see what you keep.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+                if (cut) Text("That was a lot, so only the first $MAX_FOUND are here.", color = quiet)
                 if (picked.size > room) Text("There's only room for $room more. Untick some first.", color = MaterialTheme.colorScheme.error)
                 Row {
                     TextButton({ picked = list.indices.toSet() }) { Text("All") }
@@ -167,6 +174,8 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
                 }
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     itemsIndexed(list) { at, text ->
+                        if (at == 0 && lookTwice(text)) Text("Check these first. They have an address in them, or may have a password or key.", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleSmall)
+                        else if (at > 0 && lookTwice(list[at - 1]) && !lookTwice(text)) Text("Everything else", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleSmall)
                         Row(Modifier.fillMaxWidth().toggleable(at in picked, role = Role.Checkbox) { picked = if (it) picked + at else picked - at }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(at in picked, null, Modifier.padding(end = 12.dp))
                             Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
