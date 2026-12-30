@@ -62,3 +62,6 @@ afterEvaluate {
         tasks.named<AbstractJPackageTask>(name) { packageVersion.set("${shownVersion.substringBefore('-')}.$build") }
     }
 }
+
+// These run in CI, where the log is all there is to go by.
+tasks.test { testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
