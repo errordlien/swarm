@@ -32,7 +32,7 @@ data class ServerPreset(
  * They aren't secret: every sign-in shows them. Until one is filled in, people
  * register an app themselves. They're apart so each asks only for what it needs.
  */
-private object MicrosoftApps {
+internal object MicrosoftApps {
     const val FILES_AND_MAIL = ""
     const val ADMIN = ""
     const val WORK_IQ = ""

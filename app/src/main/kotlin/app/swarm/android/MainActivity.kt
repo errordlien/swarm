@@ -48,6 +48,7 @@ import app.swarm.BuildConfig
 import app.swarm.core.ChatException
 import app.swarm.core.SwarmController
 import app.swarm.ui.PickedFile
+import app.swarm.ui.PickedFolder
 import app.swarm.ui.Platform
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
@@ -63,6 +64,9 @@ import java.io.IOException
 class MainActivity : ComponentActivity(), Platform {
     private var waiting: CompletableDeferred<List<Uri>>? = null
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { waiting?.complete(it) }
+
+    private var waitingFolder: CompletableDeferred<Uri?>? = null
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { waitingFolder?.complete(it) }
 
     private val saver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) keep(uri) else toSave.delete() }
 
@@ -162,8 +166,33 @@ class MainActivity : ComponentActivity(), Platform {
         return PickedFile(name, contentResolver.getType(uri), out.toByteArray())
     }
 
-    /** Android keeps apps to their own files, so there's no working in a folder here. */
+    /** Commands can't run in a folder here, so chats don't get one of their own. Projects can link some. */
     override suspend fun pickFolder(): String? = null
+
+    override suspend fun pickProjectFolder(): PickedFolder? {
+        val result = CompletableDeferred<Uri?>().also { waitingFolder = it }
+        try {
+            folderPicker.launch(null)
+        } catch (e: ActivityNotFoundException) {
+            throw ChatException("This device has no folder picker.", e)
+        }
+        val tree = result.await() ?: return null
+        val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        // Some places only let apps read.
+        if (runCatching { contentResolver.takePersistableUriPermission(tree, both) }.isFailure) {
+            try {
+                contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: SecurityException) {
+                throw ChatException("Android didn't let Swarm keep access to that folder. Pick another.", e)
+            }
+        }
+        val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val name = withContext(Dispatchers.IO) { nameOf(top) }
+        // Like "primary:Documents/Work". Other apps' ids mean nothing to anyone.
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        val where = if (tree.authority == "com.android.externalstorage.documents") id.substringAfter(':').ifEmpty { name } else name
+        return PickedFolder(tree.toString(), name, where)
+    }
 
     override fun openUrl(url: String): Boolean = runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
 

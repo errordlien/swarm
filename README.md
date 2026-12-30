@@ -38,6 +38,8 @@ that changes something.
 - **On a PC**, pick a folder beside the message box. The model can read and
   search files there. It asks before changing a file or running a command.
   Commands run as you, so they can reach anything you can: read them first.
+- **In a project**, link as many folders as you like, each on any of your
+  devices. See [Folders in projects](#folders-in-projects).
 - **Tool servers (MCP)** are added in Settings. Pick an official one from the
   list (Microsoft Learn, Microsoft 365 Admin, Work IQ, GitHub, Home Assistant, HCP
   Terraform, Cloudflare, AWS, GitLab, Atlassian, Notion, Linear, Sentry,
@@ -48,8 +50,17 @@ that changes something.
   talks to them itself. Microsoft 365 reads Outlook mail, the calendar and
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
-- **Web pages** can be read, asking once per site. There's no web search yet; a
-  tool server can add one.
+- **Web pages** can be read, asking once per site.
+- **Web search** goes through your own [Honeycomb](https://github.com/errordlien/Honeycomb)
+  once its admin turns on AI tools and you're signed in with Matrix. Pages a
+  search found can be read without asking, because the model didn't make up the
+  address. No Honeycomb? Add Exa or Tavily under **Add tools**.
+- **Research** (the globe beside the message box) has the model search widely,
+  check sources against each other and write a report with links.
+- **Code** in Python, JavaScript or shell runs in a sandbox on your Honeycomb,
+  from your phone too. It can use files in the chat, and charts and files it
+  makes land in the chat. Code and those files go to that server unencrypted and
+  are deleted after the run. A switch in Settings turns this and search off.
 - **Documents**: attach a PDF, Word, Excel or PowerPoint file (not the older .doc,
   .xls and .ppt) to a chat or project. Swarm reads the words on your device and
   sends those to the model, not the file. A scanned PDF goes as pictures of its
@@ -57,6 +68,39 @@ that changes something.
   Excel and PowerPoint files. They show in the chat with **Open** and **Save**, and
   come to your phone when a linked PC made them. Asking for a change makes a new
   file, so a document you attached keeps its own look only in the original.
+
+## Folders in projects
+
+Edit a project and choose **Link a folder on this device**, on Windows or
+Android. Every chat in the project can then list, read and search its folders,
+and asks before changing a file. Link a folder as read only and it can't.
+
+- Nothing is copied. A folder stays on the device that has it, and your other
+  devices use it through that one, so Swarm has to be open there. If it isn't,
+  the AI is told so instead of leaving the folder out.
+- It doesn't matter where the model runs. A PC working on a chat from your phone
+  can use the phone's folders, and those of devices only your phone is linked to.
+- Linking a folder lets your linked devices use it. They never get a way to
+  reach anything outside it, except that commands, which run only on the PC doing
+  the work and only in folders that aren't read only, can go anywhere you can.
+- If a file changed since the AI read it, it has to read it again first.
+
+**Link a network folder** does the same for folders on a NAS or server:
+
+- **SMB**, for shares from Windows, Unraid, Synology or Samba, like
+  `tower/photos`. Outside your own network, only encrypted SMB is used.
+- **SFTP**, for anything with SSH, like `server/mnt/user/photos`, or `server/~`
+  for your home folder there. Swarm shows the server's fingerprint the first
+  time, and won't sign in if it ever changes.
+- **WebDAV**, for Nextcloud, ownCloud and others.
+
+**Link a cloud folder** does it for OneDrive, Google Drive and Dropbox. You sign
+in on their own page. Each only lets in apps it knows, so you make one there
+once, and Swarm shows the steps. Google Docs, Sheets and Slides can be read but
+not changed.
+
+Names, passwords and sign-ins stay on the device where you entered them. Your other devices
+go through it, or can be set up to reach the folder themselves.
 
 ## Projects
 

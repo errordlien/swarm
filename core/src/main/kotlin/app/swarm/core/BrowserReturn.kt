@@ -76,8 +76,9 @@ internal class BrowserReturn private constructor(private val door: ServerSocket)
     }
 
     companion object {
-        suspend fun open(): BrowserReturn = withContext(Dispatchers.IO) {
-            try { BrowserReturn(ServerSocket(0, 20, InetAddress.getByName("127.0.0.1"))) } catch (e: IOException) { throw deaf(e) }
+        /** On [port], for services that have to know it beforehand, or any that's free. */
+        suspend fun open(port: Int = 0): BrowserReturn = withContext(Dispatchers.IO) {
+            try { BrowserReturn(ServerSocket(port, 20, InetAddress.getByName("127.0.0.1"))) } catch (e: IOException) { throw deaf(e) }
         }
 
         private fun deaf(e: IOException) = ChatException("Swarm couldn't listen for your browser to come back. Something on this device may be blocking it.", e)

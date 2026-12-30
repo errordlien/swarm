@@ -46,6 +46,14 @@ class ToolsTest {
         assertEquals("build/x.txt:1: needle", run("search_files", "text" to "needle", "path" to "build").text)
     }
 
+    @Test fun `reads the words in documents`() {
+        File(folder.root, "a.docx").writeBytes(wordFile(parseMarkdown("# Plan\n\nBuy eggs"), "Plan") { null })
+        assertTrue(run("read_file", "path" to "a.docx").text.contains("Buy eggs"))
+        File(folder.root, "b.docx").writeText("not really")
+        assertEquals("not really\n", run("read_file", "path" to "b.docx").text)
+        assertTrue(run("edit_file", "path" to "a.docx", "old_text" to "eggs", "new_text" to "ham").failed)
+    }
+
     @Test fun `stays inside the folder`() {
         val outside = Files.createTempDirectory("outside").toFile()
         File(outside, "secret").writeText("hidden")
