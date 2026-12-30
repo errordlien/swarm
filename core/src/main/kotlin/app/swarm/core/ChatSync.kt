@@ -78,23 +78,32 @@ internal class ChatSync(
         val bytes = wire.read(Wire.MAX_FRAME)
         if (bytes.isEmpty()) return
         val theirs = json.decodeFromString<Conversation>(bytes.decodeToString())
+        if (take(me, theirs) == true) onChanged(setOf(theirs.id))
+    }
+
+    /** Joins their copy of a chat into the one here. True if that changed it, which still has to be saved. Null if a reply is being written in it, so it has to wait. */
+    fun take(me: String, theirs: Conversation): Boolean? {
         // The id becomes a file's name.
-        if (!ID.matches(theirs.id) || theirs.busy) return
-        var changed = false
+        if (!ID.matches(theirs.id) || theirs.busy) return false
+        var changed: Boolean? = false
         state.update { s ->
             changed = false
             val mine = s.chats[theirs.id]
-            if (mine?.busy == true || theirs.gone(s.settings.deleted[theirs.id])) return@update s
+            if (mine?.busy == true) {
+                changed = null
+                return@update s
+            }
+            if (theirs.gone(s.settings.deleted[theirs.id])) return@update s
             val joined = (if (mine == null) theirs else join(mine.shared(me), theirs)).local(me)
             if (joined == mine) return@update s
             changed = true
             s.copy(chats = s.chats + (joined.id to joined))
         }
-        if (changed) onChanged(setOf(theirs.id))
+        return changed
     }
 
     /** Deletes what was deleted elsewhere, except chats that have been added to since. */
-    private suspend fun bury(deleted: Map<String, Set<String>>) {
+    suspend fun bury(deleted: Map<String, Set<String>>) {
         if (deleted.isEmpty()) return
         var gone = emptySet<String>()
         var news = false
@@ -116,7 +125,7 @@ internal class ChatSync(
     private fun notes() = print(json.encodeToString(state.value.settings.notes.sortedBy { it.id }))
 
     /** Joins their projects and notes with the ones here. */
-    private suspend fun adopt(theirs: List<Project>, noted: List<Note>) {
+    suspend fun adopt(theirs: List<Project>, noted: List<Note>) {
         var news = false
         state.update { s ->
             val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { it.reduce(Project::join) }
@@ -133,7 +142,8 @@ internal class ChatSync(
     /** An attached file, if a chat or project uses it. */
     fun file(id: String): ByteArray? = if (id in files()) store.readFile(id) else null
 
-    private fun files() = state.value.chats.values.asSequence().flatMap { it.messages }.flatMap { it.attachments }.plus(state.value.settings.projects.flatMap { it.files }).map { it.id }.toSet()
+    /** The ids of every attached file in use. */
+    fun files() = state.value.chats.values.asSequence().flatMap { it.messages }.flatMap { it.attachments }.plus(state.value.settings.projects.flatMap { it.files }).map { it.id }.toSet()
 
     companion object {
         private const val BUSY = ""
@@ -150,9 +160,9 @@ internal class ChatSync(
         /** Deleted, with nothing in it that the device deleting it hadn't seen. */
         private fun Conversation.gone(deleted: Set<String>?) = deleted != null && messages.all { mark(it) in deleted }
 
-        private fun print(chat: Conversation) = print(json.encodeToString(chat))
+        internal fun print(chat: Conversation) = print(json.encodeToString(chat))
 
-        private fun print(text: String): String =
+        internal fun print(text: String): String =
             MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).take(16).joinToString("") { "%02x".format(it) }
 
         /** The chat as every device would write it: each model with its device's name, and messages in one order. */

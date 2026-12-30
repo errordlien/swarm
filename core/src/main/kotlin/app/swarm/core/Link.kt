@@ -138,7 +138,7 @@ class UnreachableException(cause: Throwable? = null) : ChatException("Can't reac
  */
 internal class Link(private val secret: ByteArray, private val network: Network, private val serve: suspend (String, Wire) -> Unit) {
     /** What other devices know this one by. */
-    val id: String = SecretKey.fromBytes(secret).public().toString()
+    val id: String = idOf(secret)
 
     private val scope = CoroutineScope(SupervisorJob())
     private val opening = Mutex()
@@ -237,6 +237,7 @@ internal class Link(private val secret: ByteArray, private val network: Network,
     companion object {
         private val ALPN = "swarm/1".encodeToByteArray()
         private const val CONNECT_MS = 20_000L
+        fun idOf(secret: ByteArray): String = SecretKey.fromBytes(secret).public().toString()
         fun newSecret(): ByteArray = SecretKey.generate().toBytes()
         fun idIn(ticket: String): String? = runCatching { EndpointTicket.fromString(ticket).endpointAddr().id().toString() }.getOrNull()
     }

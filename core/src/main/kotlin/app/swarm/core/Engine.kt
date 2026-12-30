@@ -269,7 +269,7 @@ internal class Engine(
                         add(entry("assistant", (message.steps.flatMap { step -> listOf(step.text) + step.calls.map { "[Used \"${it.title}\": ${it.result ?: "stopped"}]" } } + message.text).filter { it.isNotBlank() }.joinToString("\n\n")))
                         continue
                     }
-                    message.steps.forEach { step -> addStep(step, sameModel = message.model == work.model) }
+                    message.steps.forEach { step -> addStep(step, sameModel = message.model.let { it?.providerId == work.model.providerId && it.model == work.model.model }) }
                 }
                 if (message.text.isBlank() && message.steps.isNotEmpty() && message !== history.last()) {
                     // Some models won't take a question straight after a tool's answer.

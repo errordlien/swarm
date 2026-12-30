@@ -48,7 +48,7 @@ fun ProjectDialog(shown: Project?, swarm: SwarmController, platform: Platform, o
         AlertDialog(
             onDismissRequest = { deleting = false },
             title = { Text("Delete this project?") },
-            text = { Text("Its instructions and files will be gone, on your linked devices too. Its chats stay, outside any project.") },
+            text = { Text("Its instructions and files will be gone, on your other devices too. Its chats stay, outside any project.") },
             confirmButton = { TextButton({ swarm.deleteProject(project.id); onClose() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         )

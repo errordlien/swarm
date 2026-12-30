@@ -39,6 +39,10 @@ data class HiveCopy(
     val sealed: Boolean = false,
     /** A fingerprint of the stored settings key, to tell if it's replaced. */
     val key: String? = null,
+    /** Whether chats are kept on the person's server too. Null until that's been decided. */
+    val chats: Boolean? = null,
+    /** They gave up on what an older key closed, so chats kept with it can go. */
+    val startedOver: Boolean = false,
     /** Which settings key [seen] goes with. It's known even while the key itself isn't here. */
     val keyId: String? = null,
 )
@@ -107,6 +111,9 @@ internal class SettingsSync(
     private val account: MatrixAccount? get() = secrets[ACCOUNT]?.let { runCatching { Json.decodeFromString<MatrixAccount>(it) }.getOrNull() }
     private val settingsKey: SettingsKey? get() = secrets[KEY]?.let(::bytes64)?.takeIf { it.size == 32 }?.let(::SettingsKey)
     private val copy: HiveCopy? get() = mutable.value.settings.hive
+
+    /** The account and its key, while both are here. */
+    fun session(): Pair<MatrixAccount, SettingsKey>? { return (account ?: return null) to (settingsKey ?: return null) }
 
     private fun edit(change: (HiveCopy) -> HiveCopy) = mutable.update { s -> s.copy(settings = s.settings.copy(hive = s.settings.hive?.let(change))) }
     private fun tell(change: (SyncStatus) -> SyncStatus) = mutable.update { it.copy(sync = change(it.sync)) }
@@ -270,12 +277,14 @@ internal class SettingsSync(
                     ?: throw ChatException("Your settings key is damaged in your account, so Swarm stopped.")
             }
             var stored = matrix.get(account, KEY_TYPE)
+            var fresh = false
             val key = open(stored) ?: run {
                 val had = settingsKey
                 val others = (stored?.get("encrypted") as? JsonObject).orEmpty()
                 if (had == null && others.isNotEmpty() && !startOver) throw KeyReplacedException()
-                val fresh = recovery.encrypt(KEY_TYPE, text64((had ?: SettingsKey(randomBytes(32))).bytes))
-                matrix.put(account, KEY_TYPE, buildJsonObject { putJsonObject("encrypted") { if (had != null) others.forEach { (name, value) -> put(name, value) }; put(id, fresh) } })
+                fresh = had == null && others.isNotEmpty()
+                val sealed = recovery.encrypt(KEY_TYPE, text64((had ?: SettingsKey(randomBytes(32))).bytes))
+                matrix.put(account, KEY_TYPE, buildJsonObject { putJsonObject("encrypted") { if (had != null) others.forEach { (name, value) -> put(name, value) }; put(id, sealed) } })
                 // Another device may be doing the same. Whichever stored last is right for both.
                 delay(2 * second)
                 stored = matrix.get(account, KEY_TYPE)
@@ -287,7 +296,7 @@ internal class SettingsSync(
                     if (this@SettingsSync.account != account) return@withContext
                     secrets[KEY] = text64(key.bytes)
                     // With the same key as before, what was changed here meanwhile still counts.
-                    edit { copy -> (if (copy.keyId == key.id) copy else copy.forgetSealed()).copy(key = fingerprint(stored!!), keyId = key.id) }
+                    edit { copy -> (if (copy.keyId == key.id) copy else copy.forgetSealed()).copy(key = fingerprint(stored!!), keyId = key.id, startedOver = copy.startedOver || fresh) }
                     tell { it.copy(lock = SettingsLock.OPEN) }
                 }
                 host.save()

@@ -67,14 +67,21 @@ data class SwarmState(
     val hosting: Int = 0,
     /** How syncing settings through the Matrix account in [Settings.hive] is going. */
     val sync: SyncStatus = SyncStatus(),
+    val serverChats: ServerChatsStatus = ServerChatsStatus(),
     /** Something to tell the person once. */
     val alert: String? = null,
 ) {
     val open: Conversation? get() = openId?.let(chats::get)
-    val model: ModelRef? get() = (open?.model ?: draftModel ?: settings.model)?.takeIf { ref ->
+    val model: ModelRef? get() = (open?.model ?: draftModel ?: settings.model)?.let(::reachable)?.takeIf { ref ->
         if (ref.device == null) settings.providers.any { it.id == ref.providerId }
         else settings.devices.any { d -> d.id == ref.device && d.offers.any { it.providerId == ref.providerId } }
     }
+    /** Deleting something here deletes it on other devices as well. */
+    val synced: Boolean get() = settings.devices.any { it.chats } || settings.hive?.chats == true
+
+    /** A chat from the server can name a device that isn't linked, like this one before a reinstall. The same provider here does as well. */
+    private fun reachable(ref: ModelRef) = if (ref.device != null && settings.devices.none { it.id == ref.device } && settings.providers.any { it.id == ref.providerId }) ref.copy(device = null) else ref
+
     /** The linked device the picked model runs on, or null for this one. */
     val device: Device? get() = model?.device?.let { id -> settings.devices.firstOrNull { it.id == id } }
     val folder: String? get() = if (openId == null) draftFolder else open?.let { allowed(it.folder, model?.device) }
@@ -125,6 +132,7 @@ class SwarmController(
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()
+    private val serverChats = ServerChats(mutable, sync, store, scope, OkHttpClient(), now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }, second)
     @Volatile private var closing = false
     @Volatile private var keysUnreadable = false
 
@@ -145,6 +153,7 @@ class SwarmController(
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 account.start()
+                serverChats.start()
                 // Even with no devices left, so it ends rather than waiting for good.
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
             }
@@ -443,10 +452,14 @@ class SwarmController(
     fun networkChanged() {
         links.networkChanged()
         account.nudge()
+        serverChats.nudge()
     }
 
     /** For Android: whether Swarm is on screen. */
-    fun showing(on: Boolean) = account.showing(on)
+    fun showing(on: Boolean) {
+        account.showing(on)
+        serverChats.showing(on)
+    }
 
     /** Whether to keep the same chats here and on that device. */
     fun syncChats(device: String, on: Boolean) = links.syncChats(device, on)
@@ -478,12 +491,21 @@ class SwarmController(
             scope.launch { try { action() } catch (e: ChatException) { alert(e.message!!) } }
         }
 
+        private val making = Mutex()
+
+        private suspend fun secret(): ByteArray = making.withLock {
+            // Making a new identity now would write over the saved keys, and strand every linked device.
+            if (keysUnreadable) throw ChatException("Linked devices are off because the saved keys couldn't be read. Restart Swarm.")
+            keys[DEVICE_KEY]?.let { Base64.getDecoder().decode(it) }
+                ?: Link.newSecret().also { keys[DEVICE_KEY] = Base64.getEncoder().encodeToString(it); saveKeys() }
+        }
+
+        /** What other devices know this one as. Doesn't need the network. */
+        suspend fun identity(): String = Link.idOf(secret())
+
         private suspend fun link(): Link = ready.withLock {
             link ?: run {
-                // Making a new identity now would write over the saved keys, and strand every linked device.
-                if (keysUnreadable) throw ChatException("Linked devices are off because the saved keys couldn't be read. Restart Swarm.")
-                val secret = keys[DEVICE_KEY]?.let { Base64.getDecoder().decode(it) }
-                    ?: Link.newSecret().also { keys[DEVICE_KEY] = Base64.getEncoder().encodeToString(it); saveKeys() }
+                val secret = secret()
                 Link(secret, network, ::serve).also { it.start(); link = it }
             }
         }
@@ -621,7 +643,10 @@ class SwarmController(
         }
 
         /** Something in the chats is different, so the other devices should hear. */
-        fun changed() = state.value.settings.devices.forEach { sync(it.id) }
+        fun changed() {
+            state.value.settings.devices.forEach { sync(it.id) }
+            serverChats.poke()
+        }
 
         /** Swaps chats with a device soon. Changes meanwhile go along, or start another round. */
         private fun sync(id: String) {
@@ -672,7 +697,7 @@ class SwarmController(
         }
 
         /** Gets the files that haven't come across yet, before a model is sent them. */
-        suspend fun bring(files: List<Attachment>) = files.filter { !store.hasFile(it.id) }.forEach { find(it.id) }
+        suspend fun bring(files: List<Attachment>) = files.filter { !store.hasFile(it.id) }.forEach { find(it.id) ?: serverChats.find(it.id) }
 
         /** An attached file that hasn't come across yet. */
         suspend fun find(file: String): ByteArray? = state.value.settings.devices.filter { state.value.reached[it.id] == true }.firstNotNullOfOrNull {
@@ -784,7 +809,7 @@ class SwarmController(
         }
     }
 
-    suspend fun file(id: String): ByteArray? = withContext(Dispatchers.IO) { store.readFile(id) } ?: links.find(id)
+    suspend fun file(id: String): ByteArray? = withContext(Dispatchers.IO) { store.readFile(id) } ?: links.find(id) ?: serverChats.find(id)
 
     // Settings
 
@@ -956,6 +981,12 @@ class SwarmController(
         scope.launch { account.signOut() }
     }
 
+    /** Keeps chats, projects and memory on the person's server too, encrypted. What's there already stays when it's turned off. */
+    fun keepChatsOnServer(on: Boolean) {
+        serverChats.turnOn(on)
+        saveSettings()
+    }
+
     fun setTheme(theme: String?) {
         mutable.update { it.copy(settings = it.settings.copy(theme = theme)) }
         saveSettings()
@@ -1045,6 +1076,7 @@ class SwarmController(
         // Anything queued before this has had its turn once the last write is done.
         unsaved.toList().forEach { save(it) }
         links.stop()
+        serverChats.finish()
     }
 
     fun dismissAlert() = mutable.update { it.copy(alert = null) }

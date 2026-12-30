@@ -2,9 +2,11 @@ package app.swarm.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -12,6 +14,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -21,13 +24,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
 import app.swarm.core.Homeserver
 import app.swarm.core.KeyReplacedException
+import app.swarm.core.ServerChatsState
 import app.swarm.core.SettingsLock
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -64,6 +70,21 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
                     FilledTonalButton({ unlocking = true }) { Text("Enter recovery key") }
                 }
                 SettingsLock.NO_RECOVERY -> Text("Providers, tool servers and instructions need a recovery key before they can sync. Set up recovery in Nectar or Element, then come back.", style = body)
+            }
+            val chats = state.serverChats
+            when (chats.state) {
+                ServerChatsState.UNKNOWN -> if (chats.problem != null) Text("Couldn't check for chat storage. ${chats.problem}", style = body, color = MaterialTheme.colorScheme.error)
+                ServerChatsState.UNAVAILABLE -> Text("Your server can't keep chats. That needs the newest Honeycomb.", style = body, color = quiet)
+                ServerChatsState.OFF, ServerChatsState.ON -> {
+                    val on = chats.state == ServerChatsState.ON
+                    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch) { swarm.keepChatsOnServer(it) }, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Keep chats on your server", Modifier.weight(1f))
+                        Switch(on, null)
+                    }
+                    Text("Chats, files, projects and memory survive a reinstall and stay the same on all your devices. They're encrypted before they leave, so only your devices and your recovery key open them. " + if (on) "Turning this off leaves what's there." else "Every chat on this device is added to this account.", style = body, color = quiet)
+                    if (on && chats.problem != null) Text("Chats aren't syncing right now. ${chats.problem}", style = body, color = MaterialTheme.colorScheme.error)
+                    else if (on && chats.limit > 0) Text("${chats.used / 1_000_000} MB of ${chats.limit / 1_000_000} MB used", style = MaterialTheme.typography.bodySmall, color = quiet)
+                }
             }
             TextButton({ leaving = true }) { Text("Sign out") }
         }

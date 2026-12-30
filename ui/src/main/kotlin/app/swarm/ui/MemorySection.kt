@@ -63,7 +63,7 @@ internal fun MemorySection(state: SwarmState, swarm: SwarmController) {
     if (clearing) AlertDialog(
         onDismissRequest = { clearing = false },
         title = { Text("Delete everything Swarm remembers?") },
-        text = { Text("It goes from linked devices that share chats too. Your chats stay.") },
+        text = { Text("It goes from your other devices that share chats too. Your chats stay.") },
         confirmButton = { TextButton({ swarm.deleteNotes(notes.map { it.id }); clearing = false }) { Text("Delete all", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton({ clearing = false }) { Text("Cancel") } },
     )
