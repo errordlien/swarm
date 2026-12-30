@@ -21,7 +21,7 @@ interface Platform {
 
     fun openUrl(url: String)
 
-    /** Asks where to keep a file, and writes it there. Throws a ChatException if that fails. */
+    /** Asks where to keep a file, and writes it there, even if whoever asked has gone by then. Throws a ChatException if that fails while they're still waiting. */
     suspend fun saveFile(name: String, bytes: ByteArray)
 
     /** Whether [Page] works. If not, [openPage] does. */

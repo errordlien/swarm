@@ -51,8 +51,11 @@ import app.swarm.core.boxedPage
 import app.swarm.core.fileName
 import kotlinx.coroutines.launch
 
-/** Which one is open. A null [version] follows the newest. */
-data class OpenArtifact(val key: String, val version: Int? = null)
+/** Which one is open, by where a version of it was written. With [newest], it moves on to later versions. */
+data class OpenArtifact(val spot: String, val newest: Boolean = true)
+
+/** Which version to show, or null if [open] is something else. */
+fun Artifact.at(open: OpenArtifact): Int? = versions.indexOfFirst { it.spot == open.spot }.takeIf { it >= 0 }?.let { if (open.newest) versions.lastIndex else it }
 
 /** Stands in for the code in a reply. */
 @Composable
@@ -74,13 +77,15 @@ fun ArtifactCard(block: Block.Code, onOpen: () -> Unit) {
 }
 
 @Composable
-fun ArtifactPanel(artifact: Artifact, at: Int?, platform: Platform, onVersion: (Int?) -> Unit, onClose: () -> Unit) {
+fun ArtifactPanel(artifact: Artifact, open: OpenArtifact, platform: Platform, onOpen: (OpenArtifact?) -> Unit) {
     val scope = rememberCoroutineScope()
     val last = artifact.versions.lastIndex
-    val index = (at ?: last).coerceIn(0, last)
+    val index = artifact.at(open) ?: last
+    fun go(to: Int) = onOpen(OpenArtifact(artifact.versions[to].spot, newest = to == last))
     val version = artifact.versions[index]
-    var code by remember(artifact.key) { mutableStateOf(false) }
-    var problem by remember(artifact.key) { mutableStateOf<String?>(null) }
+    val first = artifact.versions.first().spot
+    var code by remember(first) { mutableStateOf(false) }
+    var problem by remember(first) { mutableStateOf<String?>(null) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -92,7 +97,7 @@ fun ArtifactPanel(artifact: Artifact, at: Int?, platform: Platform, onVersion: (
                     try { platform.saveFile(artifact.fileName(), version.code.encodeToByteArray()) } catch (e: ChatException) { problem = e.message }
                 }
             }) { Icon(Icons.Outlined.SaveAlt, "Save as a file") }
-            IconButton(onClose) { Icon(Icons.Outlined.Close, "Close") }
+            IconButton({ onOpen(null) }) { Icon(Icons.Outlined.Close, "Close") }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (artifact.kind != ArtifactKind.CODE) {
@@ -101,9 +106,9 @@ fun ArtifactPanel(artifact: Artifact, at: Int?, platform: Platform, onVersion: (
             }
             Box(Modifier.weight(1f))
             if (last > 0) {
-                IconButton({ onVersion(index - 1) }, enabled = index > 0) { Icon(Icons.Outlined.ChevronLeft, "Earlier version") }
+                IconButton({ go(index - 1) }, enabled = index > 0) { Icon(Icons.Outlined.ChevronLeft, "Earlier version") }
                 Text("${index + 1}/${last + 1}", style = MaterialTheme.typography.labelMedium)
-                IconButton({ onVersion((index + 1).takeIf { it < last }) }, enabled = index < last) { Icon(Icons.Outlined.ChevronRight, "Later version") }
+                IconButton({ go(index + 1) }, enabled = index < last) { Icon(Icons.Outlined.ChevronRight, "Later version") }
             }
         }
         problem?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
@@ -128,7 +133,7 @@ fun ArtifactPanel(artifact: Artifact, at: Int?, platform: Platform, onVersion: (
                         problem = null
                         scope.launch { try { platform.openPage(page) } catch (e: ChatException) { problem = e.message } }
                     }) { Text("Open in your browser") }
-                    Text("It runs boxed in. It can't see your files or go online, except to load common code libraries.", color = quiet, style = MaterialTheme.typography.bodySmall)
+                    Text("It can't see your chats, keys or files, and is kept from going online except for common code libraries.", color = quiet, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

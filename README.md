@@ -37,8 +37,10 @@ that changes something.
 
 When a model writes a web page, drawing, document or longer code, it shows as a
 card in the chat. Open it to read, run, copy or save it, and to go back to
-earlier versions. Pages run boxed in: they can't see your files or go online,
-except to load libraries from cdnjs. On Windows they open in your browser.
+earlier versions. Pages can't see your chats, keys or files, and are kept from
+going online except to load libraries from cdnjs. Browsers have no airtight way
+to do that last part, so treat a page's own contents as you would on any web
+page. On Windows they open in your browser.
 
 ## Linking devices
 

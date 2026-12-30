@@ -9,6 +9,7 @@ import app.swarm.core.SwarmController
 import app.swarm.ui.PickedFile
 import app.swarm.ui.Platform
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import java.awt.Desktop
@@ -59,7 +60,7 @@ class DesktopPlatform : Platform {
         val file = dialog.files.firstOrNull()
         dialog.dispose()
         if (file == null) return
-        withContext(Dispatchers.IO) {
+        withContext(NonCancellable + Dispatchers.IO) {
             try { file.writeBytes(bytes) } catch (e: java.io.IOException) { throw ChatException("Couldn't save \"${file.name}\" there.", e) }
         }
     }

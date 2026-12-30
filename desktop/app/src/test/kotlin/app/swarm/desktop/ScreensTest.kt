@@ -23,6 +23,7 @@ import app.swarm.core.SwarmController
 import app.swarm.core.artifacts
 import app.swarm.core.ToolCall
 import app.swarm.ui.ArtifactPanel
+import app.swarm.ui.OpenArtifact
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
@@ -146,7 +147,7 @@ class ScreensTest {
         ChatStore(folder.root).saveChat(Conversation("made", "Quotes", 1, 1, messages, "d"))
         draw("cards-phone", 400, 860, dark = true, open = "made")
         val (quotes, page) = artifacts(messages)
-        draw("artifact-document", 620, 700, dark = false, open = null) { ArtifactPanel(quotes, null, DesktopPlatform(), {}) {} }
-        draw("artifact-page", 620, 700, dark = true, open = null) { ArtifactPanel(page, 0, DesktopPlatform(), {}) {} }
+        draw("artifact-document", 620, 700, dark = false, open = null) { ArtifactPanel(quotes, OpenArtifact(quotes.versions.last().spot), DesktopPlatform()) {} }
+        draw("artifact-page", 620, 700, dark = true, open = null) { ArtifactPanel(page, OpenArtifact(page.versions.first().spot, newest = false), DesktopPlatform()) {} }
     }
 }

@@ -11,21 +11,35 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.swarm.BuildConfig
 import app.swarm.core.ChatException
@@ -35,16 +49,22 @@ import app.swarm.ui.Platform
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 
 class MainActivity : ComponentActivity(), Platform {
     private var waiting: CompletableDeferred<List<Uri>>? = null
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { waiting?.complete(it) }
 
-    private var saving: CompletableDeferred<Uri?>? = null
-    private val saver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { saving?.complete(it) }
+    private val saver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) keep(uri) else toSave.delete() }
+
+    /** What's being saved. Android may close Swarm while the person picks a place, so it waits in a file. */
+    private val toSave get() = File(cacheDir, "to-save")
 
     override val version: String = BuildConfig.VERSION_NAME
     override val isDesktop = false
@@ -139,18 +159,27 @@ class MainActivity : ComponentActivity(), Platform {
     }
 
     override suspend fun saveFile(name: String, bytes: ByteArray) {
-        val result = CompletableDeferred<Uri?>().also { saving = it }
         try {
+            withContext(Dispatchers.IO) { toSave.writeBytes(bytes) }
             saver.launch(name)
         } catch (e: ActivityNotFoundException) {
             throw ChatException("This device has nowhere to save files.", e)
+        } catch (e: IOException) {
+            throw ChatException("Couldn't save \"$name\". This device may be out of space.", e)
         }
-        val uri = result.await() ?: return
-        withContext(Dispatchers.IO) {
-            try {
-                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
-            } catch (e: Exception) {
-                throw ChatException("Couldn't save \"$name\" there.", e)
+    }
+
+    private fun keep(uri: Uri) {
+        val app = applicationContext
+        val from = toSave
+        // Not tied to this screen, which may be gone before it's written.
+        CoroutineScope(Dispatchers.IO).launch {
+            val saved = runCatching { app.contentResolver.openOutputStream(uri, "wt")!!.use { out -> from.inputStream().use { it.copyTo(out) } } }.isSuccess
+            from.delete()
+            if (!saved) {
+                // It was made, empty, when the place was picked.
+                runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
+                withContext(Dispatchers.Main) { Toast.makeText(app, "Couldn't save the file there", Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -160,23 +189,41 @@ class MainActivity : ComponentActivity(), Platform {
     // The page is boxed in by its own wrapper, and nothing of the app's is offered to it.
     @SuppressLint("SetJavaScriptEnabled")
     @Composable
-    override fun Page(html: String, modifier: Modifier) = AndroidView(
-        factory = { context ->
-            WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-                    // A page that uses too much memory only takes itself down.
-                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail) = true.also { (view.parent as? ViewGroup)?.removeView(view); view.destroy() }
-                }
+    override fun Page(html: String, modifier: Modifier) {
+        var crashed by remember(html) { mutableStateOf(false) }
+        if (crashed) {
+            Column(modifier.padding(24.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+                Text("This page stopped working. It may need more memory than there is.")
+                Button({ crashed = false }) { Text("Try again") }
             }
-        },
-        modifier = modifier,
-        update = { view -> if (view.tag != html) { view.tag = html; view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null) } },
-        onRelease = { it.destroy() },
-    )
+            return
+        }
+        // Each version gets a view of its own, so a broken one can't spoil the next.
+        key(html) {
+            AndroidView(
+                factory = { context ->
+                    WebView(context).apply {
+                        settings.javaScriptEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        // Without one, alert() and confirm() do nothing.
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                            // Saying it's handled keeps Swarm itself from closing.
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                crashed = true
+                                return true
+                            }
+                        }
+                        loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                    }
+                },
+                modifier = modifier,
+                onRelease = { it.destroy() },
+            )
+        }
+    }
 
     override suspend fun openPage(html: String) = Unit
 

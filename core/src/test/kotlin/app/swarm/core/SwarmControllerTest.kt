@@ -156,6 +156,18 @@ class SwarmControllerTest {
         assertFalse("\"tools\"" in server.takeRequest().body!!.utf8())
     }
 
+    @Test fun `puts instructions in the first question for models that take no others`() = runBlocking {
+        server.enqueue(MockResponse(code = 500, body = "{\"error\":{\"message\":\"Jinja Exception: System role not supported\"}}"))
+        repeat(2) { server.enqueue(sse("plain")) }
+        swarm.send("Hi")
+        assertEquals("plain" to MessageState.DONE, swarm.settled().open!!.path().last().let { it.text to it.state })
+        swarm.send("Again")
+        swarm.settled()
+        val sent = List(3) { server.takeRequest().body!!.utf8() }
+        assertEquals(listOf(true, false, false), sent.map { "\"role\":\"system\"" in it })
+        assertTrue(sent.drop(1).all { "file name" in it && "\\n\\nHi\"" in it })
+    }
+
     private fun rpc(result: String) = MockResponse(body = "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":$result}")
     /** Answers with the request's own id, as a real server does. */
     private fun toolServer(answer: (method: String, okhttp3.Headers) -> MockResponse) = MockWebServer().apply {

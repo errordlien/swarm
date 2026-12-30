@@ -81,7 +81,6 @@ import androidx.compose.ui.unit.dp
 import app.swarm.core.Attachment
 import app.swarm.core.AttachmentKind
 import app.swarm.core.CallState
-import app.swarm.core.Block
 import app.swarm.core.ChatException
 import app.swarm.core.Conversation
 import app.swarm.core.Device
@@ -93,6 +92,7 @@ import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.artifacts
+import app.swarm.core.spot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,21 +102,19 @@ private val ReadingWidth = 780.dp
 class Draft(val text: String = "", val files: List<Attachment> = emptyList())
 
 @Composable
-fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, onMenu: (() -> Unit)?, onSettings: () -> Unit) {
+fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: () -> Unit) {
     val place = state.openId.orEmpty()
     val draft = drafts[place] ?: Draft()
     val chat = state.open
-    var open by remember(place) { mutableStateOf<OpenArtifact?>(null) }
-    val made = open?.let { now -> remember(chat) { artifacts(chat?.path().orEmpty()) }.firstOrNull { it.key == now.key } }
-    platform.OnBack(made != null) { open = null }
-    fun show(message: Message, block: Block.Code) {
-        for (artifact in artifacts(chat?.path().orEmpty())) {
-            val at = artifact.versions.indexOfLast { it.messageId == message.id && it.code == block.code }
-            if (at >= 0) { open = OpenArtifact(artifact.key, at.takeIf { it < artifact.versions.lastIndex }); return }
-        }
+    val made = open?.let { now -> remember(chat) { artifacts(chat?.path().orEmpty()) }.firstOrNull { it.at(now) != null } }
+    platform.OnBack(made != null) { onOpen(null) }
+    LaunchedEffect(open != null && made == null) { if (open != null && made == null) onOpen(null) }
+    fun show(spot: String) {
+        val newest = artifacts(chat?.path().orEmpty()).any { it.versions.last().spot == spot }
+        onOpen(OpenArtifact(spot, newest))
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val panel: @Composable () -> Unit = { made?.let { ArtifactPanel(it, open?.version, platform, { v -> open = OpenArtifact(it.key, v) }) { open = null } } }
+        val panel: @Composable () -> Unit = { if (made != null && open != null) ArtifactPanel(made, open, platform, onOpen) }
         val beside = maxWidth >= 800.dp
         // On a phone it covers the chat, which stays where it was underneath.
         Row(Modifier.fillMaxSize()) {
@@ -169,7 +167,7 @@ private fun Welcome(onSettings: () -> Unit) {
 }
 
 @Composable
-private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (Message, Block.Code) -> Unit) {
+private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (String) -> Unit) {
     val path = remember(chat) { chat.path() }
     val list = rememberLazyListState()
     // Follow the reply as it's written, until the person scrolls up to read.
@@ -192,7 +190,7 @@ private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmControll
         items(path, key = { it.id }) { message ->
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
                 if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
-                else Reply(chat, message, state, swarm, platform) { onOpen(message, it) }
+                else Reply(chat, message, state, swarm, platform, onOpen)
             }
         }
         item(key = "end") { Spacer(Modifier.size(1.dp)) }
@@ -232,13 +230,13 @@ private fun UserMessage(chat: Conversation, message: Message, busy: Boolean, swa
 }
 
 @Composable
-private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (Block.Code) -> Unit) {
+private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (String) -> Unit) {
     val busy = state.replying
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val streaming = message.state == MessageState.STREAMING
         message.steps.forEachIndexed { at, step ->
             if (step.reasoning.isNotBlank()) Thinking(step.reasoning, false)
-            if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform, onOpen = onOpen) }
+            if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform) { onOpen(spot(message.id, at, it)) } }
             step.calls.forEachIndexed { i, call -> ToolView(call) { swarm.answer(message, at, i, it) } }
         }
         // While a tool runs or waits for an answer, that's what's being waited for.
@@ -250,7 +248,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
                 Text("Waiting for ${writer(message, state)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform, onOpen = onOpen) }
+        if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform) { onOpen(spot(message.id, message.steps.size, it)) } }
         message.notice?.let {
             val failed = message.state == MessageState.FAILED
             Text(

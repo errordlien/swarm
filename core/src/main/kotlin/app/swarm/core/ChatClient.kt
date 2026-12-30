@@ -27,6 +27,9 @@ class NoModelListException : ChatException("Something answered, but it didn't li
 /** The provider turned the tools down. When [certain], the model has none at all. */
 class NoToolsException(message: String, val certain: Boolean) : ChatException(message)
 
+/** The model takes nothing but questions and answers, so what it's told ahead has to go in the first question. */
+class NoSystemException(message: String) : ChatException(message)
+
 sealed interface ChatEvent {
     data class Text(val text: String) : ChatEvent
     data class Reasoning(val text: String, val field: String? = null) : ChatEvent
@@ -141,6 +144,7 @@ class ChatClient(
 
     private fun failure(response: Response, withTools: Boolean): ChatException {
         val detail = runCatching { parse(response.peekBody(MAX_ERROR_BYTES).string()) as? JsonObject }.getOrNull()?.let(::errorMessage)
+        if (response.code in setOf(400, 404, 422, 500, 501) && detail != null && NO_SYSTEM.containsMatchIn(detail)) throw NoSystemException(detail)
         // Ollama and others say no to the whole request when a model has no tools.
         if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && TOOLS.containsMatchIn(detail)) {
             throw NoToolsException(detail, certain = NO_TOOLS.containsMatchIn(detail))
@@ -160,6 +164,8 @@ class ChatClient(
         const val MAX_ERROR_BYTES = 64L * 1024
         val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)
         val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
+        // Gemma's, OpenAI's early reasoning models' and Mistral's older templates' ways of saying it.
+        val NO_SYSTEM = Regex("system (role|message|prompt|instruction)s? (is |are )?(not|n't) (currently )?(supported|allowed|enabled)|(not|n't) support[a-z]* .{0,40}['\"]?system['\"]?( role| message| prompt|['\"])|only user and assistant roles", RegexOption.IGNORE_CASE)
         val SSE_FIELD = Regex("^(event|id|retry):")
     }
 }
