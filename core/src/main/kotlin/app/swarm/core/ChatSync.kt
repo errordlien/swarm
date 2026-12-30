@@ -22,16 +22,17 @@ internal class ChatSync(
 
     /** Asks the device at the other end of [wire] to compare. [me] is this device. Stops once chats aren't [shared] any more. */
     suspend fun ask(me: String, wire: Wire, shared: () -> Boolean) {
-        wire.send(Ask.Compare(overview(me)))
+        wire.send(Ask.Compare(overview(me), projects()))
         val told = when (val answer = wire.told()) {
             is Told.Differ -> answer
             is Told.No -> throw ChatException(answer.reason)
             else -> throw ChatException("That device gave an odd answer.")
         }
         bury(told.deleted)
+        adopt(told.projects)
         repeat(told.coming.size) { check(shared); receive(me, wire) }
         told.want.forEach { check(shared); send(me, it, wire) }
-        wire.send(Ask.Buried(buried(told.coming)))
+        wire.send(Ask.Buried(buried(told.coming), if (told.sameProjects) emptyList() else state.value.settings.projects))
         wire.end()
         wire.told()
     }
@@ -42,10 +43,11 @@ internal class ChatSync(
         fun differs(id: String) = mine[id] != ask.chats[id] && mine[id] != BUSY && ask.chats[id] != BUSY
         val coming = mine.keys.filter(::differs)
         val want = ask.chats.keys.filter(::differs)
-        wire.send(Told.Differ(want, coming, gone))
+        val same = ask.projects == projects()
+        wire.send(Told.Differ(want, coming, gone, if (same) emptyList() else state.value.settings.projects, same))
         coming.forEach { check(shared); send(me, it, wire) }
         repeat(want.size) { check(shared); receive(me, wire) }
-        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats) }
+        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats); adopt(it.projects) }
         wire.send(Told.Ok)
     }
 
@@ -107,13 +109,26 @@ internal class ChatSync(
         if (news) onChanged(gone)
     }
 
+    private fun projects() = print(json.encodeToString(state.value.settings.projects.sortedBy { it.id }))
+
+    /** Joins their projects with the ones here. */
+    private suspend fun adopt(theirs: List<Project>) {
+        var news = false
+        state.update { s ->
+            val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { it.reduce(Project::join) }
+            news = joined != s.settings.projects
+            if (news) s.copy(settings = s.settings.copy(projects = joined)) else s
+        }
+        if (news) onChanged(emptySet())
+    }
+
     /** Attached files the chats mention that aren't on this device. */
     fun missingFiles(): Set<String> = files().filterTo(HashSet()) { !store.hasFile(it) }
 
-    /** An attached file, if one of the chats uses it. */
+    /** An attached file, if a chat or project uses it. */
     fun file(id: String): ByteArray? = if (id in files()) store.readFile(id) else null
 
-    private fun files() = state.value.chats.values.asSequence().flatMap { it.messages }.flatMap { it.attachments }.map { it.id }.toSet()
+    private fun files() = state.value.chats.values.asSequence().flatMap { it.messages }.flatMap { it.attachments }.plus(state.value.settings.projects.flatMap { it.files }).map { it.id }.toSet()
 
     companion object {
         private const val BUSY = ""
@@ -130,8 +145,10 @@ internal class ChatSync(
         /** Deleted, with nothing in it that the device deleting it hadn't seen. */
         private fun Conversation.gone(deleted: Set<String>?) = deleted != null && messages.all { mark(it) in deleted }
 
-        private fun print(chat: Conversation): String =
-            MessageDigest.getInstance("SHA-256").digest(json.encodeToString(chat).encodeToByteArray()).take(16).joinToString("") { "%02x".format(it) }
+        private fun print(chat: Conversation) = print(json.encodeToString(chat))
+
+        private fun print(text: String): String =
+            MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).take(16).joinToString("") { "%02x".format(it) }
 
         /** The chat as every device would write it: each model with its device's name, and messages in one order. */
         internal fun Conversation.shared(me: String): Conversation {
@@ -145,7 +162,7 @@ internal class ChatSync(
             return copy(model = model?.here(), messages = messages.map { it.copy(model = it.model?.here()) })
         }
 
-        /** Every message from both. The title comes from the last rename, and the model, folder and version shown from the last change to those. */
+        /** Every message from both. The title comes from the last rename, the project from the last move, and the model, folder and version shown from the last change to those. */
         internal fun join(a: Conversation, b: Conversation): Conversation {
             if (a == b) return a
             val newest = if (a.changed != b.changed) maxOf(a, b, compareBy { it.changed }) else maxOf(a, b, compareBy { json.encodeToString(it) })
@@ -153,7 +170,8 @@ internal class ChatSync(
             val messages = (a.messages + b.messages).groupBy { it.id }.values
                 // The same message only differs if something went wrong. Any choice will do, if both make it.
                 .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxBy { m -> json.encodeToString(m) } } }
-            return newest.copy(title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt))
+            val placed = if (a.projectAt != b.projectAt) maxOf(a, b, compareBy { it.projectAt }) else newest
+            return newest.copy(projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt))
         }
     }
 }

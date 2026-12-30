@@ -105,7 +105,7 @@ class ChatStore(private val dir: File) {
 
     /** Deletes attached files that no chat uses any more, unless a chat that's been set aside might. */
     fun pruneFiles(used: Set<String>) {
-        if (unreadable > 0 || chats.listFiles().orEmpty().any { it.name.endsWith(".unreadable") }) return
+        if (unreadable > 0 || File(settingsFile.path + ".unreadable").exists() || chats.listFiles().orEmpty().any { it.name.endsWith(".unreadable") }) return
         files.listFiles().orEmpty().filter { it.name !in used }.forEach { it.delete() }
     }
 

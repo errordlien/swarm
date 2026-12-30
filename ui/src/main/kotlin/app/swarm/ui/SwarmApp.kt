@@ -21,10 +21,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Topic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Conversation
+import app.swarm.core.Project
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.searchChats
@@ -97,7 +101,7 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 return@BoxWithConstraints
             }
             val sidebar: @Composable () -> Unit = {
-                Sidebar(state, swarm, onSettings = { settings = true; scope.launch { drawer.close() } }, onOpened = { settings = false; scope.launch { drawer.close() } })
+                Sidebar(state, swarm, platform, onSettings = { settings = true; scope.launch { drawer.close() } }, onOpened = { settings = false; scope.launch { drawer.close() } })
             }
             val content: @Composable () -> Unit = {
                 if (settings) {
@@ -128,44 +132,71 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
 }
 
 @Composable
-private fun Sidebar(state: SwarmState, swarm: SwarmController, onSettings: () -> Unit, onOpened: () -> Unit) {
+private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platform, onSettings: () -> Unit, onOpened: () -> Unit) {
     var query by remember { mutableStateOf("") }
-    val hits = remember(state.chats, query) { searchChats(state.chats.values.toList(), query) }
+    val project = state.project
+    val hits = remember(state.chats, project?.id, query) { searchChats(state.list, query) }
+    var editing by remember(project?.id) { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Swarm", Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             IconButton(onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
+        }
+        if (project != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ swarm.openProject(null) }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "All chats") }
+            Text(project.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            IconButton({ editing = true }) { Icon(Icons.Outlined.Edit, "Edit project") }
         }
         FilledTonalButton({ swarm.open(null); onOpened() }, Modifier.fillMaxWidth()) {
             Icon(Icons.Outlined.Add, null)
             Text("New chat", Modifier.padding(start = 8.dp))
         }
         OutlinedTextField(
-            query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search chats") },
+            query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(if (project == null) "Search chats" else "Search this project") },
             leadingIcon = { Icon(Icons.Outlined.Search, null) }, shape = RoundedCornerShape(24.dp),
         )
         val synced = state.settings.devices.any { it.chats }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (query.isBlank()) {
+                if (project == null) {
+                    items(state.projects, key = { it.id }) { ProjectRow(it) { swarm.openProject(it.id) } }
+                    item(key = "new project") {
+                        TextButton({ adding = true }) { Icon(Icons.Outlined.Add, null); Text("New project", Modifier.padding(start = 8.dp)) }
+                    }
+                } else if (state.list.isEmpty()) {
+                    item(key = "empty") { Text("No chats here yet", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
                 items(state.list, key = { it.id }) { chat ->
-                    ChatRow(chat, chat.id == state.openId, null, synced, swarm) { swarm.open(chat.id); onOpened() }
+                    ChatRow(chat, chat.id == state.openId, null, synced, state.projects, swarm) { swarm.open(chat.id); onOpened() }
                 }
             } else {
                 if (hits.isEmpty()) item { Text("Nothing found", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(hits, key = { it.chat.id }) { hit ->
-                    ChatRow(hit.chat, hit.chat.id == state.openId, hit.snippet, synced, swarm) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
+                    ChatRow(hit.chat, hit.chat.id == state.openId, hit.snippet, synced, state.projects, swarm) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
                 }
             }
         }
+    }
+    if (adding) ProjectDialog(null, swarm, platform) { adding = false }
+    if (editing && project != null) ProjectDialog(project, swarm, platform) { editing = false }
+}
+
+@Composable
+private fun ProjectRow(project: Project, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Topic, null, tint = MaterialTheme.colorScheme.primary)
+        Text(project.name, Modifier.padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, swarm: SwarmController, onClick: () -> Unit) {
+private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
@@ -180,10 +211,12 @@ private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, syn
             IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "Options for ${chat.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Rename") }, { menu = false; renaming = true })
+                if (projects.isNotEmpty()) DropdownMenuItem({ Text("Move to a project") }, { menu = false; moving = true })
                 DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = true })
             }
         }
     }
+    if (moving) MoveDialog(chat, projects, swarm) { moving = false }
     if (renaming) {
         var title by remember { mutableStateOf(chat.title) }
         AlertDialog(

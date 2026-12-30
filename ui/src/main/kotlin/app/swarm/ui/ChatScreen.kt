@@ -104,7 +104,11 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
-            Text(chat?.title ?: "New chat", Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(chat?.title ?: "New chat", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                val project = if (chat == null) state.project else state.project(chat.projectId)
+                if (project != null) Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {

@@ -125,6 +125,10 @@ data class Conversation(
     val model: ModelRef? = null,
     /** The folder the AI may work in, on the device its model runs on. */
     val folder: String? = null,
+    /** The [Project] it's in. One that's been deleted counts as none. */
+    val projectId: String? = null,
+    /** When it was last moved in or out of a project. */
+    val projectAt: Long = 0,
     /** When the version shown, model or folder last changed. See [changed]. */
     val changedAt: Long = 0,
     /** When the person last renamed it. */
@@ -168,6 +172,58 @@ data class Conversation(
         copy(messages = messages.map { if (it.id == message.id) message else it })
 }
 
+/** Chats that go together, with instructions and files every one of them gets. */
+@Serializable
+data class Project(
+    val id: String = newId(),
+    val name: String,
+    val instructions: String = "",
+    /** Text only. */
+    val files: List<Attachment> = emptyList(),
+    /** When each part last changed, so changes made on two devices can be joined. */
+    val namedAt: Long = 0,
+    val instructedAt: Long = 0,
+    /** By file, when it was last added or taken out. */
+    val filesAt: Map<String, Long> = emptyMap(),
+    /** Only kept so that linked devices delete it too. */
+    val deleted: Boolean = false,
+) {
+    /** This project with only what the person changed between [before] and [after]. */
+    fun changed(before: Project?, after: Project, now: Long): Project {
+        val old = before?.files.orEmpty()
+        val added = after.files - old.toSet()
+        val removed = old - after.files.toSet()
+        val gone = removed.map { it.id }.toSet()
+        fun later(than: Long) = maxOf(now, than + 1)
+        return copy(
+            name = if (after.name != before?.name) after.name.trim() else name,
+            namedAt = if (after.name != before?.name) later(namedAt) else namedAt,
+            instructions = if (after.instructions != before?.instructions) after.instructions else instructions,
+            instructedAt = if (after.instructions != before?.instructions) later(instructedAt) else instructedAt,
+            files = (files.filter { it.id !in gone } + added).distinctBy { it.id },
+            // In order, so both devices write it the same.
+            filesAt = (filesAt + (added + removed).associate { it.id to later(filesAt[it.id] ?: 0) }).toSortedMap(),
+        )
+    }
+
+    /** Two devices' copies as one, the same whichever way round. */
+    fun join(other: Project): Project {
+        if (this == other) return this
+        if (deleted || other.deleted) return Project(id, "", deleted = true)
+        fun pick(a: Pair<Long, String>, b: Pair<Long, String>) = maxOf(a, b, compareBy({ it.first }, { it.second }))
+        val (namedAt, name) = pick(namedAt to name, other.namedAt to other.name)
+        val (instructedAt, instructions) = pick(instructedAt to instructions, other.instructedAt to other.instructions)
+        val files = (files + other.files).sortedWith(compareBy({ it.name }, { it.id }, { it.mime })).distinctBy { it.id }.filter { file ->
+            val here = filesAt[file.id] ?: 0
+            val there = other.filesAt[file.id] ?: 0
+            // In the copy that last had a say about it.
+            (here >= there && this.files.any { it.id == file.id }) || (there >= here && other.files.any { it.id == file.id })
+        }
+        val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt)
+    }
+}
+
 @Serializable
 data class Settings(
     val providers: List<Provider> = emptyList(),
@@ -193,6 +249,7 @@ data class Settings(
      * devices delete them too, unless theirs has a message that isn't here.
      */
     val deleted: Map<String, Set<String>> = emptyMap(),
+    val projects: List<Project> = emptyList(),
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
 )

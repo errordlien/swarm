@@ -29,4 +29,25 @@ class ChatSyncTest {
         val b = a.copy(title = "Two", messages = listOf(message("a", null, 1, "x").copy(text = "2")))
         assertEquals(join(a.shared("x"), b.shared("y")), join(b.shared("y"), a.shared("x")))
     }
+
+    @Test fun `joins changes to a project made on two devices`() {
+        fun file(name: String) = Attachment(name, name, "text/plain", 1, AttachmentKind.TEXT)
+        val start = Project("p", "").changed(null, Project("p", "Garden", "Old", listOf(file("a"), file("b"))), 1)
+        val phone = start.changed(start, start.copy(files = listOf(file("b"), file("c"))), 5)
+        // Opened before the other's changes came in, so only its own count.
+        val pc = start.changed(start, start.copy(name = "Yard", instructions = "New", files = start.files + file("d")), 3)
+        val joined = phone.join(pc)
+        assertEquals(joined, pc.join(phone))
+        assertEquals(joined, joined.join(phone))
+        assertEquals(listOf("Yard", "New", "b", "c", "d"), listOf(joined.name, joined.instructions) + joined.files.map { it.id })
+        assertEquals(true, joined.join(Project("p", "", deleted = true)).deleted)
+    }
+
+    @Test fun `keeps a chat in its project`() {
+        val base = Conversation("c", "T", 1, 5, listOf(message("a", null, 1, "x")), "a")
+        val moved = base.copy(projectId = "p", projectAt = 6)
+        val later = base.copy(updatedAt = 10)
+        assertEquals("p", join(moved, later).projectId)
+        assertEquals("p", join(later, moved).projectId)
+    }
 }

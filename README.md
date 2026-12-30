@@ -5,8 +5,9 @@ at home or in the cloud. Later, your devices will pair up and share the work of
 running models.
 
 **Early days.** Swarm can chat, stream, edit, retry, keep every version, search,
-take pictures and text files, use tools, link your devices and keep the same chats
-on each. Projects, artifacts and pooling aren't built yet.
+take pictures and text files, use tools, group chats into projects with their own
+instructions and files, link your devices and keep the same chats on each.
+Artifacts and pooling aren't built yet.
 
 ## Connecting a model
 

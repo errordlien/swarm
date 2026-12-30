@@ -51,6 +51,8 @@ data class SwarmState(
     val draftModel: ModelRef? = null,
     /** The folder picked for a new chat. */
     val draftFolder: String? = null,
+    /** The project being looked at. New chats go in it. */
+    val projectId: String? = null,
     /** Linked devices that answered, or didn't, last time they were tried. */
     val reached: Map<String, Boolean> = emptyMap(),
     /** This device's code to link another, while one is being shown. */
@@ -77,7 +79,12 @@ data class SwarmState(
         else settings.devices.any { d -> d.id == device && it in d.folders }
     }
 
-    val list: List<Conversation> get() = chats.values.sortedByDescending { it.updatedAt }
+    val projects: List<Project> get() = settings.projects.filter { !it.deleted }.sortedBy { it.name.lowercase() }
+    /** The project on screen, if any. */
+    val project: Project? get() = project(projectId)
+    fun project(id: String?): Project? = id?.let { projects.firstOrNull { p -> p.id == it } }
+    /** Chats in the project on screen, or all of them. */
+    val list: List<Conversation> get() = project.let { p -> chats.values.filter { p == null || it.projectId == p.id } }.sortedByDescending { it.updatedAt }
     val replying: Boolean get() = open?.messages?.any { it.state == MessageState.STREAMING } == true
 }
 
@@ -122,7 +129,7 @@ class SwarmController(
                 runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
-                runCatching { store.pruneFiles(chats.flatMap { c -> c.messages.flatMap { m -> m.attachments.map { it.id } } }.toSet()) }
+                runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 // Even with no devices left, so it ends rather than waiting for good.
@@ -143,6 +150,57 @@ class SwarmController(
     fun rename(id: String, title: String) {
         val clean = title.trim().ifEmpty { return }
         change(id) { it.copy(title = clean, titledAt = maxOf(now(), it.titledAt + 1)) }
+    }
+
+    // Projects
+
+    /** Shows one project, or with null, everything. Starts a new chat there. */
+    fun openProject(id: String?) = mutable.update { it.copy(projectId = id, openId = null, draftModel = null, draftFolder = null) }
+
+    fun moveChat(id: String, projectId: String?) = change(id) { it.copy(projectId = projectId, projectAt = maxOf(now(), it.projectAt + 1)) }
+
+    /** Adds a project, or with [before], makes the same changes to it that turned [before] into [after]. */
+    fun saveProject(after: Project, before: Project? = null) {
+        if (before != null && state.value.project(before.id) == null) { alert("That project was deleted on another device."); return }
+        mutable.update { s ->
+            val here = s.settings.projects.firstOrNull { it.id == after.id }
+            s.copy(settings = s.settings.copy(projects = s.settings.projects - setOfNotNull(here) + (here ?: Project(after.id, "")).changed(before, after, now())))
+        }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Its chats stay, outside any project. */
+    fun deleteProject(id: String) {
+        mutable.update { s ->
+            s.copy(projectId = s.projectId?.takeIf { it != id }, settings = s.settings.copy(projects = s.settings.projects.map { if (it.id == id) Project(id, "", deleted = true) else it }))
+        }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Keeps a picked file for [project], or throws a [ChatException] saying why it can't go in. */
+    suspend fun attachTo(project: Project, name: String, mime: String?, bytes: ByteArray): Attachment {
+        if (imageType(bytes) != null) throw ChatException("\"$name\" is a picture. Projects take text and code for now.")
+        val file = attach(name, mime, bytes)
+        if ((project.files + file).distinctBy { it.id }.sumOf { it.size } > MAX_PROJECT) throw ChatException("With \"$name\", this project's files would be over 2 MB, more than most models can take.")
+        return file
+    }
+
+    /** What the model is told ahead of the chat. */
+    private suspend fun instructions(general: String, project: Project?): String {
+        if (project == null) return general
+        return withContext(Dispatchers.IO) {
+            buildList {
+                add(general)
+                add("This chat is part of the person's project \"${project.name}\".")
+                add(project.instructions)
+                project.files.forEach { file ->
+                    val bytes = store.readFile(file.id) ?: throw ChatException("The project's file \"${file.name}\" hasn't reached this device yet. Open Swarm on the device you added it on.")
+                    add("Project file: ${file.name}\n\n${bytes.decodeToString()}\n\n---")
+                }
+            }.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+        }
     }
 
     fun delete(id: String) {
@@ -197,7 +255,7 @@ class SwarmController(
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
         val chat = s.open ?: Conversation(
-            title = titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder,
+            title = titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, projectId = s.project?.id, projectAt = now(),
         )
         return ask(chat, Message(parentId = chat.leafId, role = Role.USER, text = text.trim(), attachments = attachments, createdAt = now()), model)
     }
@@ -253,13 +311,22 @@ class SwarmController(
         val history = started.path(reply.parentId)
         val folder = state.value.allowed(started.folder, model.device)
         mutable.update { it.copy(chats = it.chats + (started.id to started), openId = started.id, draftModel = null, draftFolder = null) }
+        val project = state.value.project(started.projectId)
+        suspend fun prepare(): String? = try {
+            links.bring(history.flatMap { it.attachments } + project?.files.orEmpty())
+            instructions(settings.instructions, project)
+        } catch (e: Exception) {
+            if (stopped(e)) throw e
+            show(started.id, reply.copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Couldn't read this project's files: ${e.message}"))
+            null
+        }
         if (model.device != null) {
-            start(started.id, reply) { links.bring(history); links.follow(started.id, reply, handover(started.copy(folder = folder), model, settings.instructions, reply, history)) }
+            start(started.id, reply) { prepare()?.let { links.follow(started.id, reply, handover(started.copy(folder = folder), model, it, reply, history)) } }
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, settings.instructions)
-        start(started.id, reply) { links.bring(history); engine.reply(work, { save(started.id) }) { show(started.id, it) } }
+        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "")
+        start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }
 
@@ -536,8 +603,8 @@ class SwarmController(
             return store.readFile(file)
         }
 
-        /** Gets files these messages need that haven't come across yet, before a model is sent them. */
-        suspend fun bring(messages: List<Message>) = messages.flatMap { it.attachments }.filter { !store.hasFile(it.id) }.forEach { find(it.id) }
+        /** Gets the files that haven't come across yet, before a model is sent them. */
+        suspend fun bring(files: List<Attachment>) = files.filter { !store.hasFile(it.id) }.forEach { find(it.id) }
 
         /** An attached file that hasn't come across yet. */
         suspend fun find(file: String): ByteArray? = state.value.settings.devices.filter { state.value.reached[it.id] == true }.firstNotNullOfOrNull {
@@ -796,6 +863,7 @@ class SwarmController(
         const val MAX_TOOLS = Engine.MAX_TOOLS
         private const val MAX_IMAGE = 20 * 1024 * 1024
         private const val MAX_TEXT = 1024 * 1024
+        private const val MAX_PROJECT = 2 * 1024 * 1024
         /** Nothing bigger can be attached, so pickers needn't read it. */
         const val MAX_FILE = MAX_IMAGE.toLong()
 

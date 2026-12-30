@@ -305,4 +305,32 @@ class LinkTest {
         // Never shared with the phone, so it can't be used from there.
         assertNull(phone.swarm.state.value.folder)
     }
+
+    @Test fun `shares projects, with their instructions and files`() = runBlocking {
+        val (phone, pc) = pair()
+        pc.swarm.setInstructions("Be brief.")
+        val empty = Project(name = "Garden", instructions = "Plants only.")
+        val project = empty.copy(files = listOf(pc.swarm.attachTo(empty, "beds.md", null, "Bed one: tomatoes".encodeToByteArray())))
+        assertTrue(runCatching { pc.swarm.attachTo(project, "x.png", null, byteArrayOf(0x89.toByte()) + "PNG\r\n\u001a\n".encodeToByteArray()) }.isFailure)
+        pc.swarm.saveProject(project)
+        phone.until { it.projects.singleOrNull()?.name == "Garden" }
+
+        // The phone's chat, worked on by the PC, with the project's file.
+        phone.swarm.openProject(project.id)
+        model.enqueue(sse("one"))
+        phone.swarm.send("What's in bed one?")
+        assertEquals("one", phone.settled().text)
+        val sent = model.takeRequest().body!!.utf8()
+        assertTrue(sent, "Plants only." in sent && "Bed one: tomatoes" in sent)
+        // The general instructions are each device's own.
+        assertFalse("Be brief." in sent)
+        same(phone, pc) { it.size == 1 }
+        pc.swarm.openProject(project.id)
+        assertEquals(1, pc.swarm.state.value.list.size)
+
+        phone.swarm.deleteProject(project.id)
+        pc.until { it.projects.isEmpty() }
+        assertNull(pc.swarm.state.value.project)
+        assertEquals(1, pc.swarm.state.value.list.size)
+    }
 }
