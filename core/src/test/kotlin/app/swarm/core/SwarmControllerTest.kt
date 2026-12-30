@@ -79,6 +79,18 @@ class SwarmControllerTest {
         assertFalse(File(folder.root, "settings.json").readText().contains("secret"))
     }
 
+    @Test fun `groups projects in the sidebar`() {
+        listOf("Rollout" to "Work", "Garden" to "Personal", "Hiring" to "work", "Ideas" to "").forEach { (name, group) -> swarm.saveProject(Project(name = name, group = group)) }
+        fun groups() = swarm.state.value.groups.map { g -> g.name to g.projects.map { it.name } }
+        assertEquals(listOf("" to listOf("Ideas"), "Personal" to listOf("Garden"), "Work" to listOf("Hiring", "Rollout")), groups())
+        swarm.foldGroup("Work", true)
+        assertEquals(setOf("work"), swarm.state.value.settings.foldedGroups)
+        swarm.renameGroup("Work", "Personal")
+        assertEquals(listOf("" to listOf("Ideas"), "Personal" to listOf("Garden", "Hiring", "Rollout")), groups())
+        swarm.renameGroup("personal", "")
+        assertEquals(1, groups().size)
+    }
+
     private fun calls(vararg calls: Pair<String, String>) = MockResponse(
         body = calls.mapIndexed { i, (name, args) -> "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\",\"tool_calls\":[{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"$name\",\"arguments\":${kotlinx.serialization.json.JsonPrimitive(args)}}}]}}]}\n\n" }.joinToString("") +
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",

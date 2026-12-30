@@ -47,6 +47,14 @@ that changes something.
 - **Web pages** can be read, asking once per site. There's no web search yet; a
   tool server can add one.
 
+## Projects
+
+A project keeps chats together, with instructions and files that every chat in it
+gets. Tap its icon in **New project** or **Edit project** to pick a symbol, any
+emoji and a colour. Give projects a group, like Work or Personal, and the sidebar
+puts them under that heading, which you can close. Icons and groups follow the
+project to your other devices. Which groups are closed stays on each one.
+
 ## Pages, documents and code
 
 When a model writes a web page, drawing, document or longer code, it shows as a
