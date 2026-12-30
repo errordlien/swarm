@@ -11,7 +11,9 @@ android {
     }
 
     defaultConfig {
-        applicationId = "app.swarm"
+        // Not app.swarm, which builds before 31 December 2026 had. They were each signed with
+        // another key, so this installs beside them rather than failing to replace them.
+        applicationId = "app.hive.swarm"
         minSdk = 26
         // 37 blocks home network addresses until the person allows it, which
         // needs its own prompt. Raise this together with that.
@@ -20,10 +22,29 @@ android {
         versionName = providers.gradleProperty("swarm.version").getOrElse(libs.versions.swarm.get())
     }
 
+    // The key comes from the release workflow, never from the repository. Without it the release APK is unsigned.
+    val keyFile = System.getenv("SWARM_KEY_FILE")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (keyFile != null) create("release") {
+            storeFile = file(keyFile)
+            storeType = "PKCS12"
+            // The secret is the file itself, so a password kept beside it would add nothing.
+            storePassword = "swarm-release"
+            keyAlias = "swarm"
+            keyPassword = "swarm-release"
+        }
+    }
+
     buildTypes {
+        debug {
+            // Every machine signs these with its own key, so they stay apart from the real one.
+            applicationIdSuffix = ".debug"
+        }
         release {
-            isMinifyEnabled = true
+            // Shrinking could break something that only shows on a phone, and it hasn't been tried on one.
+            isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (keyFile != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 

@@ -9,6 +9,17 @@ take pictures and text files, use tools, group chats into projects with their ow
 instructions and files, link your devices and keep the same chats on each.
 Pooling isn't built yet.
 
+## Installing
+
+Get **swarm.apk** or **swarm-windows.msi** from the
+[nightly release](https://github.com/errordlien/swarm/releases/tag/nightly). Each
+one installs over the last and keeps your chats.
+
+Android builds from before 31 December 2026 are a separate app. To bring their
+chats across, install the new one beside it, open both in split screen, choose
+**Link a device** in the old one, copy its code and paste it in the new one. Once
+the chats are there, remove the old app.
+
 ## Connecting a model
 
 Open Settings, then **Add a provider**. There are shortcuts for Ollama, LM
@@ -99,6 +110,13 @@ Keystore or Windows DPAPI. Messages go only to the
 provider you pick, to a tool server when the model
 uses it, and to a linked device when you pick a model there. If you sign in with
 Matrix, settings go to your homeserver as described above.
+
+## Releases
+
+Every merge to `main` publishes the nightly release. The APK is signed with the
+key in the repository secret `SWARM_SIGNING_KEY`: a PKCS12 file as base64, alias
+`swarm`, password `swarm-release`. Keep a copy somewhere safe. Without it, updates
+stop installing over the app.
 
 ## Building
 

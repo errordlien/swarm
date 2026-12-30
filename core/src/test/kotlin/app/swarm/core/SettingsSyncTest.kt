@@ -214,7 +214,10 @@ class SettingsSyncTest {
         store(SettingsSync.SHARED, HiveSection.with(stored["ada ${SettingsSync.SHARED}"]!!, "theme", 0) { _, _ -> JsonObject(mapOf("value" to JsonPrimitive("dark"))) })
         pc.until("dark") { it.settings.theme == "dark" }
         assertEquals("Be long.", pc.settings.instructions)
-        // Nor take one away.
+        // Nor put junk in its place, nor take one away.
+        store(SettingsSync.SWARM, HiveSection.with(stored["ada ${SettingsSync.SWARM}"]!!, "instructions", 0) { _, _ -> JsonObject(mapOf("sealed" to JsonPrimitive("AAAA"), "keyId" to JsonPrimitive("00000000"))) })
+        kotlinx.coroutines.delay(300)
+        assertEquals("Be long.", pc.settings.instructions)
         store(SettingsSync.SWARM, HiveSection.with(stored["ada ${SettingsSync.SWARM}"]!!, "instructions", 0) { _, _ -> HiveSection.EMPTY })
         store(SettingsSync.SHARED, HiveSection.with(stored["ada ${SettingsSync.SHARED}"]!!, "theme", 0) { _, _ -> HiveSection.EMPTY })
         pc.until("no theme") { it.settings.theme == null }
