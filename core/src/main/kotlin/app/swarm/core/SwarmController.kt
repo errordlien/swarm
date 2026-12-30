@@ -502,11 +502,11 @@ class SwarmController(
                         last = last.copy(notice = null)
                     }
                 }
-            } catch (e: CancellationException) {
-                if (closing && blank.id !in state.value.settings.unsentStops) throw e
-                put(last.stopped("Stopped."))
-                throw e
             } catch (e: Exception) {
+                if (stopped(e)) {
+                    if (!closing || blank.id in state.value.settings.unsentStops) put(last.stopped("Stopped."))
+                    throw e as? CancellationException ?: CancellationException("Stopped", e)
+                }
                 put(last.stopped("").copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Something went wrong: ${e.message ?: e::class.simpleName}"))
             } finally {
                 withContext(NonCancellable) { save(chatId) }

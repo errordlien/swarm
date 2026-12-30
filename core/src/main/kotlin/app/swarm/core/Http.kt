@@ -1,5 +1,8 @@
 package app.swarm.core
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -53,6 +56,11 @@ internal fun explain(e: Exception, who: String): Exception = when (e) {
     is IOException -> ChatException("The connection dropped.", e)
     else -> e
 }
+
+/**
+ * Whether [e] only means the person stopped this. Stopping cuts the connection, and that failure can arrive first.
+ */
+internal suspend fun stopped(e: Exception): Boolean = e is CancellationException || !currentCoroutineContext().isActive
 
 /** One request, read off the main thread. Cancelling drops the connection straight away. */
 internal suspend fun <T> OkHttpClient.fetch(request: Request, who: String, read: (Response) -> T): T = suspendCancellableCoroutine { waiting ->

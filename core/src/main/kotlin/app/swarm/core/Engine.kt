@@ -149,10 +149,11 @@ internal class Engine(
                 }
                 if (steps.size >= MAX_STEPS) return show(MessageState.STOPPED, "Paused after $MAX_STEPS rounds of tools. Say \"continue\" to carry on.")
             }
-        } catch (e: CancellationException) {
-            show(MessageState.STOPPED, "Stopped.")
-            throw e
         } catch (e: Exception) {
+            if (stopped(e)) {
+                show(MessageState.STOPPED, "Stopped.")
+                throw e as? CancellationException ?: CancellationException("Stopped", e)
+            }
             show(MessageState.FAILED, (e as? ChatException)?.message ?: "Something went wrong: ${e.message ?: e::class.simpleName}")
         } finally {
             withContext(NonCancellable) { checkpoint() }
@@ -178,9 +179,8 @@ internal class Engine(
         set { it.copy(state = CallState.RUNNING, asking = false) }
         val result = try {
             tool.run(arguments)
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
+            if (stopped(e)) throw e
             ToolResult((e as? ChatException)?.message ?: "It went wrong: ${e.message ?: e::class.simpleName}", failed = true)
         }
         done(result)
