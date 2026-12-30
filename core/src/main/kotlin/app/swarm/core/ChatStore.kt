@@ -61,81 +61,157 @@ private fun replaceContents(file: File, bytes: ByteArray) {
     replace(temp, file)
 }
 
-/** Chats, settings and attached files, as plain files in one folder. */
-class ChatStore(private val dir: File) {
+/**
+ * Chats, settings and attached files, each a file in one folder. They're
+ * encrypted if there's somewhere to keep the key, see [DiskLock]. Files from
+ * before that are still read, and [lockOld] encrypts them.
+ */
+class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) {
     private val chats = File(dir, "chats").apply { mkdirs() }
     private val files = File(dir, "files").apply { mkdirs() }
     /** For what the Matrix library keeps. */
     internal val matrix = File(dir, "matrix")
     private val settingsFile = File(dir, "settings.json")
+    private val vaultFile = File(dir, "server.json")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+    // Not until it's needed: getting to the key takes a moment.
+    private val lock: DiskLock? by lazy { keys?.let(::DiskLock) }
 
     /** How many files couldn't be read since this opened. */
     var unreadable = 0
         private set
 
-    fun loadSettings(): Settings = read(settingsFile, Settings.serializer()) ?: Settings()
+    /** This device should encrypt what's kept here, but can't. */
+    val exposed: Boolean get() = lock?.works == false
 
-    fun saveSettings(settings: Settings) = replaceContents(settingsFile, json.encodeToString(settings).encodeToByteArray())
+    fun loadSettings(): Settings {
+        comeBack(settingsFile, Settings.serializer())
+        return read(settingsFile, Settings.serializer()) ?: Settings()
+    }
 
-    fun loadChats(): List<Conversation> = chats.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
-        .mapNotNull { read(it, Conversation.serializer()) }
-        .map { chat ->
-            chat.copy(messages = chat.messages.map {
-                // A linked device carries on without us, so there may be more to collect.
-                if (it.state == MessageState.STREAMING && it.model?.device == null) it.stopped("Swarm closed before this finished.") else it
-            })
-        }
+    fun saveSettings(settings: Settings) = save(settingsFile, json.encodeToString(settings).encodeToByteArray())
 
-    fun saveChat(chat: Conversation) = replaceContents(File(chats, "${chat.id}.json"), json.encodeToString(chat).encodeToByteArray())
+    fun loadChats(): List<Conversation> {
+        chats.listFiles { f -> f.name.endsWith(".json$ASIDE") }.orEmpty().forEach { comeBack(File(it.path.removeSuffix(ASIDE)), Conversation.serializer()) }
+        return chats.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            .mapNotNull { read(it, Conversation.serializer()) }
+            .map { chat ->
+                chat.copy(messages = chat.messages.map {
+                    // A linked device carries on without us, so there may be more to collect.
+                    if (it.state == MessageState.STREAMING && it.model?.device == null) it.stopped("Swarm closed before this finished.") else it
+                })
+            }
+    }
 
+    fun saveChat(chat: Conversation) = save(File(chats, "${chat.id}.json"), json.encodeToString(chat).encodeToByteArray())
+
+    @Synchronized
     fun deleteChat(id: String) {
         Files.deleteIfExists(File(chats, "$id.json").toPath())
     }
 
     @Synchronized
     fun addFile(name: String, mime: String, bytes: ByteArray, kind: AttachmentKind): Attachment {
-        val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        val file = File(files, id)
-        if (!file.exists()) replaceContents(file, bytes)
+        val id = hash(bytes)
+        if (!hasFile(id)) save(File(files, id), bytes)
         return Attachment(id, name, mime, bytes.size.toLong(), kind)
     }
 
     /** Keeps a file that came from elsewhere. False if it isn't the one [id] stands for. */
     @Synchronized
     fun putFile(id: String, bytes: ByteArray): Boolean {
-        if (MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } != id) return false
-        if (!hasFile(id)) replaceContents(File(files, id), bytes)
+        if (hash(bytes) != id) return false
+        if (!hasFile(id)) save(File(files, id), bytes)
         return true
     }
 
-    internal fun loadVault(): VaultMemory = runCatching { json.decodeFromString(VaultMemory.serializer(), File(dir, "server.json").readText()) }.getOrElse { VaultMemory() }
+    @Synchronized
+    internal fun loadVault(): VaultMemory = runCatching { json.decodeFromString(VaultMemory.serializer(), bytes(vaultFile)!!.decodeToString()) }.getOrElse { VaultMemory() }
 
-    internal fun saveVault(memory: VaultMemory) = replaceContents(File(dir, "server.json"), json.encodeToString(VaultMemory.serializer(), memory).encodeToByteArray())
+    internal fun saveVault(memory: VaultMemory) = save(vaultFile, json.encodeToString(VaultMemory.serializer(), memory).encodeToByteArray())
 
-    fun hasFile(id: String): Boolean = HASH.matches(id) && File(files, id).isFile
+    fun hasFile(id: String): Boolean = HASH.matches(id) && File(files, id).let { it.isFile && !isShut(it) }
 
-    /** Null when the file is gone. */
-    fun readFile(id: String): ByteArray? = File(files, id).takeIf { HASH.matches(id) && it.isFile }?.readBytes()
+    /** Null when the file is gone, or its key is. */
+    // Windows can't swap a file that's being read, so this waits for [lockOld].
+    @Synchronized
+    fun readFile(id: String): ByteArray? = File(files, id).takeIf { HASH.matches(id) && it.isFile }?.let(::bytes)
 
     /** Deletes attached files that no chat uses any more, unless a chat that's been set aside might. */
+    @Synchronized
     fun pruneFiles(used: Set<String>) {
-        if (unreadable > 0 || File(settingsFile.path + ".unreadable").exists() || chats.listFiles().orEmpty().any { it.name.endsWith(".unreadable") }) return
+        if (unreadable > 0 || (dir.listFiles().orEmpty().toList() + chats.listFiles().orEmpty()).any { ASIDE in it.name && it.name != "keys.bin$ASIDE" }) return
         files.listFiles().orEmpty().filter { it.name !in used }.forEach { it.delete() }
     }
 
+    /** Encrypts what was saved before Swarm did that. Can be cut short at any point, and carries on the next time. */
+    fun lockOld() {
+        val lock = lock?.takeIf { it.works } ?: return
+        // The folder can hold things that aren't this class's, like the keys.
+        val here = dir.listFiles().orEmpty().filter { it.name.startsWith(settingsFile.name) || it.name.startsWith(vaultFile.name) }
+        for (file in here + chats.listFiles().orEmpty() + files.listFiles().orEmpty()) synchronized(this) {
+            runCatching {
+                // Left by a crash halfway through saving. The file it was for is still there.
+                if (file.name.endsWith(".tmp")) { file.delete(); return@runCatching }
+                if (!file.isFile || DiskLock.isClosed(DiskLock.head(file))) return@runCatching
+                val plain = file.readBytes()
+                val closed = lock.close(label(file), plain)
+                if (lock.open(label(file), closed).contentEquals(plain)) replaceContents(file, closed)
+            }
+        }
+    }
+
+    /** What a file is called when it's encrypted. The same after it's been set aside. */
+    private fun label(file: File) = (if (file.parentFile == dir) "" else file.parentFile.name + "/") + file.name.substringBefore(ASIDE)
+
+    private fun isShut(file: File): Boolean = runCatching { DiskLock.head(file) }.getOrNull()?.let { lock?.isShut(it) ?: DiskLock.isClosed(it) } ?: false
+
+    /** Null if it can't be decrypted. */
+    private fun bytes(file: File): ByteArray? = file.readBytes().let { if (DiskLock.isClosed(it)) lock?.open(label(file), it) else it }
+
+    @Synchronized
+    private fun save(file: File, plain: ByteArray) {
+        // It may open again one day. An attached file is the same thing either way.
+        if (file.parentFile != files && file.isFile && isShut(file)) setAside(file)
+        replaceContents(file, lock?.close(label(file), plain) ?: plain)
+    }
+
+    private fun setAside(file: File) {
+        val free = generateSequence(1) { it + 1 }.map { File(file.path + ASIDE + if (it == 1) "" else "-$it") }.first { !it.exists() }
+        replace(file, free)
+    }
+
+    /** Puts [file] back if it was set aside, by an older Swarm or for want of its key, and can be read now. */
+    @Synchronized
+    private fun comeBack(file: File, serializer: KSerializer<*>) {
+        val aside = File(file.path + ASIDE)
+        // What's really damaged stays where it is, or the person would hear about it at every start.
+        if (!file.exists() && aside.isFile) runCatching {
+            json.decodeFromString(serializer, bytes(aside)!!.decodeToString())
+            replace(aside, file)
+        }
+    }
+
+    @Synchronized
     private fun <T> read(file: File, serializer: KSerializer<T>): T? {
         if (!file.isFile) return null
-        return runCatching { json.decodeFromString(serializer, file.readText()) }.getOrElse {
+        if (isShut(file)) {
+            // Left where it is, in case the key comes back.
+            unreadable++
+            return null
+        }
+        return runCatching { json.decodeFromString(serializer, bytes(file)!!.decodeToString()) }.getOrElse {
             unreadable++
             // Never overwrite something we couldn't read: put it aside. If even that
             // fails, another program is holding it, and it'll be there next time.
-            runCatching { replace(file, File(file.path + ".unreadable")) }
+            runCatching { setAside(file) }
             null
         }
     }
 
     private companion object {
+        const val ASIDE = ".unreadable"
         val HASH = Regex("[0-9a-f]{64}")
+        fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 }

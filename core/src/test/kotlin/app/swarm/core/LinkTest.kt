@@ -1,5 +1,8 @@
 package app.swarm.core
 
+import computer.iroh.EndpointBuilder
+import computer.iroh.KeyExchange
+import computer.iroh.Preset
 import computer.iroh.presetMinimal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +73,26 @@ class LinkTest {
     private fun sse(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
     // The pace holds for what it's sent as well, so it can't be too slow.
     private fun slow(text: String) = MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\n" + ": wait\n\n".repeat(320) + "data: {\"choices\":[{\"delta\":{\"content\":\" end\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").throttleBody(512, 500, TimeUnit.MILLISECONDS).build()
+
+    /** A device that hangs up on anything but post-quantum key exchange. Neither end of Swarm's link may need less. */
+    private object Strict : Preset {
+        override fun apply(builder: EndpointBuilder) {
+            builder.applyMinimal()
+            builder.keyExchange(KeyExchange.REQUIRE_POST_QUANTUM)
+        }
+    }
+
+    @Test fun `links with post-quantum key exchange, whoever calls`() = runBlocking {
+        val swarm = Link(Link.newSecret(), Network(::presetMinimal, relayed = false)) { _, wire -> wire.send(Told.Ok) }
+        val strict = Link(Link.newSecret(), Network({ Strict }, relayed = false)) { _, wire -> wire.send(Told.Ok) }
+        try {
+            assertEquals(Told.Ok, swarm.call(strict.id, strict.ticket()) { it.send(Ask.Stop("x")); it.told() })
+            assertEquals(Told.Ok, strict.call(swarm.id, swarm.ticket()) { it.send(Ask.Stop("x")); it.told() })
+        } finally {
+            swarm.stop()
+            strict.stop()
+        }
+    }
 
     @Test fun `hands over the whole job, and asks where the person is`() = runBlocking {
         val (phone, pc) = pair()

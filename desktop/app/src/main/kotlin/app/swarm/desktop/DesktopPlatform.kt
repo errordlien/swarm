@@ -71,7 +71,7 @@ class DesktopPlatform : Platform {
 
     override suspend fun openPage(html: String) = withContext(Dispatchers.IO) {
         try {
-            val file = File.createTempFile("swarm-", ".html").apply { deleteOnExit(); writeText(html) }
+            val file = File.createTempFile(PAGE, ".html").apply { deleteOnExit(); writeText(html) }
             Desktop.getDesktop().browse(file.toURI())
         } catch (e: Exception) {
             throw ChatException("Couldn't open your browser.", e)
@@ -87,4 +87,11 @@ class DesktopPlatform : Platform {
 
     @Composable
     override fun OnBack(enabled: Boolean, action: () -> Unit) = Unit
+}
+
+private const val PAGE = "swarm-page-"
+
+/** Pages opened in the browser, left behind when Swarm didn't close properly. */
+internal fun clearPages() {
+    File(System.getProperty("java.io.tmpdir")).listFiles { f -> f.name.startsWith(PAGE) && f.name.endsWith(".html") }?.forEach { it.delete() }
 }
