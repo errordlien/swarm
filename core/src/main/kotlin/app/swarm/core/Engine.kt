@@ -54,6 +54,7 @@ internal class Engine(
 ) {
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
+    private val builtIns = builtIns(web)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
     /** Questions on screen, by [place]. */
@@ -64,7 +65,7 @@ internal class Engine(
     private val withoutSystem: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
     /** Checks a tool server answers, and returns what it offers. */
-    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
+    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
 
     fun forget(serverId: String) = sessions.keys.removeAll { it.first == serverId }
 
@@ -249,6 +250,7 @@ internal class Engine(
     }
 
     private suspend fun callWith(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
+        builtIns[server.url]?.let { return it.call(key, tool.name, arguments) }
         val place = server.id to server.url
         sessions[place]?.let { known -> mcp.call(server, key, known, tool, arguments, fresh = false)?.let { return it } }
         val session = mcp.open(server, key).also { sessions[place] = it }
