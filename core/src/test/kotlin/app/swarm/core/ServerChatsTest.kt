@@ -27,6 +27,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -49,6 +51,8 @@ class ServerChatsTest {
     @Volatile private var room = Int.MAX_VALUE
     private val refused = AtomicInteger()
 
+    /** Models finish their replies once a test says so. */
+    private val finish = CountDownLatch(1)
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -58,7 +62,7 @@ class ServerChatsTest {
                 fun wait(count: AtomicInteger, since: Int?) { val until = System.currentTimeMillis() + 300; while (since != null && count.get() <= since && System.currentTimeMillis() < until) Thread.sleep(5) }
                 if (path.last() == "models") return ok("{\"data\":[{\"id\":\"m1\"}]}")
                 if (path.last() == "completions") {
-                    Thread.sleep(1500)
+                    finish.await(20, TimeUnit.SECONDS)
                     return MockResponse.Builder().setHeader("Content-Type", "text/event-stream").body("data: {\"choices\":[{\"delta\":{\"content\":\"Slow answer\"}}]}\n\ndata: [DONE]\n\n").build()
                 }
                 if (path.last() == "login") {
@@ -404,6 +408,7 @@ class ServerChatsTest {
         eventually("phone's is stored") { at.get() > before }
         delay(300)
         assertTrue(pc.state.chats.getValue("a").busy)
+        finish.countDown()
         for (device in listOf(pc, phone)) device.until("joined") { it.chats["a"]?.title == "From phone" && texts(it, "a") == setOf("hi", "question", "Slow answer") }
     }
 
