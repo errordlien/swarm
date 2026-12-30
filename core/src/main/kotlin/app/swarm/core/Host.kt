@@ -67,7 +67,7 @@ internal class Host(
             if (store.addFile(file.name, file.mime, bytes, file.kind).id != file.id) return wire.send(Told.No("\"${file.name}\" was damaged on the way."))
         }
         val now = MutableStateFlow(ask.blank)
-        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions)
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) { now.value = it } }
         }

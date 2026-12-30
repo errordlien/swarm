@@ -22,17 +22,17 @@ internal class ChatSync(
 
     /** Asks the device at the other end of [wire] to compare. [me] is this device. Stops once chats aren't [shared] any more. */
     suspend fun ask(me: String, wire: Wire, shared: () -> Boolean) {
-        wire.send(Ask.Compare(overview(me), projects()))
+        wire.send(Ask.Compare(overview(me), projects(), notes()))
         val told = when (val answer = wire.told()) {
             is Told.Differ -> answer
             is Told.No -> throw ChatException(answer.reason)
             else -> throw ChatException("That device gave an odd answer.")
         }
         bury(told.deleted)
-        adopt(told.projects)
+        adopt(told.projects, told.notes)
         repeat(told.coming.size) { check(shared); receive(me, wire) }
         told.want.forEach { check(shared); send(me, it, wire) }
-        wire.send(Ask.Buried(buried(told.coming), if (told.sameProjects) emptyList() else state.value.settings.projects))
+        wire.send(Ask.Buried(buried(told.coming), if (told.sameProjects) emptyList() else state.value.settings.projects, if (told.sameNotes) emptyList() else state.value.settings.notes))
         wire.end()
         wire.told()
     }
@@ -44,10 +44,12 @@ internal class ChatSync(
         val coming = mine.keys.filter(::differs)
         val want = ask.chats.keys.filter(::differs)
         val same = ask.projects == projects()
-        wire.send(Told.Differ(want, coming, gone, if (same) emptyList() else state.value.settings.projects, same))
+        // Blank from a device that's yet to be updated.
+        val sameNotes = ask.notes.isEmpty() || ask.notes == notes()
+        wire.send(Told.Differ(want, coming, gone, if (same) emptyList() else state.value.settings.projects, same, if (sameNotes) emptyList() else state.value.settings.notes, sameNotes))
         coming.forEach { check(shared); send(me, it, wire) }
         repeat(want.size) { check(shared); receive(me, wire) }
-        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats); adopt(it.projects) }
+        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats); adopt(it.projects, it.notes) }
         wire.send(Told.Ok)
     }
 
@@ -111,13 +113,16 @@ internal class ChatSync(
 
     private fun projects() = print(json.encodeToString(state.value.settings.projects.sortedBy { it.id }))
 
-    /** Joins their projects with the ones here. */
-    private suspend fun adopt(theirs: List<Project>) {
+    private fun notes() = print(json.encodeToString(state.value.settings.notes.sortedBy { it.id }))
+
+    /** Joins their projects and notes with the ones here. */
+    private suspend fun adopt(theirs: List<Project>, noted: List<Note>) {
         var news = false
         state.update { s ->
             val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { it.reduce(Project::join) }
-            news = joined != s.settings.projects
-            if (news) s.copy(settings = s.settings.copy(projects = joined)) else s
+            val notes = (s.settings.notes + noted).groupBy { it.id }.values.map { it.reduce(Note::join) }
+            news = joined != s.settings.projects || notes != s.settings.notes
+            if (news) s.copy(settings = s.settings.copy(projects = joined, notes = notes)) else s
         }
         if (news) onChanged(emptySet())
     }

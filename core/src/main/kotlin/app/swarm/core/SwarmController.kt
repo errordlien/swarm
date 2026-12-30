@@ -79,6 +79,7 @@ data class SwarmState(
         else settings.devices.any { d -> d.id == device && it in d.folders }
     }
 
+    val notes: List<Note> get() = settings.notes.filter { !it.deleted }.sortedBy { it.changedAt }
     val projects: List<Project> get() = settings.projects.filter { !it.deleted }.sortedBy { it.name.lowercase() }
     /** The project on screen, if any. */
     val project: Project? get() = project(projectId)
@@ -189,11 +190,13 @@ class SwarmController(
 
     /** What the model is told ahead of the chat. */
     private suspend fun instructions(general: String, project: Project?): String {
-        if (project == null) return listOf(general.trim(), ARTIFACT_HINT).filter { it.isNotEmpty() }.joinToString("\n\n")
+        val remembered = state.value.settings.takeIf { it.memory }?.let { state.value.notes.forModel() }.orEmpty()
+        if (project == null) return listOf(general.trim(), ARTIFACT_HINT, remembered).filter { it.isNotEmpty() }.joinToString("\n\n")
         return withContext(Dispatchers.IO) {
             buildList {
                 add(general)
                 add(ARTIFACT_HINT)
+                add(remembered)
                 add("This chat is part of the person's project \"${project.name}\".")
                 add(project.instructions)
                 project.files.forEach { file ->
@@ -326,13 +329,57 @@ class SwarmController(
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "")
+        val work = Work(started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.noteIds())
         start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }
 
-    private fun show(chatId: String, message: Message) =
-        mutable.update { s -> s.chats[chatId]?.let { s.copy(chats = s.chats + (chatId to it.replace(message))) } ?: s }
+    private fun show(chatId: String, message: Message) {
+        var noted = false
+        mutable.update { s ->
+            noted = false
+            val chat = s.chats[chatId] ?: return@update s
+            val before = chat.messages.firstOrNull { it.id == message.id } ?: return@update s
+            // Each change once, so a note the person deletes meanwhile stays deleted.
+            val changes = if (s.settings.memory) message.noteChanges().drop(before.noteChanges().size) else emptyList()
+            noted = changes.isNotEmpty()
+            s.copy(chats = s.chats + (chatId to chat.replace(message)), settings = if (noted) s.settings.noting(changes) else s.settings)
+        }
+        if (noted) { saveSettings(); links.changed() }
+    }
+
+    // Memory
+
+    private fun SwarmState.noteIds() = if (settings.memory) notes.map { it.id }.toSet() else null
+
+    private fun Settings.noting(changes: List<NoteChange>) = copy(notes = changes.fold(notes) { notes, (id, text) ->
+        val old = notes.firstOrNull { it.id == id }
+        val at = maxOf(now(), (old?.changedAt ?: 0) + 1)
+        when {
+            old?.deleted == true || (old == null && (text == null || notes.any { !it.deleted && it.text == text })) -> notes
+            else -> notes - setOfNotNull(old) + Note(id, text.orEmpty(), at, deleted = text == null)
+        }
+    })
+
+    private fun note(changes: List<NoteChange>) {
+        mutable.update { it.copy(settings = it.settings.noting(changes)) }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Adds a note, or changes the one with this [id]. */
+    fun saveNote(text: String, id: String? = null) {
+        val clean = text.trim().take(MAX_NOTE).ifEmpty { return }
+        if (id == null && state.value.notes.size >= MAX_NOTES) { alert("Memory is full. Delete something first."); return }
+        note(listOf(NoteChange(id ?: newId().take(8), clean)))
+    }
+
+    fun deleteNotes(ids: Collection<String>) = note(ids.map { NoteChange(it, null) })
+
+    fun useMemory(on: Boolean) {
+        mutable.update { it.copy(settings = it.settings.copy(memory = on)) }
+        saveSettings()
+    }
 
     private fun start(chatId: String, reply: Message, write: suspend () -> Unit) {
         val job = scope.launch(start = CoroutineStart.LAZY) { write() }
@@ -691,7 +738,7 @@ class SwarmController(
     /** Models are named from the point of view of the device that gets this. */
     private fun handover(chat: Conversation, model: ModelRef, instructions: String, reply: Message, history: List<Message>): Ask.Run {
         fun there(ref: ModelRef?) = ref?.let { if (it.device == model.device) it.copy(device = null) else it.copy(device = it.device ?: "elsewhere") }
-        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) })
+        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, state.value.noteIds())
     }
 
     /** Trying again won't help. */

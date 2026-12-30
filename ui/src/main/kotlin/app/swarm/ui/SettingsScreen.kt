@@ -109,6 +109,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                 instructions, { instructions = it; swarm.setInstructions(it) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
                 placeholder = { Text("Use Australian English. Keep answers short.") },
             )
+            MemorySection(state, swarm)
             Text("Swarm ${platform.version}", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodySmall, color = quiet)
         }
     }

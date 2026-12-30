@@ -36,6 +36,8 @@ internal data class Work(
     val model: ModelRef,
     val history: List<Message>,
     val instructions: String,
+    /** The ids of the notes it can change, or null with memory off. */
+    val notes: Set<String>? = null,
 )
 
 /** Writes replies: talks to the model, runs its tools, and asks the person when it should. */
@@ -88,10 +90,10 @@ internal class Engine(
         }
         try {
             checkpoint()
-            var tools = if (model in withoutTools) emptyList() else toolsFor(folder)
+            var tools = if (model in withoutTools) emptyList() else toolsFor(work)
             var notice: String? = null
-            // The web page tool alone isn't something the person set up, so don't fuss about it.
-            val wanted = toolsFor(folder).any { it.name != WEB_PAGE }
+            // The web page and memory tools aren't something the person set up, so don't fuss about it.
+            val wanted = toolsFor(work).any { it.name !in setOf(WEB_PAGE, REMEMBER, FORGET) }
             if (tools.isEmpty() && wanted) notice = NO_TOOLS
             while (true) {
                 val soFar = synchronized(lock) { steps.toList() }
@@ -145,12 +147,13 @@ internal class Engine(
                     reasoningField = null
                 }
                 val step = steps.lastIndex
+                val outside = history.any { it.attachments.isNotEmpty() } || (history.flatMap { it.steps } + steps).flatMap { it.calls }.any { it.name != REMEMBER && it.name != FORGET }
                 calls.indices.forEach { at ->
                     fun set(edit: (ToolCall) -> ToolCall) {
                         synchronized(lock) { steps[step] = steps[step].copy(calls = steps[step].calls.mapIndexed { i, c -> if (i == at) edit(c) else c }) }
                         show(MessageState.STREAMING)
                     }
-                    use(work, blank.id, step, at, calls[at], tools, ::set)
+                    use(work, blank.id, step, at, calls[at], tools, outside, ::set)
                     checkpoint()
                 }
                 if (steps.size >= MAX_STEPS) return show(MessageState.STOPPED, "Paused after $MAX_STEPS rounds of tools. Say \"continue\" to carry on.")
@@ -169,12 +172,12 @@ internal class Engine(
     // Tools
 
     /** Runs one call, asking first if it should, and records how it went through [set]. */
-    private suspend fun use(work: Work, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, set: ((ToolCall) -> ToolCall) -> Unit) {
+    private suspend fun use(work: Work, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, outside: Boolean, set: ((ToolCall) -> ToolCall) -> Unit) {
         fun done(result: ToolResult) = set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(result.text)) }
         val tool = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
         val covered = listOf(work.chatId, work.folder.orEmpty(), tool.name, tool.title, tool.covers(arguments))
-        if (tool.asks && covered !in allowed) {
+        if ((tool.asks || (tool.wary && outside)) && covered !in allowed) {
             val key = place(messageId, step, at)
             val question = CompletableDeferred<Answer>().also { questions[key] = it }
             set { it.copy(state = CallState.WAITING, asking = true) }
@@ -192,11 +195,13 @@ internal class Engine(
         done(result)
     }
 
-    private fun toolsFor(folder: String?): List<Tool> {
+    private fun toolsFor(work: Work): List<Tool> {
         val settings = settings()
+        val folder = work.folder
         val tools = mutableListOf<Tool>()
         if (folder != null && computer != null) tools += computer(File(folder))
         if (settings.webPages) tools += webPageTool(web)
+        work.notes?.let { tools += memoryTools(work.blank.id, it) }
         val names = tools.mapTo(HashSet()) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
             // Taken now, so a key typed in later can't go to an address it wasn't meant for.

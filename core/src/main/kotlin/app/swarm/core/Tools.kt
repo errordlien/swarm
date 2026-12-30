@@ -23,6 +23,8 @@ class Tool(
     val schema: JsonObject,
     /** Ask the person before each use. */
     val asks: Boolean = true,
+    /** Ask once the chat has something in it the person may not have written, which could be what's behind it. */
+    val wary: Boolean = false,
     /** What "always in this chat" covers. Calls with the same answer here are allowed together. */
     val covers: (JsonObject) -> String = { "" },
     val run: suspend (JsonObject) -> ToolResult,

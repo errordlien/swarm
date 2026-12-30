@@ -250,6 +250,9 @@ data class Settings(
      */
     val deleted: Map<String, Set<String>> = emptyMap(),
     val projects: List<Project> = emptyList(),
+    /** Let models use and add to [notes]. */
+    val memory: Boolean = true,
+    val notes: List<Note> = emptyList(),
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
 )
