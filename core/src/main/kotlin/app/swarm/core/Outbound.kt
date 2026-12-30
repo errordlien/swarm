@@ -25,7 +25,14 @@ object Outbound {
 
     internal val reroute = Interceptor { chain ->
         val request = chain.request()
-        val to = shortcut?.invoke(request.url) ?: return@Interceptor chain.proceed(request)
+        val to = shortcut?.invoke(request.url)
+        if (to == null) {
+            // [guard] has the last word, but by then something there has already answered, which says that it exists.
+            val check = refuse
+            val places = if (check == null) emptyList() else runCatching { InetAddress.getAllByName(request.url.host).asList() }.getOrDefault(emptyList())
+            places.firstNotNullOfOrNull { check!!(it) }?.let { throw ChatException(it) }
+            return@Interceptor chain.proceed(request)
+        }
         chain.proceed(request.newBuilder().url(to).tag(Known::class.java, Known(to.host, to.port)).build())
     }
 

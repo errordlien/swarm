@@ -239,7 +239,8 @@ def main():
                     'namespaces': {'users': [{'exclusive': True, 'regex': '@swarm:hive\\.test'}], 'aliases': [], 'rooms': []}}
     extra = {'app_service_config_files': ['/data/swarm.yaml'], 'public_baseurl': URL + '/', 'cas_config': {'enabled': True, 'server_url': f'http://{gateway}:{FAKES}/cas', 'service_url': URL},
              'registration_shared_secret': 'shared', 'rc_login': {k: {'per_second': 99, 'burst_count': 99} for k in ('address', 'account', 'failed_attempts')}, 'rc_message': {'per_second': 99, 'burst_count': 99},
-             'suppress_key_server_warning': True, 'trusted_key_servers': [], 'ip_range_whitelist': [f'{gateway}/32']}
+             'suppress_key_server_warning': True,
+             'listeners': [{'port': 8008, 'type': 'http', 'tls': False, 'x_forwarded': True, 'bind_addresses': ['0.0.0.0'], 'resources': [{'names': ['client'], 'compress': False}]}], 'trusted_key_servers': [], 'ip_range_whitelist': [f'{gateway}/32']}
     put = f"import json,sys; d=json.load(sys.stdin); json.dump(d['r'],open('/data/swarm.yaml','w')); f=open('/data/homeserver.yaml'); t=f.read(); import yaml; c=yaml.safe_load(t); c.update(d['e']); yaml.safe_dump(c,open('/data/homeserver.yaml','w'))"
     subprocess.run(['docker', 'run', '--rm', '-i', '-v', 'swarmtest-synapse:/data', '--entrypoint', 'python', SYNAPSE, '-c', put], input=json.dumps({'r': registration, 'e': extra}), text=True, check=True)
     docker('run', '-d', '--name', 'swarmtest-synapse', '--network', 'swarmtest', '--network-alias', 'synapse', '-p', '127.0.0.1::8008', '-v', 'swarmtest-synapse:/data', SYNAPSE)
@@ -420,6 +421,7 @@ def main():
 try:
     main()
 except BaseException:
+    print(docker('logs', '--tail', '40', 'swarmtest-synapse', check=False))
     print(docker('logs', '--tail', '60', 'swarmtest-swarm', check=False))
     raise
 finally:
