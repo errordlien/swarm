@@ -78,7 +78,12 @@ and asks before changing a file. Link a folder as read only and it can't.
   time, and won't sign in if it ever changes.
 - **WebDAV**, for Nextcloud, ownCloud and others.
 
-The name and password stay on the device where you typed them. Your other devices
+**Link a cloud folder** does it for OneDrive, Google Drive and Dropbox. You sign
+in on their own page. Each only lets in apps it knows, so you make one there
+once, and Swarm shows the steps. Google Docs, Sheets and Slides can be read but
+not changed.
+
+Names, passwords and sign-ins stay on the device where you entered them. Your other devices
 go through it, or can be set up to reach the folder themselves.
 
 ## Pages, documents and code

@@ -20,6 +20,7 @@ import app.swarm.core.HeldFolder
 import app.swarm.core.LocalFiles
 import app.swarm.core.ProjectFolder
 import app.swarm.core.SwarmState
+import app.swarm.ui.CloudFolderDialog
 import app.swarm.ui.NetworkFolderDialog
 import app.swarm.ui.ProjectDialog
 import app.swarm.core.Conversation
@@ -163,6 +164,7 @@ class ScreensTest {
         val state = SwarmState(loaded = true, settings = settings, reached = mapOf(pc.id to false))
         draw("project-phone", 400, 900, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(project, state, swarm, DesktopPlatform()) {} } }
         draw("network-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NetworkFolderDialog(FolderKind.SFTP, null, swarm, {}) {} } }
+        draw("cloud-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { CloudFolderDialog(FolderKind.GOOGLE_DRIVE, null, swarm, DesktopPlatform(), {}) {} } }
     }
 
     @Test fun `draws comparing emoji`() {

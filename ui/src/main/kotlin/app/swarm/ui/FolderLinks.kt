@@ -13,6 +13,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import app.swarm.core.NewServerException
+import app.swarm.core.CloudService
 import app.swarm.core.networkAddress
 import app.swarm.core.whereabouts
 import kotlinx.coroutines.Job
@@ -56,6 +57,7 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
     var picked by remember { mutableStateOf<PickedFolder?>(null) }
     // A network folder being set up, and the link it's for if other devices reach it already.
     var network by remember { mutableStateOf<Pair<FolderKind, ProjectFolder?>?>(null) }
+    var cloud by remember { mutableStateOf<Pair<FolderKind, ProjectFolder?>?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     Text("Folders", style = MaterialTheme.typography.titleSmall)
     Text("The AI can look through these in every chat here, and asks before it changes a file. Nothing is copied: each folder stays where it is, and your linked devices use it through the device that set it up.", color = quiet, style = MaterialTheme.typography.bodySmall)
@@ -69,7 +71,15 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
                     folder.whereabouts(if (here) "this device" else folder.holders()) + away?.let { "\n$it" }.orEmpty(),
                     maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (away == null) quiet else MaterialTheme.colorScheme.error,
                 )
-                if (!here && folder.kind != FolderKind.DEVICE && swarm.linksNetworkFolders) TextButton({ network = folder.kind to folder }) { Text("Reach it from this device too") }
+                swarm.signedOut(folder, state)?.let { account ->
+                    TextButton({
+                        problem = null
+                        scope.launch {
+                            try { swarm.signInToCloud(CloudService.of(folder.kind)!!, account.client, null, account.writes, account, platform::openUrl) } catch (e: ChatException) { problem = e.message }
+                        }
+                    }) { Text("Sign in again") }
+                }
+                if (!here && folder.kind != FolderKind.DEVICE && swarm.linksNetworkFolders) TextButton({ if (CloudService.of(folder.kind) != null) cloud = folder.kind to folder else network = folder.kind to folder }) { Text("Reach it from this device too") }
             }
             IconButton({ onRemove(folder) }) { Icon(Icons.Outlined.Close, "Unlink ${folder.name}") }
         }
@@ -82,6 +92,7 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
         }
     }) { Text("Link a folder on this device") }
     if (swarm.linksNetworkFolders) TextButton({ problem = null; network = FolderKind.SMB to null }) { Text("Link a network folder") }
+    if (swarm.linksNetworkFolders) TextButton({ problem = null; cloud = FolderKind.ONEDRIVE to null }) { Text("Link a cloud folder") }
     picked?.let { folder ->
         LinkFolderDialog(folder, onClose = { picked = null }) { name, readOnly ->
             picked = null
@@ -98,6 +109,7 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
         }
     }
     network?.let { (kind, same) -> NetworkFolderDialog(kind, same, swarm, onClose = { network = null }) { network = null; onAdd(it) } }
+    cloud?.let { (kind, same) -> CloudFolderDialog(kind, same, swarm, platform, onClose = { cloud = null }) { cloud = null; onAdd(it) } }
 }
 
 /** Sets up a folder on another computer. [same] is one that's linked already, for this device to reach by itself. */

@@ -247,7 +247,6 @@ data class Project(
 @Serializable
 enum class FolderKind {
     DEVICE, SMB, SFTP, WEBDAV,
-    /** Named already, so a device that hasn't been updated can still read projects with them. */
     ONEDRIVE, GOOGLE_DRIVE, DROPBOX,
 }
 
@@ -279,6 +278,8 @@ data class HeldFolder(
     val user: String? = null,
     /** The key an SFTP server has to show, once the person has said it's the right one. */
     val hostKey: String? = null,
+    /** The sign-in for a cloud drive. */
+    val account: CloudAccount? = null,
 )
 
 @Serializable

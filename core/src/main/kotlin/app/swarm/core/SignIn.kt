@@ -13,6 +13,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -179,6 +180,28 @@ internal class SignIn(
             val reply = tokenRequest(blank, mapOf("grant_type" to "authorization_code", "code" to code, "redirect_uri" to back, "code_verifier" to verifier))
             reply.body?.let { blank.with(it) } ?: throw ChatException("${server.name} didn't finish signing you in (error ${reply.status})." + reply.problem?.let { " It said: $it" }.orEmpty())
         }
+    }
+
+    /** The same for a cloud drive, whose addresses are known, through an app the person or Swarm registered there. */
+    suspend fun cloud(service: CloudService, client: String, secret: String?, write: Boolean, open: (String) -> Boolean): Tokens = BrowserReturn.open(service.port).use { door ->
+        val back = "http://${service.back}:${door.port}"
+        val verifier = random()
+        val state = random()
+        val blank = Tokens(service.api, service.authorize, service.token, clientId = client, clientSecret = secret, access = "", scope = service.scope(write))
+        val page = service.authorize.toHttpUrl().newBuilder().apply {
+            (mapOf(
+                "response_type" to "code", "client_id" to client, "redirect_uri" to back, "state" to state, "scope" to service.scope(write),
+                "code_challenge" to encode(MessageDigest.getInstance("SHA-256").digest(verifier.encodeToByteArray())), "code_challenge_method" to "S256",
+            ) + service.extras).forEach { (name, value) -> addQueryParameter(name, value) }
+        }.build()
+        if (!open(page.toString())) throw ChatException("Couldn't open your browser to sign in.")
+        val answer = withTimeoutOrNull(PATIENCE_MS) { door.wait(state) } ?: throw ChatException("Signing in to ${service.title} took too long. Try again.")
+        answer.queryParameter("error")?.let { error ->
+            throw ChatException(if (error == "access_denied") "You didn't give Swarm access to ${service.title}." else "${service.title} didn't sign you in. It said: ${visible(answer.queryParameter("error_description") ?: error).take(300)}")
+        }
+        val code = answer.queryParameter("code") ?: throw ChatException("${service.title} didn't finish signing you in. Try again.")
+        val reply = tokenRequest(blank, mapOf("grant_type" to "authorization_code", "code" to code, "redirect_uri" to back, "code_verifier" to verifier))
+        reply.body?.let { blank.with(it) } ?: throw ChatException("${service.title} didn't finish signing you in (error ${reply.status})." + reply.problem?.let { " It said: ${visible(it)}" }.orEmpty())
     }
 
     private suspend fun register(server: ToolServer, url: HttpUrl, back: String, scope: String?): JsonObject {

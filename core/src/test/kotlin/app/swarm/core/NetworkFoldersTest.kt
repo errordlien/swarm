@@ -23,7 +23,7 @@ class NetworkFoldersTest {
     private val scope = CoroutineScope(Dispatchers.Default)
     /** Each run gets a folder of its own there. */
     private val run = newId().take(8)
-    private val linked = LinkedFolders(FolderPlaces(null, network = true), { SwarmState() }, scope, { null }) { _, _, _ -> error("Nobody to ask") }
+    private val linked = LinkedFolders(FolderPlaces(null, network = true), { SwarmState() }, scope, { null }, { error("Not here") }) { _, _, _ -> error("Nobody to ask") }
 
     private fun open(kind: FolderKind, address: String, user: String? = "swarmtest", password: String? = "folder-pass", key: String? = null, hostKey: String? = null) =
         linked.connect(HeldFolder(kind, networkAddress(kind, address), user = user, hostKey = hostKey), password, key)

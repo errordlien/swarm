@@ -30,6 +30,8 @@ internal class LinkedFolders(
     private val scope: CoroutineScope,
     /** A folder's password or private key, by [ProjectFolder.id] and [PASSWORD] or [PRIVATE_KEY]. */
     private val secret: (String) -> String?,
+    /** Opens a folder in a cloud drive, with the saved sign-in. */
+    private val cloud: (HeldFolder) -> FolderFiles,
     /** Asks a linked device, sending and getting back a file's content where there is one. */
     private val ask: suspend (device: String, ask: Ask.Folder, content: ByteArray?) -> Pair<Told.Folder, ByteArray?>,
 ) {
@@ -64,7 +66,7 @@ internal class LinkedFolders(
             FolderKind.SMB -> DriveFiles(scope) { SmbDrive(place(held.address), held.user, password) }
             FolderKind.SFTP -> DriveFiles(scope) { SftpDrive(place(held.address), held.user, password, key, held.hostKey) }
             FolderKind.WEBDAV -> WebDavFiles(held.address, held.user, password, baseHttp)
-            else -> throw ChatException("This version of Swarm can't connect to that kind of folder.")
+            else -> cloud(held)
         }
     }
 

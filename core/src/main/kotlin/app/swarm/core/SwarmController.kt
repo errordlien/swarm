@@ -130,7 +130,7 @@ class SwarmController(
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
-    private val folders = LinkedFolders(places, { state.value }, scope, keys::get) { device, ask, content -> links.folder(device, ask, content) }
+    private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
@@ -246,6 +246,59 @@ class SwarmController(
         return folder
     }
 
+    private fun cloudFiles(held: HeldFolder): FolderFiles {
+        val service = CloudService.of(held.kind) ?: throw ChatException("This device can't open folders like that.")
+        val account = held.account ?: throw ChatException("Sign in to ${service.title} first.")
+        val token: suspend (String?) -> String = { refused ->
+            val server = ToolServer(account.id, service.title, service.api)
+            (if (refused == null) signIn.access(server) else signIn.renew(server, refused))
+                ?: throw ChatException("${service.title}'s sign-in for ${account.who} has run out. The person has to sign in again, in the project's settings on $deviceName.")
+        }
+        return when (service) {
+            CloudService.ONEDRIVE -> OneDriveFiles(baseHttp, held.address, token)
+            CloudService.GOOGLE_DRIVE -> GoogleDriveFiles(baseHttp, held.address, token)
+            CloudService.DROPBOX -> DropboxFiles(baseHttp, held.address, token)
+        }
+    }
+
+    /**
+     * Signs in to a cloud drive in the browser, through the app with id
+     * [client]. Forgotten again unless a folder in a project uses it. With
+     * [again], it's for a sign-in that ran out.
+     */
+    suspend fun signInToCloud(service: CloudService, client: String, secret: String?, writes: Boolean, again: CloudAccount? = null, open: (String) -> Boolean): CloudAccount {
+        if (places?.network != true) throw ChatException("This device can't connect to cloud drives.")
+        if (keysUnreadable) throw ChatException("Your saved keys couldn't be read, so signing in now would lose them. Restart Swarm first.")
+        val account = again ?: CloudAccount(client = client.trim(), writes = writes)
+        val hidden = (if (again != null) keys[again.id + CloudAccount.SECRET] else secret?.trim())?.ifEmpty { null }
+        mutable.update { it.copy(signingIn = it.signingIn + 1) }
+        try {
+            val tokens = signIn.cloud(service, account.client, hidden, account.writes, open)
+            val fresh: suspend (String?) -> String = { refused -> if (refused == null) tokens.access else throw ChatException("You signed in, but ${service.title} still refused access.") }
+            val who = visible(when (service) {
+                CloudService.ONEDRIVE -> OneDriveFiles(baseHttp, "", fresh)
+                CloudService.GOOGLE_DRIVE -> GoogleDriveFiles(baseHttp, "", fresh)
+                CloudService.DROPBOX -> DropboxFiles(baseHttp, "", fresh)
+            }.owner()).take(200)
+            if (again != null && again.who != who) throw ChatException("That was $who, but this folder is in ${again.who}'s ${service.title}. Sign in with that account.")
+            if (hidden != null) keys[account.id + CloudAccount.SECRET] = hidden
+            signIn.replace(account.id, tokens)
+            return account.copy(who = who)
+        } finally {
+            mutable.update { it.copy(signingIn = it.signingIn - 1) }
+        }
+    }
+
+    /** The folders inside [path] in a cloud drive, to pick one from. */
+    suspend fun cloudFolders(service: CloudService, account: CloudAccount, path: String): List<String> =
+        cloudFiles(HeldFolder(service.kind, path, account = account)).list("").filter { it.folder }.map { it.name }.sortedBy { it.lowercase() }
+
+    /** Sign-ins to [service] this device has already. */
+    fun cloudAccounts(service: CloudService): List<CloudAccount> = state.value.settings.held.values.filter { it.kind == service.kind }.mapNotNull { it.account }.distinctBy { it.id }.filter { keys.containsKey(it.id + SIGN_IN) }
+
+    /** The sign-in for [folder], if it ran out here. */
+    fun signedOut(folder: ProjectFolder, state: SwarmState): CloudAccount? = state.settings.held[folder.id]?.account?.takeIf { it.id + SIGN_IN !in state.withKey }
+
     /** Forgets how to reach folders that aren't in any project, such as after a dialog was closed without saving. */
     fun dropLooseFolders() {
         val live = state.value.settings.projects.flatMap { it.links }.map { it.id }.toSet()
@@ -258,7 +311,9 @@ class SwarmController(
         scope.launch { saveKeys() }
     }
 
-    private fun loosePasswords(live: Set<String>) = keys.keys.filter { (it.endsWith(LinkedFolders.PASSWORD) || it.endsWith(LinkedFolders.PRIVATE_KEY)) && it.substringBefore('#') !in live }
+    private fun loosePasswords(live: Set<String>) = state.value.settings.held.filterKeys { it in live }.values.mapNotNull { it.account?.id }.toSet().let { accounts ->
+        keys.keys.filter { it.startsWith(CloudAccount.PREFIX) && it.substringBefore('#') !in accounts }
+    } + keys.keys.filter { (it.endsWith(LinkedFolders.PASSWORD) || it.endsWith(LinkedFolders.PRIVATE_KEY)) && it.substringBefore('#') !in live }
 
     /** What the model is told ahead of the chat. */
     private suspend fun instructions(general: String, project: Project?): String {
