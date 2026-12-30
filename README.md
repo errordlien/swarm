@@ -140,15 +140,19 @@ on your devices without linking them or having both open.
 
 ## Your data
 
-Chats are kept on the device in plain files. API keys are encrypted with the Android
-Keystore or Windows DPAPI. Messages go only to the
+Chats, attached files, settings and API keys are encrypted on the device, with keys
+that the Android Keystore or Windows (DPAPI) lock to that phone or Windows account.
+Copying Swarm's folder elsewhere doesn't open them, and neither does a reinstalled
+Windows or a password that someone else reset. So chats you'd miss should be on
+another linked device or on your own server too. File names and sizes aren't hidden,
+and other programs running as you on Windows can still get in. Messages go only to the
 provider you pick, to a tool server when the model
 uses it, and to a linked device when you pick a model there. If you sign in with
 Matrix, settings go to your homeserver as described above, and so do encrypted chats if
 you turn that on.
 
 Web connections use post-quantum key exchange where the server has it. The link
-between devices doesn't yet, because iroh leaves it off.
+between devices uses it as well.
 
 On Windows everything is in `%LOCALAPPDATA%\SwarmData`.
 

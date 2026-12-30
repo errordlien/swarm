@@ -147,12 +147,14 @@ class SwarmController(
                     // Before chats were synced, every folder in one was picked here.
                     if (s.pickedFolders != null) s else s.copy(pickedFolders = chats.filter { it.model?.device == null }.mapNotNull { it.folder }.toSet())
                 }
-                if (store.unreadable > 0) problem = "Some saved chats or settings couldn't be read. They're still on this device, but not shown."
+                if (store.unreadable > 0) problem = "Some saved chats or settings couldn't be read. They're still on this device, but not shown. Restarting Swarm may bring them back."
+                else if (store.exposed) problem = "This device couldn't make a key for Swarm, so your chats are saved here without encryption. Swarm tries again the next time it starts."
                 runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
+                scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 account.loaded()
                 serverChats.start()

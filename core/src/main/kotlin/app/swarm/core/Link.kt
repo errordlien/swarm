@@ -135,6 +135,10 @@ class UnreachableException(cause: Throwable? = null) : ChatException("Can't reac
  * This device's encrypted line to the others. They connect straight to each
  * other when their networks allow it, and through a relay that can't read
  * anything when not. [serve] answers one question from the device it names.
+ *
+ * Both ends offer post-quantum key exchange (X25519MLKEM768) first, which is
+ * iroh's default, so that's what two Swarms use. LinkTest notices if it stops.
+ * It isn't made compulsory, because that would hold for the relays as well.
  */
 internal class Link(private val secret: ByteArray, private val network: Network, private val serve: suspend (String, Wire) -> Unit) {
     /** What other devices know this one by. */
