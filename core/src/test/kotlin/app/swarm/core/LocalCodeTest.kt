@@ -40,6 +40,13 @@ class LocalCodeTest {
         assertTrue(code.run("javascript", "null.x", 20, emptyMap()).let { it.exit == 1 && "TypeError" in it.output })
     }
 
+    @Test fun `fetches packages, and draws charts`() = runBlocking {
+        assumeTrue("Needs the internet", System.getenv("SWARM_PYODIDE") == null)
+        val ran = code().run("python", "import pandas as pd\nt = pd.read_csv('a.csv')\nt.plot(x='x')\nt.y.sum()", 120, mapOf("a.csv" to "x,y\n1,2\n2,5".encodeToByteArray()))
+        assertEquals("7\n", ran.output)
+        assertEquals("chart-1.png" to "image/png", ran.files.single().let { it.first to SwarmController.imageType(it.second) })
+    }
+
     @Test fun `stops what runs too long, and keeps what it said`() = runBlocking {
         val code = code()
         val began = System.nanoTime()

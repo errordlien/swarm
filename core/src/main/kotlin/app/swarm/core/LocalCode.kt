@@ -73,10 +73,11 @@ class LocalCode(private val folder: File, private val browser: HiddenBrowser) {
         }.toString()
         val run = Run(job, names.map(files::getValue))
         withContext(Dispatchers.IO) {
-            Door(run::answer).use { door ->
+            Hatch(run::answer).use { door ->
                 val serving = launch { door.serve() }
                 try {
-                    val page = browser.open(door.address + "page.html") { run.fail("The code stopped the page it ran in. It may have needed more memory than there is.") }
+                    // Stopping halfway would leave a browser behind that nobody closes.
+                    val page = withContext(NonCancellable) { browser.open(door.address + "page.html") { run.fail("The code stopped the page it ran in. It may have needed more memory than there is.") } }
                     try {
                         withTimeoutOrNull(START) { run.started.await() } ?: throw ChatException("Python didn't start on this device. Try again, with fewer packages if it used many.")
                         val done = withTimeoutOrNull(seconds * 1000L) { run.done.await() }
@@ -198,7 +199,7 @@ class LocalCode(private val folder: File, private val browser: HiddenBrowser) {
 }
 
 /** Answers this device only, at an address nobody else knows, until it's closed. */
-private class Door(private val answer: (method: String, path: String, query: String, body: ByteArray) -> Any?) : Closeable {
+private class Hatch(private val answer: (method: String, path: String, query: String, body: ByteArray) -> Any?) : Closeable {
     private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     private val secret = ByteArray(24).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
     private val visitors = ConcurrentHashMap.newKeySet<Socket>()
@@ -265,6 +266,8 @@ fun computerBrowser(scratch: File, places: List<File> = usualBrowsers(), extra: 
     val program = places.firstOrNull { it.isFile } ?: return null
     return HiddenBrowser { address, gone ->
         runInterruptible(Dispatchers.IO) {
+            // Only one runs at a time, so anything here is from a time Swarm didn't close properly.
+            scratch.deleteRecursively()
             scratch.mkdirs()
             val profile = File.createTempFile("run", "", scratch).also { it.delete(); it.mkdirs() }
             val process = try {

@@ -48,7 +48,7 @@ class ChatClientTest {
             """.trimIndent(),
         )
         assertEquals(
-            listOf(ChatEvent.Reasoning("Hmm", "reasoning_content"), ChatEvent.Text("G'day"), ChatEvent.Text(" mate"), ChatEvent.Finished("stop")),
+            listOf(ChatEvent.Reasoning("Hmm", "reasoning_content"), ChatEvent.Text("G'day"), ChatEvent.Text(" mate"), ChatEvent.Used(3), ChatEvent.Finished("stop")),
             chat(),
         )
         val sent = server.takeRequest()

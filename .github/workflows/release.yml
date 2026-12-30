@@ -151,7 +151,11 @@ jobs:
         shell: bash
         env:
           SWARM_CRYPTO_DIR: ${{ github.workspace }}/crypto
-        run: ./gradlew -p desktop :core:test :app:test :app:packageMsi --stacktrace -Pswarm.version=${{ needs.android.outputs.name }} -Pswarm.build=${{ needs.android.outputs.build }}
+        run: |
+          # Not side by side: building the installer starves the tests that time things.
+          options=(--stacktrace -Pswarm.version=${{ needs.android.outputs.name }} -Pswarm.build=${{ needs.android.outputs.build }})
+          ./gradlew -p desktop :core:test :app:test "${options[@]}"
+          ./gradlew -p desktop :app:packageMsi "${options[@]}"
       - name: Attach to the release
         shell: bash
         env:

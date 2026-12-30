@@ -61,6 +61,10 @@ that changes something.
   from your phone too. It can use files in the chat, and charts and files it
   makes land in the chat. Code and those files go to that server unencrypted and
   are deleted after the run. A switch in Settings turns this and search off.
+  Without a Honeycomb, Python and JavaScript run on the phone or PC itself, in a
+  browser's sandbox with no internet and no access to your files. Swarm downloads
+  Python (about 6 MB) from jsDelivr the first time, and packages like pandas when
+  code first uses them, and checks each against a known hash.
 - **Code review**: pick **Review code** beside the message box, then paste a
   GitHub pull request's link, pick a folder on a PC, or paste code. Public pull
   requests need nothing set up. With GitHub added in Settings, private ones work
@@ -135,6 +139,11 @@ or delete them. Notes go to whichever model you're using, cloud ones included,
 so there's a switch to turn memory off. Once a chat has files, web pages or
 other tool results in it, Swarm asks you before a model changes a note.
 
+To bring over what ChatGPT, Claude, Gemini or Copilot remembers, choose Import in
+the same place. Swarm copies a question for you to ask that assistant; paste its
+answer back and tick what to keep. It can also read the memories in Claude's data
+export. It doesn't bring over past chats.
+
 ## Linking devices
 
 In Settings, **Link a device** shows a code to scan with your phone's camera.
@@ -205,6 +214,14 @@ on your devices without linking them or having both open.
   chat uses any more go a week later, or an hour later if the server is full.
 - Turning it off, or signing out, leaves what's on the server there.
 
+## An assistant that's always on
+
+[Honeycomb](https://github.com/errordlien/Honeycomb) can run Swarm on your server.
+You message it in Nectar like anyone else, and it can do things on a schedule and
+message you what it found, even with your phone and PC off. It asks in the chat
+before it uses a tool. Link it with this app and the same chat shows up in both.
+What it can and can't do is in [server/README.md](server/README.md).
+
 ## Your data
 
 Chats, attached files, settings and API keys are encrypted on the device, with keys
@@ -240,6 +257,7 @@ New versions of libraries are tested and merged by themselves: see
 | `core/` | Models, chats, settings. Plain Kotlin, used by both apps |
 | `ui/` | The screens, compiled into both apps |
 | `app/` | Android |
+| `server/` | An always-on assistant for a home server. Part of the `desktop/` build. [More](server/README.md) |
 | `desktop/` | Windows, a separate Gradle build that needs no Android SDK |
 
 ```sh

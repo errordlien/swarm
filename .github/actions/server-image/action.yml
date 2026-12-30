@@ -1,0 +1,35 @@
+name: Swarm server image
+description: Builds and tests Swarm for a server, and leaves it in Docker as honeycomb-swarm:test
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: 21
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      with:
+        cache-provider: basic
+    # The Matrix project's encryption library, once per version. Its key is the script, which names the exact code.
+    - id: crypto
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: server/build/crypto/libmatrix_sdk_crypto_ffi.so
+        key: matrix-crypto-linux-x64-${{ hashFiles('desktop/scripts/build-crypto.sh') }}
+    - name: Build the Matrix encryption library
+      if: steps.crypto.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        SWARM_CRYPTO_WORK: ${{ runner.temp }}/rs
+      run: desktop/scripts/build-crypto.sh server/build/crypto
+    - name: Tests
+      shell: bash
+      env:
+        SWARM_CRYPTO_DIR: ${{ github.workspace }}/server/build/crypto
+      run: ./gradlew -p desktop :server:test :server:installDist --stacktrace
+    - name: Image
+      shell: bash
+      run: docker build --pull --build-arg COMMIT=${{ github.sha }} -t honeycomb-swarm:test server
+    - name: The image beside a real Synapse
+      shell: bash
+      run: server/tests/integration.py honeycomb-swarm:test
