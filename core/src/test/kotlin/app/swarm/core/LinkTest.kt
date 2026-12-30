@@ -72,7 +72,7 @@ class LinkTest {
 
     private fun sse(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
     // The pace holds for what it's sent as well, so it can't be too slow.
-    private fun slow(text: String) = MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\n" + ": wait\n\n".repeat(320) + "data: {\"choices\":[{\"delta\":{\"content\":\" end\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").throttleBody(512, 500, TimeUnit.MILLISECONDS).build()
+    private fun slow(text: String, lines: Int = 320) = MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\n" + ": wait\n\n".repeat(lines) + "data: {\"choices\":[{\"delta\":{\"content\":\" end\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").throttleBody(512, 500, TimeUnit.MILLISECONDS).build()
 
     /** A device that hangs up on anything but post-quantum key exchange. Neither end of Swarm's link may need less. */
     private object Strict : Preset {
@@ -152,7 +152,8 @@ class LinkTest {
 
     @Test fun `carries on when the line drops or the phone closes`() = runBlocking {
         val (phone, pc) = pair()
-        model.enqueue(slow("start"))
+        // Closing can take over two seconds, and it has to outlast that.
+        model.enqueue(slow("start", lines = 1_600))
         phone.swarm.send("Hi")
         phone.until { it.open?.path()?.last()?.text == "start" }
         val chat = phone.swarm.state.value.openId!!

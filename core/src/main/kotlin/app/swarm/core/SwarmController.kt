@@ -185,6 +185,8 @@ class SwarmController(
     private val replies = ConcurrentHashMap<String, Job>()
     private val unsaved: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val disk = Mutex()
+    /** Starting replies happens one at a time, as threads finish on their own time. */
+    private val starting = Any()
 
     private val signIn = SignIn(baseHttp, { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now, door)
     private val serverTools = ServerTools(baseHttp, helper ?: { account.helper() }, now) { offers -> mutable.update { it.copy(offers = offers) } }
@@ -201,6 +203,7 @@ class SwarmController(
     @Volatile private var closing = false
     @Volatile private var keysUnreadable = false
 
+    // Starts at once, on another thread, so everything it uses has to be above.
     init {
         scope.launch(Dispatchers.IO) {
             disk.withLock {
@@ -650,9 +653,6 @@ class SwarmController(
         }
         pump()
     }
-
-    /** Starting replies happens one at a time, as threads finish on their own time. */
-    private val starting = Any()
 
     /** Gives waiting mail to every chat that's free for it. */
     private fun pump() = synchronized(starting) {
