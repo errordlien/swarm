@@ -98,5 +98,10 @@ class ScreensTest {
         draw("chat-wide-dark", 1180, 900, dark = true, open = chat.id)
         draw("chat-wide-light", 1180, 900, dark = false, open = chat.id)
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
+        // A crash showed up here once in two runs, so look harder.
+        val failures = (1..60).mapNotNull { n ->
+            runCatching { draw("again", if (n % 2 == 0) 1180 else 400, 900, dark = true, open = chat.id) }.exceptionOrNull()
+        }
+        failures.firstOrNull()?.let { throw AssertionError("${failures.size} of 60 draws failed", it) }
     }
 }
