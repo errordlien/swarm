@@ -345,6 +345,8 @@ class SwarmController(
         val aside: String = "",
         /** What "always" is remembered by, instead of the chat. */
         val grants: String = chatId,
+        /** Something from outside is in the chat, even if it doesn't show as a tool's answer. */
+        val outside: Boolean = false,
     )
 
     private fun modelFor(chat: Conversation?): ModelRef = state.value.run { usable(settings.model) ?: usable(chat?.model) } ?: throw ChatException("No model is set up yet.")
@@ -437,7 +439,7 @@ class SwarmController(
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.notesById(), !project?.files.isNullOrEmpty())
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, history, "", state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true)
         start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }
@@ -1047,13 +1049,20 @@ class SwarmController(
 
     suspend fun findHomeserver(typed: String): Homeserver = matrix.find(typed)
 
-    /** Signs in with a password, or without one, on the page [open] shows, and starts syncing settings. */
+    /**
+     * Signs in with a password, or without one, on the page [open] shows, and
+     * starts syncing settings. A whole Matrix ID as [user] has to be who signs in.
+     */
     fun signInTo(server: Homeserver, user: String, password: String?, open: (String) -> Boolean) = Connecting {
         if (keysUnreadable) throw ChatException("Your saved keys couldn't be read, so signing in now would lose them. Restart Swarm first.")
         val device = "Swarm on $deviceName"
         val new = if (password != null) matrix.signIn(server, user, password, device) else {
             mutable.update { it.copy(signingIn = it.signingIn + 1) }
             try { matrix.signIn(server, device, open) } finally { mutable.update { it.copy(signingIn = it.signingIn - 1) } }
+        }
+        if (user.startsWith("@") && ':' in user && new.userId != user.trim()) {
+            runCatching { matrix.signOut(new) }
+            throw ChatException("You signed in as ${new.userId}, not ${user.trim()}.")
         }
         account.signedIn(new)
     }
