@@ -342,6 +342,8 @@ data class Settings(
     val webPages: Boolean = true,
     /** Run code and search on the person's Honeycomb, where it offers that. Not synced: the server could turn it on, and files used with code go there. */
     val serverTools: Boolean = true,
+    /** Makes pictures, for any chat model. Null for none. Every picture costs something, so the person picks it, on each device. */
+    val imageModel: ModelRef? = null,
     /** The person's other devices. */
     val devices: List<Device> = emptyList(),
     /** What the others call this one. Blank until it's changed from the usual name. */

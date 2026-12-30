@@ -61,6 +61,9 @@ that changes something.
   from your phone too. It can use files in the chat, and charts and files it
   makes land in the chat. Code and those files go to that server unencrypted and
   are deleted after the run. A switch in Settings turns this and search off.
+- **Pictures**: pick an image model in Settings, such as OpenAI's or OpenRouter's,
+  or one on your own machine that speaks OpenAI's images API. Any chat model can
+  then make pictures and change ones in the chat.
 - **Documents**: attach a PDF, Word, Excel or PowerPoint file (not the older .doc,
   .xls and .ppt) to a chat or project. Swarm reads the words on your device and
   sends those to the model, not the file. A scanned PDF goes as pictures of its

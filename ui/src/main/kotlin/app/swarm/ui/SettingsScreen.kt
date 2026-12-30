@@ -110,6 +110,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
             } else if (!state.searches) {
                 Text("To search the web, turn on AI tools in your Honeycomb and sign in with Matrix above, or add Exa or Tavily below.", color = quiet, style = MaterialTheme.typography.bodySmall)
             }
+            ImageModelRow(state, swarm)
             state.settings.servers.forEach { server ->
                 Card(Modifier.fillMaxWidth().clickable { changing = server }) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {

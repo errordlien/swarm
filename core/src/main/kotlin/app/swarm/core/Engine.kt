@@ -241,6 +241,7 @@ internal class Engine(
         if (settings.webPages) tools += webPageTool(web, pages)
         if (offers?.code == true) tools += server!!.codeTool(files)
         tools += makeTools(pdf, files)
+        settings.imageModel?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
         // Always taken, as what those two return isn't treated as coming from outside.
         val names = tools.mapTo(hashSetOf(REMEMBER, FORGET)) { it.name }

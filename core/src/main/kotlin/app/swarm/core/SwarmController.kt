@@ -1270,6 +1270,18 @@ class SwarmController(
         saveSettings()
     }
 
+    /** The model that makes pictures, on this device, or null for none. */
+    fun pickImageModel(ref: ModelRef?) {
+        mutable.update { it.copy(settings = it.settings.copy(imageModel = ref)) }
+        saveSettings()
+    }
+
+    /** Models that make pictures at a provider, by its own list or their names. */
+    suspend fun pictureModels(provider: Provider): List<String> {
+        val listed = try { client.pictureModels(provider, keys[provider.id]) } catch (_: ChatException) { emptyList() }
+        return listed.ifEmpty { state.value.settings.models[provider.id].orEmpty().filter(::makesPictures) }
+    }
+
     fun useServerTools(on: Boolean) {
         mutable.update { it.copy(settings = it.settings.copy(serverTools = on)) }
         saveSettings()
