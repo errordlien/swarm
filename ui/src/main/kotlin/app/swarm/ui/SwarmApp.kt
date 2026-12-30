@@ -192,8 +192,8 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
             }
         }
     }
-    if (adding) ProjectDialog(null, swarm, platform) { adding = false }
-    if (editing && project != null) ProjectDialog(project, swarm, platform) { editing = false }
+    if (adding) ProjectDialog(null, state, swarm, platform) { adding = false }
+    if (editing && project != null) ProjectDialog(project, state, swarm, platform) { editing = false }
 }
 
 /** A heading that opens and closes the projects under it. */

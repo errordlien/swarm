@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.swarm.core.ChatException
 import app.swarm.core.SwarmController
 import app.swarm.ui.PickedFile
+import app.swarm.ui.PickedFolder
 import app.swarm.ui.Platform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -51,6 +52,8 @@ class DesktopPlatform : Platform {
         val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Folder to work in" }
         return if (chooser.showDialog(null, "Work here") == JFileChooser.APPROVE_OPTION) chooser.selectedFile?.path else null
     }
+
+    override suspend fun pickProjectFolder(): PickedFolder? = pickFolder()?.let { PickedFolder(it, File(it).name.ifEmpty { it }, it) }
 
     override fun openUrl(url: String): Boolean = runCatching { Desktop.getDesktop().browse(URI(url)) }.isSuccess
 
