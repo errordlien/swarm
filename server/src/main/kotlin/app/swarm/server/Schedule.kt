@@ -127,5 +127,5 @@ data class Task(
 
 private val MOMENT = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, h:mm a", Locale.ENGLISH)
 
-fun moment(at: Long, zone: ZoneId): String = MOMENT.format(Instant.ofEpochMilli(at).atZone(zone))
+fun moment(at: Long, zone: ZoneId): String = MOMENT.format(Instant.ofEpochMilli(at).atZone(zone)).replace("AM", "am").replace("PM", "pm")
 fun today(at: Long, zone: ZoneId): LocalDate = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
