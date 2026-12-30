@@ -122,6 +122,33 @@ emoji and a colour. Give projects a group, like Work or Personal, and the sideba
 puts them under that heading, which you can close. Icons and groups follow the
 project to your other devices. Which groups are closed stays on each one.
 
+### Threads and the coordinator
+
+Every project has a **Coordinator**, at the top when you open the project. Give it
+something big and it can split the work into threads: separate chats that work side
+by side and report back to it. It then tells you what came of them.
+
+- Open a thread to see everything in it, or to join in. When you talk to a thread
+  yourself, only you get the answer, but the coordinator can look it up.
+- Tools ask you before they change something, in threads as anywhere else. A hand
+  shows which thread needs you. Neither the coordinator nor a thread can say yes
+  for you, and both are told which messages aren't yours.
+- Three threads work at once on a device. The rest wait. Change that, and what
+  threads run on, in **Edit project**. A thread can use another model than the
+  coordinator, on this device or a linked one.
+- **Stop all** stops everything in the project. After ten threads or twenty
+  answers in a row, the coordinator waits for you to say something.
+- Each reply shows about how many tokens it took. Threads add up quickly, so
+  mind what a cloud model costs.
+- Pick a model that's good with tools. Small ones tend to lose track.
+
+The device where you talk to the coordinator keeps it all going. With models on a
+linked PC, a thread already working carries on there while your phone is off, but
+the next step waits until the phone is back. Android gives apps six hours a day
+in the background. For long work, talk to the coordinator on the PC. Avoid using
+one coordinator from two devices at once: the later one hides the other's turn,
+which is then under the arrows beside the message.
+
 ## Pages, documents and code
 
 When a model writes a web page, drawing, document or longer code, it shows as a

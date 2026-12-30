@@ -70,12 +70,16 @@ fun ProjectDialog(shown: Project?, state: SwarmState, swarm: SwarmController, pl
     var problem by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    val state by swarm.state.collectAsState()
+    // These stay on this device, so they aren't part of the project.
+    var models by remember { mutableStateOf(state.settings.threadModels[project.id].orEmpty()) }
+    var atOnce by remember { mutableStateOf(state.settings.threadsAtOnce) }
     var styling by remember { mutableStateOf(false) }
     if (deleting) {
         AlertDialog(
             onDismissRequest = { deleting = false },
             title = { Text("Delete this project?") },
-            text = { Text("Its instructions and files will be gone, on your other devices too. Its chats stay, outside any project.") },
+            text = { Text("Its instructions and files will be gone, on your other devices too. Its chats and threads stay, outside any project. Work its coordinator has going stops.") },
             confirmButton = { TextButton({ swarm.deleteProject(project.id); onClose() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         )
@@ -95,7 +99,7 @@ fun ProjectDialog(shown: Project?, state: SwarmState, swarm: SwarmController, pl
                     project.group, { project = project.copy(group = it.take(Project.MAX_GROUP)) }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("Group") }, placeholder = { Text("Like Work or Personal") },
                 )
-                val groups = swarm.state.collectAsState().value.groups.map { it.name }.filter { it.isNotEmpty() }
+                val groups = state.groups.map { it.name }.filter { it.isNotEmpty() }
                 if (groups.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     groups.forEach { name ->
                         val on = project.group.trim().equals(name, ignoreCase = true)
@@ -133,10 +137,11 @@ fun ProjectDialog(shown: Project?, state: SwarmState, swarm: SwarmController, pl
                     }
                 }) { Text("Add files") }
                 FolderLinks(project.links, state, swarm, platform, onBusy = { adding = it }, onAdd = { project = project.linking(it) }, onRemove = { project = project.unlinking(it.id) })
+                ThreadSettings(state, swarm, models, atOnce) { picked, n -> models = picked; atOnce = n }
                 if (existing != null) TextButton({ deleting = true }) { Text("Delete project", color = MaterialTheme.colorScheme.error) }
             }
         },
-        confirmButton = { TextButton({ swarm.saveProject(project, existing); onClose() }, enabled = !adding && project.name.isNotBlank()) { Text("Save") } },
+        confirmButton = { TextButton({ swarm.saveProject(project, existing); swarm.setThreads(project.id, models, atOnce); onClose() }, enabled = !adding && project.name.isNotBlank()) { Text("Save") } },
         dismissButton = { TextButton(::onClose) { Text("Cancel") } },
     )
 }

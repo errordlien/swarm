@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import app.swarm.core.ChatStore
 import app.swarm.core.FolderPlaces
-import app.swarm.core.MessageState
 import app.swarm.core.LocalCode
 import app.swarm.core.SwarmController
 import computer.iroh.IrohAndroid
@@ -37,7 +36,7 @@ class SwarmApplication : Application() {
         // Copies that were made for other apps to show. Swarm's own are encrypted, so these shouldn't stay around.
         thread { File(cacheDir, "opened").deleteRecursively() }
         MainScope().launch {
-            swarm.state.map { it.hosting > 0 || it.signingIn > 0 || it.chats.values.any { chat -> chat.messages.any { m -> m.state == MessageState.STREAMING } } }
+            swarm.state.map { it.hosting > 0 || it.signingIn > 0 || it.working }
                 .distinctUntilChanged()
                 .collect { replying -> ReplyService.set(this@SwarmApplication, replying) }
         }

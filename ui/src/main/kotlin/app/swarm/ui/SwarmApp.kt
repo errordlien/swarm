@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
@@ -69,6 +70,7 @@ import app.swarm.core.Project
 import app.swarm.core.ProjectGroup
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.ThreadState
 import app.swarm.core.searchChats
 import kotlinx.coroutines.launch
 
@@ -173,21 +175,36 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
                     state.groups.forEach { group ->
                         val folded = group.name.isNotEmpty() && group.name.lowercase() in state.settings.foldedGroups
                         if (group.name.isNotEmpty()) item(key = "group ${group.name.lowercase()}") { GroupRow(group, folded, swarm) }
-                        if (!folded) items(group.projects, key = { it.id }) { ProjectRow(it) { swarm.openProject(it.id) } }
+                        if (!folded) items(group.projects, key = { it.id }) { ProjectRow(it, state) { swarm.openProject(it.id) } }
                     }
                     item(key = "new project") {
                         TextButton({ adding = true }) { Icon(Icons.Outlined.Add, null); Text("New project", Modifier.padding(start = 8.dp)) }
                     }
-                } else if (state.list.isEmpty()) {
+                } else {
+                    val lead = state.coordinator(project.id)
+                    item(key = "coordinator") {
+                        TeamRow(SwarmController.COORDINATOR, state.meeting || (lead != null && lead.id == state.openId), { swarm.openCoordinator(project.id); onOpened() }) {
+                            if (lead?.busy == true) ThreadMark(state.threadState(lead)) else Icon(Icons.Outlined.Hub, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    val threads = state.threads(project.id)
+                    if (threads.isNotEmpty()) {
+                        item(key = "threads") { Heading("Threads") }
+                        items(threads, key = { it.id }) { ChatRow(it, it.id == state.openId, null, synced, emptyList(), swarm, state.threadState(it)) { swarm.open(it.id); onOpened() } }
+                        item(key = "chats") { Heading("Chats") }
+                    }
+                }
+                val chats = state.list.filter { !state.onTeam(it) }
+                if (project != null && chats.isEmpty()) {
                     item(key = "empty") { Text("No chats here yet", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                items(state.list, key = { it.id }) { chat ->
+                items(chats, key = { it.id }) { chat ->
                     ChatRow(chat, chat.id == state.openId, null, synced, state.projects, swarm) { swarm.open(chat.id); onOpened() }
                 }
             } else {
                 if (hits.isEmpty()) item { Text("Nothing found", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(hits, key = { it.chat.id }) { hit ->
-                    ChatRow(hit.chat, hit.chat.id == state.openId, hit.snippet, synced, state.projects, swarm) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
+                    ChatRow(hit.chat, hit.chat.id == state.openId, hit.snippet, synced, if (state.onTeam(hit.chat)) emptyList() else state.projects, swarm) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
                 }
             }
         }
@@ -221,16 +238,33 @@ private fun GroupRow(group: ProjectGroup, folded: Boolean, swarm: SwarmControlle
 }
 
 @Composable
-private fun ProjectRow(project: Project, onClick: () -> Unit) {
+private fun ProjectRow(project: Project, state: SwarmState, onClick: () -> Unit) {
+    val busy = state.chats.values.filter { it.projectId == project.id && it.busy }.map(state::threadState)
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         ProjectIcon(project)
-        Text(project.name, Modifier.padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Text(project.name, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        if (busy.isNotEmpty()) ThreadMark(if (ThreadState.NEEDS_YOU in busy) ThreadState.NEEDS_YOU else ThreadState.WORKING)
+    }
+}
+
+@Composable
+private fun Heading(text: String) = Text(text, Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+private fun TeamRow(title: String, selected: Boolean, onClick: () -> Unit, mark: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable(onClick = onClick).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        mark()
+        Text(title, maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, onClick: () -> Unit) {
+private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, mark: ThreadState? = null, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -241,6 +275,7 @@ private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, syn
             .clickable(onClick = onClick).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (mark != null) Box(Modifier.padding(end = 10.dp)) { ThreadMark(mark) }
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             if (snippet != null) Text(snippet, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

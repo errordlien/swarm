@@ -36,7 +36,7 @@ internal class Host(
 
     fun hi(name: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty()) }, settings.sharedFolders, projectFolders = true)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty()) }, settings.sharedFolders, threads = true, projectFolders = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -77,9 +77,12 @@ internal class Host(
             if (store.addFile(file.name, file.mime, bytes, file.kind).id != file.id) return wire.send(Told.No("\"${file.name}\" was damaged on the way."))
         }
         val now = MutableStateFlow(ask.blank)
-        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, folders = folders.mounts(ask.folders, device))
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(ask.folders, device))
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) { now.value = it } }
+            withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {
+                // Only the person who asked can stop it without anyone wondering why.
+                now.value = if (it.notice == STOPPED && device to id !in stopped) it.copy(notice = "This was stopped on the device it ran on, before it finished.") else it
+            } }
         }
         val mine = Running(device, ask.folder, now, job)
         running.putIfAbsent(id, mine)?.let { return if (it.device == device) follow(it, wire) else wire.send(GONE) }
@@ -88,7 +91,7 @@ internal class Host(
         busy()
         job.invokeOnCompletion {
             // Stopped before it even began.
-            if (now.value.state == MessageState.STREAMING) now.value = now.value.stopped("Stopped.")
+            if (now.value.state == MessageState.STREAMING) now.value = now.value.stopped(STOPPED)
             busy()
             // Kept a while, for a device that dropped off and comes back for it.
             scope.launch { delay(KEEP_MS); running.remove(id, mine) }

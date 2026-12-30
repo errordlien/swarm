@@ -72,7 +72,7 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
                 // All of it, always: this is what the person is saying yes to.
                 val change = remember(call.arguments, call.before) { fileChange(call) }
                 arguments.filter { (name, _) -> change == null || name !in CHANGED }.forEach { (name, value) -> Block(name, value) }
-                call.about?.let { Block(if (call.name in setOf("remember", "forget")) "The note now" else "Where", it) }
+                call.about?.let { Block(when { call.name in setOf("remember", "forget") -> "The note now"; call.name.endsWith("_thread") -> "Thread"; else -> "Where" }, it) }
                 change?.let { DiffView(it, Modifier.heightIn(max = 420.dp)) }
                 if (!call.asking) call.result?.let { Block("Result", it) }
                 if (call.asking) {

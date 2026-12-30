@@ -95,8 +95,13 @@ import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.away
+import app.swarm.core.ThreadState
 import app.swarm.core.artifacts
+import app.swarm.core.fromTeam
+import app.swarm.core.isCoordinator
+import app.swarm.core.isThread
 import app.swarm.core.spot
+import app.swarm.core.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,14 +132,16 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
                         Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                            Text(chat?.title ?: "New chat", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                            Text(chat?.title ?: if (state.meeting) SwarmController.COORDINATOR else "New chat", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                             val project = if (chat == null) state.project else state.project(chat.projectId)
-                            if (project != null) Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            val thread = chat != null && chat.isThread && project != null
+                            if (project != null) Text(if (thread) "${project.name}, back to the coordinator" else project.name, if (thread) Modifier.clickable { swarm.openCoordinator(project.id) } else Modifier, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         when {
                             state.settings.providers.isEmpty() && state.settings.devices.isEmpty() && chat == null -> Welcome(onSettings)
+                            chat == null && state.meeting && state.project != null -> MeetCoordinator()
                             chat == null -> Text("What are we working on?", style = MaterialTheme.typography.headlineSmall)
                             else -> Messages(chat, state, swarm, platform, ::show)
                         }
@@ -193,8 +200,15 @@ private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmControll
     ) {
         items(path, key = { it.id }) { message ->
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
-                if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
+                if (message.fromTeam) TeamMessage(if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
+                else if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
                 else Reply(chat, message, state, swarm, platform, onOpen)
+            }
+        }
+        // On its way, once this chat is free or there's room for another thread.
+        if (state.onTeam(chat)) items(state.mailFor(chat.id), key = { "mail ${it.id}" }) { mail ->
+            Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
+                TeamMessage((if (chat.isCoordinator) "From a thread" else "From the coordinator") + ", waiting its turn", mail.text)
             }
         }
         item(key = "end") { Spacer(Modifier.size(1.dp)) }
@@ -243,7 +257,8 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
             if (step.reasoning.isNotBlank()) Thinking(step.reasoning, false)
             if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform) { onOpen(spot(message.id, at, it)) } }
             step.calls.forEachIndexed { i, call ->
-                ToolView(call) { swarm.answer(message, at, i, it) }
+                val thread = if (chat.isCoordinator && call.name == "start_thread") call.thread()?.let(state.chats::get) else null
+                if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call) { swarm.answer(message, at, i, it) }
                 call.files.forEach { MadeFile(it, swarm, platform, state.arrived) }
             }
         }
@@ -271,10 +286,18 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
                 Versions(chat, message, busy, swarm)
                 Action(Icons.Outlined.ContentCopy, "Copy", message.fullText.isNotEmpty()) { platform.copy(message.fullText) }
                 Action(Icons.Outlined.Refresh, "Try again", !busy) { swarm.retry(message) }
-                Text(writer(message, state), Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(writer(message, state) + used(message), Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
+}
+
+/** Roughly, as most providers don't say. */
+private fun used(message: Message): String = when (val n = message.tokens) {
+    0L -> ""
+    in 1..999 -> ", under 1k tokens"
+    in 1_000..999_999 -> ", about ${n / 1000}k tokens"
+    else -> ", about ${n / 100_000 / 10.0}m tokens"
 }
 
 /** The model that wrote it, and where if not here. */
@@ -356,6 +379,7 @@ private fun Composer(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { it.copy(files = it.files - gone) } }
+        state.open?.takeIf { it.isCoordinator && state.onTeam(it) }?.let { TeamStrip(it, state, swarm) }
         state.folder?.let { folder ->
             Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Working in $folder" + state.device?.let { " on ${it.name}" }.orEmpty(), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -434,11 +458,13 @@ private fun Composer(
                 Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp))
             }
             Spacer(Modifier.weight(1f))
-            if (state.replying) FilledIconButton({ swarm.stop() }) { Icon(Icons.Outlined.Stop, "Stop") }
+            val queued = state.open?.takeIf { it.isThread && state.onTeam(it) && state.threadState(it) == ThreadState.QUEUED && state.mailFor(it.id).isNotEmpty() }
+            if (queued != null && !ready) FilledIconButton({ swarm.stopThread(queued.id) }) { Icon(Icons.Outlined.Stop, "Stop") }
+            else if (state.replying) FilledIconButton({ swarm.stop() }) { Icon(Icons.Outlined.Stop, "Stop") }
             else FilledIconButton(onSend, enabled = ready) { Icon(Icons.Outlined.ArrowUpward, "Send") }
         }
     }
-    if (picking) ModelPicker(state, swarm) { picking = false }
+    if (picking) ModelPicker(state, swarm, state.model, swarm::pickModel) { picking = false }
 }
 
 @Composable
@@ -448,7 +474,7 @@ private fun Way(name: String, about: String) = Column(Modifier.widthIn(max = 280
 }
 
 @Composable
-private fun ModelPicker(state: SwarmState, swarm: SwarmController, onClose: () -> Unit) {
+fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, onPick: (ModelRef) -> Unit, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { swarm.refreshDevices() }
     AlertDialog(
@@ -477,8 +503,8 @@ private fun ModelPicker(state: SwarmState, swarm: SwarmController, onClose: () -
                                 Text(
                                     if (model in offer.models) model else "Use \"$model\"",
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                        .background(if (ref == state.model) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .clickable { swarm.pickModel(ref); onClose() }.padding(12.dp),
+                                        .background(if (ref == picked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .clickable { onPick(ref); onClose() }.padding(12.dp),
                                 )
                             }
                         }
