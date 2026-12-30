@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -20,22 +19,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import java.io.IOException
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLException
-
-/** Something went wrong, with a message written for the person. */
-open class ChatException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** The address may be fine for chatting, but it doesn't list its models. */
 class NoModelListException : ChatException("Something answered, but it didn't list any models. If the address is right, save it anyway and type a model's name when you pick one.")
 
+/** The model or its server can't use tools. */
+class NoToolsException(message: String) : ChatException(message)
+
 sealed interface ChatEvent {
     data class Text(val text: String) : ChatEvent
-    data class Reasoning(val text: String) : ChatEvent
+    data class Reasoning(val text: String, val field: String? = null) : ChatEvent
+    /** Tools the model wants used before it goes on. Comes once, just before [Finished]. */
+    data class Calls(val calls: List<ToolCall>) : ChatEvent
     /** The reply is complete. [reason] is the server's, like `stop` or `length`. */
     data class Finished(val reason: String?) : ChatEvent
 }
@@ -60,25 +56,27 @@ class ChatClient(
         val events = exchange(request, missing = ::NoModelListException) { response, emit ->
             val root = parse(response.body.string())
             val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray ?: throw NoModelListException()
-            data.forEach { item -> (item as? JsonObject)?.string("id")?.let(emit) }
+            data.forEach { item -> (item as? JsonObject)?.text("id")?.let(emit) }
         }.toList()
         return events.distinct().sortedBy { it.lowercase() }
     }
 
-    fun chat(provider: Provider, key: String?, model: String, messages: List<JsonObject>): Flow<ChatEvent> {
+    fun chat(provider: Provider, key: String?, model: String, messages: List<JsonObject>, tools: List<JsonObject> = emptyList()): Flow<ChatEvent> {
         val body = buildJsonObject {
             put("model", model)
             put("stream", true)
             put("messages", JsonArray(messages))
+            if (tools.isNotEmpty()) put("tools", JsonArray(tools))
         }.toString().toRequestBody("application/json".toMediaType())
         val request = request("${provider.baseUrl}/chat/completions", key)
             .header("Accept", "text/event-stream")
             .post(body).build()
-        return exchange(request, read = ::readReply)
+        return exchange(request, withTools = tools.isNotEmpty(), read = ::readReply)
     }
 
     private fun readReply(response: Response, emit: (ChatEvent) -> Unit) {
         val think = ThinkSplitter(emit)
+        val calls = CallCollector()
         val source = response.body.source()
         var finish: String? = null
         var done = false
@@ -94,67 +92,57 @@ class ChatClient(
             if (data == "[DONE]") {
                 done = true
             } else {
-                finish = readChunk(parse(data) ?: continue, think, emit) ?: finish
+                finish = readChunk(parse(data) ?: continue, think, calls, emit) ?: finish
             }
         }
         if (!done && finish == null && plain.isNotBlank()) {
             val root = parse(plain.toString()) ?: throw ChatException("That address answered, but not like an AI server.")
-            finish = readChunk(root, think, emit) ?: "stop"
+            finish = readChunk(root, think, calls, emit) ?: "stop"
         }
         think.end()
         if (!done && finish == null) throw ChatException("The connection dropped before the reply finished.")
+        calls.finished().takeIf { it.isNotEmpty() }?.let { emit(ChatEvent.Calls(it)) }
         emit(ChatEvent.Finished(finish))
     }
 
     /** Handles one chunk and returns its finish reason, if it has one. */
-    private fun readChunk(root: JsonElement, think: ThinkSplitter, emit: (ChatEvent) -> Unit): String? {
+    private fun readChunk(root: JsonElement, think: ThinkSplitter, calls: CallCollector, emit: (ChatEvent) -> Unit): String? {
         val chunk = root as? JsonObject ?: return null
         errorMessage(chunk)?.let { throw ChatException(it) }
         val choice = (chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
         val delta = choice["delta"] as? JsonObject ?: choice["message"] as? JsonObject
         if (delta != null) {
             // Not in OpenAI's own API; servers settled on one of these two names.
-            (delta.string("reasoning_content") ?: delta.string("reasoning"))
-                ?.takeIf { it.isNotEmpty() }?.let { emit(ChatEvent.Reasoning(it)) }
-            delta.string("content")?.takeIf { it.isNotEmpty() }?.let(think::add)
+            listOf("reasoning_content", "reasoning").firstOrNull { !delta.text(it).isNullOrEmpty() }
+                ?.let { emit(ChatEvent.Reasoning(delta.text(it)!!, it)) }
+            delta.text("content")?.takeIf { it.isNotEmpty() }?.let(think::add)
+            (delta["tool_calls"] as? JsonArray)?.forEach { (it as? JsonObject)?.let(calls::add) }
         }
-        return choice.string("finish_reason")
-    }
-
-    private fun request(url: String, key: String?): Request.Builder {
-        val builder = try {
-            Request.Builder().url(url)
-        } catch (e: IllegalArgumentException) {
-            throw ChatException("The provider's address isn't valid.", e)
-        }
-        if (!key.isNullOrBlank()) {
-            // A pasted key can hide characters a header can't carry.
-            if (key.any { it.code !in 0x21..0x7e }) throw ChatException("The API key has characters that don't belong in a key. Paste it again.")
-            builder.header("Authorization", "Bearer $key")
-        }
-        return builder
+        return choice.text("finish_reason")
     }
 
     /** Runs a call off the main thread. Stopping the collector drops the connection straight away. */
-    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
+    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, withTools: Boolean = false, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
         val call = http.newCall(request)
         launch(Dispatchers.IO) {
             try {
                 call.execute().use { response ->
                     if (missing != null && response.code in setOf(404, 405, 501)) throw missing()
-                    if (!response.isSuccessful) throw failure(response)
+                    if (!response.isSuccessful) throw failure(response, withTools)
                     read(response) { trySendBlocking(it) }
                 }
                 close()
             } catch (e: Exception) {
-                close(explain(e))
+                close(explain(e, "The provider"))
             }
         }
         awaitClose { call.cancel() }
     }
 
-    private fun failure(response: Response): ChatException {
+    private fun failure(response: Response, withTools: Boolean): ChatException {
         val detail = runCatching { parse(response.peekBody(MAX_ERROR_BYTES).string()) as? JsonObject }.getOrNull()?.let(::errorMessage)
+        // Ollama and others say no to the whole request when a model has no tools.
+        if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && NO_TOOLS.containsMatchIn(detail)) throw NoToolsException(detail)
         val summary = when (response.code) {
             401, 403 -> "The provider refused the API key."
             404 -> "The provider doesn't know that address or model."
@@ -166,32 +154,48 @@ class ChatClient(
         return ChatException(if (detail.isNullOrBlank()) summary else "$summary It said: ${detail.take(500)}")
     }
 
-    private fun explain(e: Exception): Exception = when (e) {
-        is ChatException -> e
-        is UnknownHostException -> ChatException("Couldn't find that address. Check it, and your connection.", e)
-        is ConnectException -> ChatException("Nothing answered at that address. Is the server running?", e)
-        is SocketTimeoutException -> ChatException("The provider took too long to answer.", e)
-        is SSLException -> ChatException("Couldn't make a secure connection to the provider.", e)
-        is IOException -> ChatException("The connection dropped.", e)
-        else -> e
-    }
-
     private companion object {
         const val MAX_ERROR_BYTES = 64L * 1024
+        val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
         val SSE_FIELD = Regex("^(event|id|retry):")
     }
 }
 
-private val lenient = Json { ignoreUnknownKeys = true }
-
-private fun parse(text: String): JsonElement? = runCatching { lenient.parseToJsonElement(text) }.getOrNull()
-
-private fun JsonObject.string(name: String): String? = (get(name) as? JsonPrimitive)?.contentOrNull
-
 private fun errorMessage(root: JsonObject): String? = when (val error = root["error"]) {
-    is JsonObject -> error.string("message") ?: error.toString()
+    is JsonObject -> error.text("message") ?: error.toString()
     is JsonPrimitive -> error.contentOrNull
     else -> null
+}
+
+/** Puts tool calls together from the pieces they arrive in. */
+internal class CallCollector {
+    private class Parts(var id: String?) {
+        var name = ""
+        val arguments = StringBuilder()
+        var extra: JsonObject? = null
+    }
+    private val calls = mutableListOf<Pair<Int?, Parts>>()
+
+    fun add(delta: JsonObject) {
+        val index = delta.text("index")?.toIntOrNull()
+        val id = delta.text("id")?.ifEmpty { null }
+        // Some servers leave out the index, or number every call 0. A new id always means a new call.
+        val name = (delta["function"] as? JsonObject)?.text("name")
+        val known = if (index == null && id == null && !name.isNullOrEmpty()) null else calls.lastOrNull { (i, parts) -> if (index != null) i == index && (id == null || parts.id == null || id == parts.id) else id == null || id == parts.id }?.second
+        val parts = known ?: Parts(id).also { calls += index to it }
+        if (parts.id == null) parts.id = id
+        (delta["extra_content"] as? JsonObject)?.let { parts.extra = it }
+        val function = delta["function"] as? JsonObject ?: return
+        if (parts.name.isEmpty()) parts.name = function.text("name").orEmpty()
+        when (val arguments = function["arguments"]) {
+            is JsonPrimitive -> parts.arguments.append(arguments.contentOrNull.orEmpty())
+            is JsonObject -> parts.arguments.append(arguments.toString())
+            else -> Unit
+        }
+    }
+
+    fun finished(): List<ToolCall> = calls.map { it.second }.filter { it.name.isNotEmpty() }
+        .map { ToolCall(it.id ?: "call_${newId().replace("-", "").take(24)}", it.name, arguments = it.arguments.toString().ifBlank { "{}" }, extra = it.extra) }
 }
 
 /**

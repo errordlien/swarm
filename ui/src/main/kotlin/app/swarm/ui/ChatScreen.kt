@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Refresh
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Attachment
 import app.swarm.core.AttachmentKind
+import app.swarm.core.CallState
 import app.swarm.core.ChatException
 import app.swarm.core.Conversation
 import app.swarm.core.Message
@@ -198,8 +200,15 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
     val busy = state.replying
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val streaming = message.state == MessageState.STREAMING
+        message.steps.forEachIndexed { at, step ->
+            if (step.reasoning.isNotBlank()) Thinking(step.reasoning, false)
+            if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform) }
+            step.calls.forEachIndexed { i, call -> ToolView(call) { swarm.answer(message.id, at, i, it) } }
+        }
+        // While a tool runs or waits for an answer, that's what's being waited for.
+        val usingTool = message.steps.lastOrNull()?.calls.orEmpty().any { it.state == CallState.RUNNING || it.state == CallState.WAITING }
         if (message.reasoning.isNotBlank()) Thinking(message.reasoning, streaming && message.text.isEmpty())
-        else if (streaming && message.text.isEmpty()) {
+        else if (streaming && message.text.isEmpty() && !usingTool) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 Text("Waiting for ${message.model?.model.orEmpty()}", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -218,7 +227,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
         if (!streaming) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Versions(chat, message, busy, swarm)
-                Action(Icons.Outlined.ContentCopy, "Copy", message.text.isNotEmpty()) { platform.copy(message.text) }
+                Action(Icons.Outlined.ContentCopy, "Copy", message.fullText.isNotEmpty()) { platform.copy(message.fullText) }
                 Action(Icons.Outlined.Refresh, "Try again", !busy) { swarm.retry(message) }
                 Text(message.model?.model.orEmpty(), Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -298,6 +307,12 @@ private fun Composer(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { Draft(it.text, it.files - gone) } }
+        if (platform.isDesktop) state.folder?.let { folder ->
+            Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Working in $folder", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                Action(Icons.Outlined.Close, "Stop working in this folder", !state.replying) { swarm.workIn(null) }
+            }
+        }
         problem?.let { Text(it, Modifier.padding(horizontal = 8.dp).clickable { problem = null }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         BasicTextField(
             draft.text, { text -> onChange { Draft(text, it.files) } },
@@ -330,6 +345,7 @@ private fun Composer(
                     }
                 }
             }) { Icon(Icons.Outlined.AttachFile, "Attach files") }
+            if (platform.isDesktop) IconButton({ scope.launch { platform.pickFolder()?.let(swarm::workIn) } }, enabled = !state.replying) { Icon(Icons.Outlined.FolderOpen, "Work in a folder") }
             TextButton({ if (state.settings.providers.isEmpty()) onSettings() else picking = true }, Modifier.weight(1f, fill = false)) {
                 Text(state.model?.model ?: "Pick a model", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp))

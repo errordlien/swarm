@@ -16,6 +16,8 @@ import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.net.URI
+import javax.swing.JFileChooser
+import javax.swing.UIManager
 
 class DesktopPlatform : Platform {
     override val version: String = System.getProperty("swarm.version", "dev")
@@ -37,6 +39,13 @@ class DesktopPlatform : Platform {
             }
             each(picked)
         }
+    }
+
+    override suspend fun pickFolder(): String? {
+        // Java can't open Windows' newer folder picker, but this one can look like the rest of Windows.
+        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+        val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Folder to work in" }
+        return if (chooser.showDialog(null, "Work here") == JFileChooser.APPROVE_OPTION) chooser.selectedFile?.path else null
     }
 
     override fun openUrl(url: String) {

@@ -4,17 +4,25 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Turns what people type or paste into a base address, or null if it can't be one. */
 fun normaliseBaseUrl(typed: String): String? {
-    var text = typed.trim().trimEnd('/')
-    if (text.isEmpty()) return null
-    if ("://" !in text) {
-        val host = text.substringBefore('/').let { if (it.startsWith("[")) it.substringBefore(']') + "]" else it.substringBefore(':') }
-        text = (if (isLocalHost(host)) "http://" else "https://") + text
-    }
+    var text = withScheme(typed.trim().trimEnd('/')) ?: return null
     text = text.removeSuffix("/chat/completions").removeSuffix("/models").trimEnd('/')
     val url = text.toHttpUrlOrNull() ?: return null
     // A key belongs in the key box, where it's encrypted, not in an address.
     if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return null
     return if (url.encodedPath == "/") "$text/v1" else text
+}
+
+/** The same for a tool server, whose address is used exactly as it is. */
+fun normaliseServerUrl(typed: String): String? {
+    val text = withScheme(typed.trim()) ?: return null
+    val url = text.toHttpUrlOrNull() ?: return null
+    return text.takeIf { url.username.isEmpty() && url.password.isEmpty() && url.fragment == null }
+}
+
+private fun withScheme(text: String): String? {
+    if (text.isEmpty() || "://" in text) return text.ifEmpty { null }
+    val host = text.substringBefore('/').let { if (it.startsWith("[")) it.substringBefore(']') + "]" else it.substringBefore(':') }
+    return (if (isLocalHost(host)) "http://" else "https://") + text
 }
 
 /** On this device or the home network, going by the address alone. */

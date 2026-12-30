@@ -9,10 +9,10 @@ fun searchChats(chats: List<Conversation>, query: String): List<SearchHit> {
     fun matches(text: String) = words.all { text.contains(it, ignoreCase = true) }
     return chats.sortedByDescending { it.updatedAt }.mapNotNull { chat ->
         // Other versions of the chat count too; opening the hit switches to it.
-        val message = chat.messages.lastOrNull { matches(it.text) }
+        val message = chat.messages.lastOrNull { matches(it.fullText) }
         when {
             matches(chat.title) -> SearchHit(chat, null, null)
-            message != null -> SearchHit(chat, message.id, snippet(message.text, words.first()))
+            message != null -> SearchHit(chat, message.id, snippet(message.fullText, words.first()))
             else -> null
         }
     }

@@ -15,6 +15,9 @@ interface Platform {
     /** Hands over each picked file in turn, so only one is in memory. Throws a ChatException if one can't be used. */
     suspend fun pickFiles(each: suspend (PickedFile) -> Unit)
 
+    /** Lets the person pick a folder for the AI to work in. Null if they change their mind. Only asked for on a computer. */
+    suspend fun pickFolder(): String?
+
     fun openUrl(url: String)
 
     fun copy(text: String)

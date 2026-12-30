@@ -100,6 +100,9 @@ class MainActivity : ComponentActivity(), Platform {
         return PickedFile(name, contentResolver.getType(uri), out.toByteArray())
     }
 
+    /** Android keeps apps to their own files, so there's no working in a folder here. */
+    override suspend fun pickFolder(): String? = null
+
     override fun openUrl(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }

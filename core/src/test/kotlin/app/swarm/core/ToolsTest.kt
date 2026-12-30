@@ -1,0 +1,114 @@
+package app.swarm.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.file.Files
+
+class ToolsTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val windows = System.getProperty("os.name").startsWith("Windows")
+
+    private fun run(name: String, vararg args: Pair<String, String>): ToolResult = runBlocking {
+        computerTools(folder.root).first { it.name == name }.run(JsonObject(args.associate { it.first to JsonPrimitive(it.second) }))
+    }
+
+    @Test fun `works with files in the folder`() {
+        assertEquals("Created a/b.txt.", run("write_file", "path" to "a/b.txt", "content" to "one\r\ntwo\r\nthree").text)
+        assertEquals("a/", run("list_folder").text)
+        assertTrue(run("read_file", "path" to "a/b.txt", "start_line" to "2").text.startsWith("two\nthree"))
+        assertEquals("a/b.txt:2: two", run("search_files", "text" to "TWO").text)
+        assertFalse(run("edit_file", "path" to "a/b.txt", "old_text" to "one\ntwo", "new_text" to "1\n2").failed)
+        assertEquals("1\r\n2\r\nthree", File(folder.root, "a/b.txt").readText())
+        assertTrue(run("edit_file", "path" to "a/b.txt", "old_text" to "\n", "new_text" to "").text.contains("more than once"))
+        assertTrue(run("edit_file", "path" to "a/b.txt", "old_text" to "nope", "new_text" to "").failed)
+    }
+
+    @Test fun `stays inside the folder`() {
+        val outside = Files.createTempDirectory("outside").toFile()
+        File(outside, "secret").writeText("hidden")
+        listOf("../x", "a/../../x", File(outside, "secret").path).forEach { path ->
+            assertTrue(path, run("read_file", "path" to path).text.contains("outside the working folder"))
+            assertTrue(path, run("write_file", "path" to path, "content" to "x").failed)
+        }
+        val linked = runCatching { Files.createSymbolicLink(File(folder.root, "link").toPath(), outside.toPath()) }.isSuccess
+        assumeTrue("Windows may not allow links", linked)
+        assertTrue(run("read_file", "path" to "link/secret").text.contains("outside"))
+        assertTrue(run("write_file", "path" to "link/new", "content" to "x").failed)
+        assertEquals("Nothing found.", run("search_files", "text" to "hidden").text)
+        outside.deleteRecursively()
+    }
+
+    @Test fun `runs commands`() {
+        // Off Windows, accents depend on the machine's language settings.
+        val word = if (windows) "héllo" else "hello"
+        assertEquals("$word \"you\"", run("run_command", "command" to if (windows) "Write-Output '$word \"you\"'" else "echo '$word \"you\"'").text)
+        assertEquals(folder.root.canonicalFile, File(run("run_command", "command" to if (windows) "(Get-Location).Path" else "pwd").text).canonicalFile)
+        val failed = run("run_command", "command" to if (windows) "cmd /c 'echo oops& exit 3'" else "echo oops; exit 3")
+        assertTrue(failed.text, failed.failed && failed.text.startsWith("oops") && failed.text.endsWith("[Exit code 3]"))
+        val long = run("run_command", "command" to if (windows) "'x' * 100000" else "head -c 100000 /dev/zero | tr '\\0' x")
+        assertTrue(long.text.length in 28_000..29_000)
+    }
+
+    @Test fun `stops commands that take too long or are cancelled`() = runBlocking {
+        val slow = if (windows) "Write-Output start; Start-Sleep 60" else "echo start; sleep 60 & wait"
+        val began = System.nanoTime()
+        val late = run("run_command", "command" to slow, "timeout_seconds" to if (windows) "8" else "1")
+        assertTrue(late.text, late.failed && late.text.startsWith("start") && "Stopped" in late.text)
+        val job = async { runCommand(folder.root, slow, 60) }
+        delay(500)
+        job.cancelAndJoin()
+        assertTrue(job.getCompletionExceptionOrNull() is CancellationException)
+        assertTrue((System.nanoTime() - began) / 1e9 < 30)
+    }
+
+    @Test fun `turns a web page into text and never follows it elsewhere`() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        val tool = webPageTool(OkHttpClient())
+        fun args(path: String) = JsonObject(mapOf("url" to JsonPrimitive(server.url(path).toString())))
+        server.enqueue(MockResponse.Builder().setHeader("Content-Type", "text/html").body("<html><head><title>Fish &amp; chips</title><style>x{}</style></head><body><script>bad()</script><p>Hot&#33;</p><a class=x href=\"https://a.example/b\">menu</a></body></html>").build())
+        assertEquals("Fish & chips\nHot!\nmenu (https://a.example/b)", tool.run(args("/")).text)
+        server.enqueue(MockResponse.Builder().code(302).setHeader("Location", "http://192.168.1.1/admin").build())
+        assertTrue(tool.run(args("/")).text.contains("moved to http://192.168.1.1/admin"))
+        assertEquals(2, server.requestCount)
+        assertEquals(tool.covers(args("/a")), tool.covers(args("/b")))
+        server.close()
+    }
+
+    @Test fun `puts tool calls together however they arrive`() {
+        fun collect(vararg deltas: String) = CallCollector().apply { deltas.forEach { add(parse(it) as JsonObject) } }.finished().map { "${it.id}|${it.name}|${it.arguments}" }
+        assertEquals(
+            listOf("a|f|{\"x\":1}", "b|g|{}"),
+            collect("""{"index":0,"id":"a","function":{"name":"f","arguments":""}}""", """{"index":0,"function":{"arguments":"{\"x\""}}""", """{"index":0,"function":{"arguments":":1}"}}""", """{"index":1,"id":"b","function":{"name":"g"}}"""),
+        )
+        // All numbered 0, and arguments as an object.
+        assertEquals(listOf("a|f|{\"x\":1}", "b|f|{}"), collect("""{"index":0,"id":"a","function":{"name":"f","arguments":{"x":1}}}""", """{"index":0,"id":"b","function":{"name":"f","arguments":"{}"}}"""))
+        assertEquals(2, collect("""{"function":{"name":"f","arguments":"{}"}}""", """{"function":{"name":"f","arguments":"{}"}}""").size)
+    }
+
+    @Test fun `follows the rules for arguments in headers`() {
+        fun paths(properties: String) = McpClient.headerPaths(parse("""{"type":"object","properties":$properties}""") as JsonObject)
+        assertEquals(mapOf("Region" to listOf("a", "b")), paths("""{"a":{"type":"object","properties":{"b":{"type":"string","x-mcp-header":"Region"}}}}"""))
+        assertNull(paths("""{"a":{"type":"number","x-mcp-header":"N"}}"""))
+        assertNull(paths("""{"a":{"type":"array","items":{"type":"string","x-mcp-header":"N"}}}"""))
+        assertNull(paths("""{"a":{"type":"string","x-mcp-header":"N"},"b":{"type":"string","x-mcp-header":"n"}}"""))
+        assertEquals("=?base64?IHBhZGRlZCA=?=", McpClient.headerValue(" padded "))
+        assertEquals("us-west1", McpClient.headerValue("us-west1"))
+    }
+}
