@@ -19,10 +19,16 @@ fun normaliseServerUrl(typed: String): String? {
     return text.takeIf { url.username.isEmpty() && url.password.isEmpty() && url.fragment == null }
 }
 
-private fun withScheme(text: String): String? {
+internal fun withScheme(text: String): String? {
     if (text.isEmpty() || "://" in text) return text.ifEmpty { null }
     val host = text.substringBefore('/').let { if (it.startsWith("[")) it.substringBefore(']') + "]" else it.substringBefore(':') }
     return (if (isLocalHost(host)) "http://" else "https://") + text
+}
+
+/** On this very device, so the address means something else on any other. */
+internal fun isThisDevice(url: String): Boolean {
+    val host = url.toHttpUrlOrNull()?.host?.trim('[', ']')?.lowercase() ?: return false
+    return host == "localhost" || host.endsWith(".localhost") || host == "::1" || host == "0.0.0.0" || host == "::" || Regex("127(\\.\\d+){3}").matches(host)
 }
 
 /** On this device or the home network, going by the address alone. */

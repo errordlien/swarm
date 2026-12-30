@@ -1,0 +1,146 @@
+package app.swarm.core
+
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+/** A homeserver, and how it lets people sign in. */
+data class Homeserver(
+    val url: String,
+    val name: String,
+    /** With a username and password, here. */
+    val password: Boolean,
+    /** On its own page, or its sign-in provider's. */
+    val browser: Boolean,
+)
+
+@Serializable
+internal data class MatrixAccount(val url: String, val userId: String, val token: String)
+
+/** The homeserver doesn't know this sign-in any more. */
+internal class SignedOutException(message: String) : ChatException(message)
+
+/** The little of Matrix that settings need. No rooms, and nothing encrypted for other people. */
+internal class Matrix(http: OkHttpClient) {
+    private val http = http.newBuilder().readTimeout(75, TimeUnit.SECONDS).build()
+    private val quick = http.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+
+    private class Answer(val status: Int, val body: JsonObject?) {
+        val code = body?.text("errcode")
+        val problem: String get() = body?.text("error")?.take(300)?.let { "It said: $it" } ?: "(Error $status.)"
+    }
+
+    private suspend fun send(request: Request, client: OkHttpClient = http): Answer =
+        client.fetch(request, "Your homeserver") { Answer(it.code, parse(it.peekBody(MAX_ANSWER).string()) as? JsonObject) }
+
+    private fun at(base: String, vararg path: String): HttpUrl.Builder {
+        val url = base.toHttpUrlOrNull()?.takeIf { !isExposed(base) } ?: throw ChatException("That homeserver's address isn't one Swarm can use safely. It has to be https.")
+        return url.newBuilder().addPathSegments("_matrix/client/v3").apply { path.forEach(::addPathSegment) }
+    }
+
+    private fun body(json: JsonObject) = json.toString().toRequestBody("application/json".toMediaType())
+
+    /** Finds the homeserver for a Matrix ID, a server name or an address. */
+    suspend fun find(typed: String): Homeserver {
+        val text = typed.trim().trimEnd('/')
+        val name = if (text.startsWith("@")) text.substringAfter(':', "") else text
+        val direct = withScheme(name)?.takeIf { it.toHttpUrlOrNull() != null } ?: throw ChatException("Type your Matrix ID, like @you:example.org, or your homeserver's address.")
+        if (isExposed(direct)) throw ChatException("That address isn't encrypted, so signing in there isn't safe. Use https.")
+        val places = if ("://" in name || isLocalHost(direct.toHttpUrlOrNull()!!.host)) listOf(direct) else {
+            val told = try {
+                send(Request.Builder().url("$direct/.well-known/matrix/client").build(), quick).takeIf { it.status == 200 }?.body
+            } catch (e: ChatException) { null }
+            listOfNotNull((told?.get("m.homeserver") as? JsonObject)?.text("base_url")?.trimEnd('/'), direct, "https://matrix.$name").distinct()
+        }
+        var problem: ChatException? = null
+        for (place in places) {
+            val flows = try {
+                (send(Request.Builder().url(at(place, "login").build()).build(), quick).body?.get("flows") as? JsonArray)?.mapNotNull { (it as? JsonObject)?.text("type") } ?: continue
+            } catch (e: ChatException) {
+                if (problem == null) problem = e
+                continue
+            }
+            val found = Homeserver(place, name.substringAfter("://"), "m.login.password" in flows, "m.login.sso" in flows)
+            if (!found.password && !found.browser) throw ChatException("That homeserver only has ways to sign in that Swarm doesn't know.")
+            return found
+        }
+        throw problem ?: ChatException("No Matrix homeserver answered there.")
+    }
+
+    suspend fun signIn(server: Homeserver, user: String, password: String, device: String): MatrixAccount = begin(server, device) {
+        put("type", "m.login.password")
+        putJsonObject("identifier") { put("type", "m.id.user"); put("user", user.trim()) }
+        put("password", password)
+    }
+
+    /** Signs in on the homeserver's own page, which [open] shows. */
+    suspend fun signIn(server: Homeserver, device: String, open: (String) -> Boolean): MatrixAccount = BrowserReturn.open().use { door ->
+        val state = randomBytes(16).joinToString("") { "%02x".format(it) }
+        val page = at(server.url, "login", "sso", "redirect").setQueryParameter("redirectUrl", "http://127.0.0.1:${door.port}/?state=$state").build()
+        if (!open(page.toString())) throw ChatException("Couldn't open your browser to sign in.")
+        val answer = withTimeoutOrNull(PATIENCE_MS) { door.wait(state) } ?: throw ChatException("Signing in took too long. Try again.")
+        val token = answer.queryParameter("loginToken") ?: throw ChatException("Your homeserver didn't finish signing you in. Try again.")
+        begin(server, device) { put("type", "m.login.token"); put("token", token) }
+    }
+
+    private suspend fun begin(server: Homeserver, device: String, way: JsonObjectBuilder.() -> Unit): MatrixAccount {
+        val answer = send(Request.Builder().url(at(server.url, "login").build()).post(body(buildJsonObject { way(); put("initial_device_display_name", device) })).build())
+        val user = answer.body?.text("user_id")
+        val token = answer.body?.text("access_token")
+        if (answer.status != 200 || user == null || token == null) {
+            throw ChatException(if (answer.code == "M_FORBIDDEN") "Your homeserver didn't accept that. Check your username and password." else "Your homeserver didn't sign you in. ${answer.problem}")
+        }
+        return MatrixAccount(server.url, user, token)
+    }
+
+    private suspend fun ask(account: MatrixAccount, url: HttpUrl, change: Request.Builder.() -> Unit = {}): Answer {
+        val answer = send(Request.Builder().url(url).header("Authorization", "Bearer ${account.token}").apply(change).build())
+        if (answer.status == 401 && answer.code == "M_UNKNOWN_TOKEN") throw SignedOutException("Your homeserver signed this device out.")
+        return answer
+    }
+
+    suspend fun signOut(account: MatrixAccount) { ask(account, at(account.url, "logout").build()) { post(body(JsonObject(emptyMap()))) } }
+
+    private fun dataUrl(account: MatrixAccount, type: String) = at(account.url, "user", account.userId, "account_data", type).build()
+
+    /** What the account keeps under [type], or null if nothing. */
+    suspend fun get(account: MatrixAccount, type: String): JsonObject? {
+        val answer = ask(account, dataUrl(account, type))
+        // Only the homeserver itself can say there's nothing. A proxy's 404 looks alike, and would get settings overwritten.
+        if (answer.status == 404 && answer.code == "M_NOT_FOUND") return null
+        return answer.body?.takeIf { answer.status == 200 } ?: throw ChatException("Your homeserver couldn't be asked for your settings. ${answer.problem}")
+    }
+
+    suspend fun put(account: MatrixAccount, type: String, content: JsonObject) {
+        val answer = ask(account, dataUrl(account, type)) { put(body(content)) }
+        if (answer.status != 200) throw ChatException("Your homeserver didn't keep your settings. ${answer.problem}")
+    }
+
+    /** Waits up to [wait] for something under one of [types] to change. Gives where to carry on from, and what changed. */
+    suspend fun changes(account: MatrixAccount, types: Collection<String>, since: String?, wait: Long): Pair<String, Set<String>> {
+        val filter = """{"presence":{"types":[]},"account_data":{"types":[${types.joinToString(",") { "\"$it\"" }}]},"room":{"rooms":[]}}"""
+        val url = at(account.url, "sync").setQueryParameter("filter", filter).setQueryParameter("timeout", wait.toString()).setQueryParameter("set_presence", "offline")
+        if (since != null) url.setQueryParameter("since", since)
+        val answer = ask(account, url.build())
+        val next = answer.body?.text("next_batch")?.takeIf { answer.status == 200 } ?: throw ChatException("Your homeserver couldn't be asked for changes. ${answer.problem}")
+        val events = (answer.body["account_data"] as? JsonObject)?.get("events") as? JsonArray
+        return next to events.orEmpty().mapNotNull { (it as? JsonObject)?.text("type") }.toSet()
+    }
+
+    private companion object {
+        const val PATIENCE_MS = 10 * 60_000L
+        const val MAX_ANSWER = 2L * 1024 * 1024
+    }
+}

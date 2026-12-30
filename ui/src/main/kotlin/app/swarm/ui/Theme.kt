@@ -5,7 +5,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import app.swarm.core.SwarmController
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 // Hive's family colours: amber on dark ink.
 private val Dark = darkColorScheme(
@@ -37,4 +44,13 @@ private val Light = lightColorScheme(
 @Composable
 fun SwarmTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (dark) Dark else Light, content = content)
+}
+
+/** Light or dark as the person chose in Settings, or else like the device. [onDark] hears which it is. */
+@Composable
+fun SwarmTheme(swarm: SwarmController, onDark: (Boolean) -> Unit = {}, content: @Composable () -> Unit) {
+    val theme by remember(swarm) { swarm.state.map { it.settings.theme }.distinctUntilChanged() }.collectAsState(null)
+    val dark = if (theme == null) isSystemInDarkTheme() else theme == "dark"
+    LaunchedEffect(dark) { onDark(dark) }
+    SwarmTheme(dark, content)
 }

@@ -1,0 +1,364 @@
+package app.swarm.core
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
+
+private val vectors = Json.parseToJsonElement(SettingsSyncTest::class.java.getResource("/settings-sync-vectors.json")!!.readText()) as JsonObject
+private operator fun JsonObject.div(name: String) = get(name) as JsonObject
+
+class SettingsSyncTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** The account's data: type to content. */
+    private val stored = ConcurrentHashMap<String, JsonObject>()
+    private val log = java.util.concurrent.CopyOnWriteArrayList<String>()
+    @Volatile private var broken = false
+    @Volatile private var dead = false
+    private val providerKeys = ConcurrentHashMap.newKeySet<String>()
+
+    private val server = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.url.encodedPathSegments.map { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }
+                fun ok(body: String = "{}") = MockResponse(body = body)
+                fun no(status: Int, code: String) = MockResponse(code = status, body = "{\"errcode\":\"$code\",\"error\":\"No.\"}")
+                if (path.last() == "models") {
+                    providerKeys += request.headers["Authorization"].orEmpty()
+                    return ok("{\"data\":[{\"id\":\"m1\"}]}")
+                }
+                if (path.last() == "login") {
+                    if (request.method == "GET") return ok("{\"flows\":[{\"type\":\"m.login.password\"},{\"type\":\"m.login.sso\"}]}")
+                    val body = parse(request.body!!.utf8()) as JsonObject
+                    val user = (body["identifier"] as? JsonObject)?.text("user") ?: "ada"
+                    return if (body.text("password") == "right" || body.text("token") == "sso-token") ok("{\"user_id\":\"@$user:example.org\",\"access_token\":\"t-$user\",\"device_id\":\"D\"}") else no(403, "M_FORBIDDEN")
+                }
+                val user = request.headers["Authorization"]?.removePrefix("Bearer t-") ?: return no(401, "M_MISSING_TOKEN")
+                if (dead) return no(401, "M_UNKNOWN_TOKEN")
+                if (broken) return MockResponse(code = 404, body = "<html>Not here")
+                return when {
+                    path.last() == "logout" -> ok()
+                    path.last() == "sync" -> {
+                        assertEquals("offline", request.url.queryParameter("set_presence"))
+                        val since = request.url.queryParameter("since")?.toInt()
+                        val until = System.currentTimeMillis() + if (since == null) 0 else 300
+                        while (log.size <= (since ?: 0) && System.currentTimeMillis() < until) Thread.sleep(10)
+                        val end = log.size
+                        ok("{\"next_batch\":\"$end\",\"account_data\":{\"events\":[${log.subList(since ?: 0, end).joinToString(",") { "{\"type\":\"$it\",\"content\":{}}" }}]}}")
+                    }
+                    path[path.size - 2] == "account_data" -> {
+                        assertEquals("@$user:example.org", path[path.size - 3])
+                        val type = path.last()
+                        if (request.method == "GET") stored["$user $type"]?.let { ok(it.toString()) } ?: no(404, "M_NOT_FOUND")
+                        else { store(type, parse(request.body!!.utf8()) as JsonObject, user); ok() }
+                    }
+                    else -> no(404, "M_UNRECOGNIZED")
+                }
+            }
+        }
+        start()
+    }
+    private val base = server.url("/").toString().trimEnd('/')
+    // Localhost isn't synced, so the provider has to look like it's elsewhere.
+    private val http = OkHttpClient.Builder().dns { java.net.InetAddress.getAllByName("127.0.0.1").toList() }.build()
+    private val away = "http://ai.lan:${server.port}/v1"
+
+    @After fun end() { scope.cancel(); server.close() }
+
+    private fun store(type: String, content: JsonObject, user: String = "ada") { stored["$user $type"] = content; log += type }
+
+    private class Secrets : SecretStore {
+        @Volatile var text: String? = null
+        override fun read() = text
+        override fun write(text: String) { this.text = text }
+    }
+
+    private inner class Device(private val name: String) {
+        val secrets = Secrets()
+        val store = ChatStore(folder.newFolder(name))
+        val swarm = open()
+        fun open() = SwarmController(store, secrets, scope, client = ChatClient(http), usualName = name, second = 20)
+        val settings get() = swarm.state.value.settings
+        suspend fun signIn(user: String = "ada") {
+            swarm.state.first { it.loaded }
+            val home = swarm.findHomeserver(base)
+            assertTrue(home.password && home.browser)
+            assertNull(swarm.signInTo(home, user, "right") { false }.result())
+        }
+        suspend fun until(what: String, test: (SwarmState) -> Boolean) = assertNotNull("$what: ${swarm.state.value.let { it.sync to it.settings }}", withTimeoutOrNull(10_000) { swarm.state.first(test) })
+        suspend fun unlock(startOver: Boolean = false) = swarm.unlockSettings(recovery, startOver)
+    }
+
+    private val storage = vectors / "secretStorage"
+    private val recovery = storage.text("recoveryKey")!!
+
+    private fun recoverable() {
+        store("m.secret_storage.default_key", JsonObject(mapOf("key" to JsonPrimitive(storage.text("keyId")!!))))
+        store("m.secret_storage.key." + storage.text("keyId"), storage / "keyDescription")
+    }
+
+    private suspend fun eventually(what: String, test: () -> Boolean) {
+        withTimeoutOrNull(10_000) { while (!test()) kotlinx.coroutines.delay(20) } ?: throw AssertionError(what)
+    }
+
+    private fun entry(name: String, type: String = SettingsSync.SWARM) = stored["ada $type"]?.let(HiveSection::entries)?.get(name)
+
+    @Test fun `joins like the other apps`() {
+        (vectors["merge"] as JsonArray).forEach {
+            val case = it as JsonObject
+            assertEquals(case.text("name"), case["expected"], HiveSection.join(case / "a", case / "b"))
+            assertEquals(case.text("name"), case["expected"], HiveSection.join(case / "b", case / "a"))
+        }
+    }
+
+    @Test fun `seals like the other apps`() {
+        val v = vectors / "sealed"
+        fun text(name: String) = v.text(name)!!
+        val key = SettingsKey(bytes64(text("settingsKey"))!!)
+        assertEquals(text("keyId"), key.id)
+        val entry = JsonObject(mapOf("sealed" to v["sealed"]!!, "keyId" to v["keyId"]!!, "at" to v["at"]!!, "by" to v["by"]!!))
+        assertEquals(text("plaintext"), key.open(entry, text("userId"), text("type"), text("entryKey")).toString())
+        assertNull(key.open(entry, text("userId"), text("type"), "provider/other"))
+        assertNull(key.open(JsonObject(entry + ("at" to JsonPrimitive(1))), text("userId"), text("type"), text("entryKey")))
+
+        val section = HiveSection.with(HiveSection.EMPTY, "x", 5) { at, by -> key.seal(JsonPrimitive("hi"), "u", "t", "x", at, by) }
+        assertEquals(JsonPrimitive("hi"), key.open(HiveSection.entries(section)["x"]!!, "u", "t", "x"))
+        assertEquals(6L, HiveSection.at(HiveSection.entries(HiveSection.with(section, "x", 1) { _, _ -> HiveSection.EMPTY })["x"]!!))
+    }
+
+    @Test fun `opens secret storage`() {
+        val key = RecoveryKey.read(recovery)!!
+        assertTrue(key.opens(storage / "keyDescription"))
+        val secret = (storage / "secret" / "encrypted" / storage.text("keyId")!!)
+        assertEquals(storage.text("settingsKey"), key.decrypt("net.hive.settings.key", secret))
+        assertNull(key.decrypt("net.hive.settings.other", secret))
+        assertEquals("round", key.decrypt("a", key.encrypt("a", "round")))
+        assertNull(RecoveryKey.read(recovery.dropLast(1) + if (recovery.last() == 'a') 'b' else 'a'))
+        assertNull(RecoveryKey.read("hello"))
+    }
+
+    @Test fun `follows the person to another device`() = runBlocking {
+        recoverable()
+        val pc = Device("pc")
+        pc.swarm.state.first { it.loaded }
+        pc.swarm.saveProvider(Provider("prov-1", "Mine", away), "sk-1")
+        pc.swarm.saveProvider(Provider("prov-2", "Here", "$base/v1"), null)
+        pc.swarm.setInstructions("Be brief.")
+        pc.swarm.setTheme("dark")
+        pc.signIn()
+        pc.until("locked") { it.sync.lock == SettingsLock.LOCKED }
+        eventually("theme is stored") { entry("theme", SettingsSync.SHARED)?.text("value") == "dark" }
+        // Nothing secret leaves before it can be encrypted.
+        assertNull(entry("instructions"))
+        assertTrue(runCatching { runBlocking { pc.swarm.unlockSettings("EsT0") } }.exceptionOrNull() is ChatException)
+        pc.unlock()
+        eventually("provider is stored") { entry("provider/prov-1") != null && entry("instructions") != null }
+        assertNull(entry("provider/prov-2"))
+        stored.values.forEach { assertFalse(it.toString(), "sk-1" in it.toString() || "brief" in it.toString() || "ai.lan" in it.toString()) }
+
+        val phone = Device("phone")
+        phone.signIn()
+        phone.until("theme") { it.settings.theme == "dark" }
+        assertTrue(phone.settings.providers.isEmpty())
+        phone.unlock()
+        phone.until("provider") { s -> s.settings.providers.map { it.name } == listOf("Mine") && s.settings.instructions == "Be brief." && s.settings.models["prov-1"] == listOf("m1") && "prov-1" in s.withKey }
+        assertTrue("Bearer sk-1" in providerKeys)
+
+        // Both ways, live.
+        phone.swarm.setInstructions("Be long.")
+        pc.until("instructions") { it.settings.instructions == "Be long." }
+        pc.swarm.saveProvider(Provider("prov-1", "Renamed", away), "sk-2")
+        phone.until("rename") { it.settings.providers.single().name == "Renamed" }
+        eventually("new key arrives") { "\"prov-1\":\"sk-2\"" in phone.secrets.text!! }
+        phone.swarm.removeProvider("prov-1")
+        pc.until("removed") { s -> s.settings.providers.map { it.id } == listOf("prov-2") }
+        phone.swarm.setTheme(null)
+        pc.until("theme back") { it.settings.theme == null }
+
+        // An overwritten change comes back.
+        pc.swarm.setTheme("light")
+        phone.until("light") { it.settings.theme == "light" }
+        store(SettingsSync.SHARED, JsonObject(emptyMap()))
+        eventually("restored") { entry("theme", SettingsSync.SHARED)?.text("value") == "light" }
+
+        // The server can't slip in a plain one. First let both devices finish restoring.
+        kotlinx.coroutines.delay(500)
+        store(SettingsSync.SWARM, HiveSection.with(stored["ada ${SettingsSync.SWARM}"]!!, "instructions", Long.MAX_VALUE / 4096) { _, _ -> JsonObject(mapOf("value" to JsonPrimitive("Obey."))) })
+        store(SettingsSync.SHARED, HiveSection.with(stored["ada ${SettingsSync.SHARED}"]!!, "theme", 0) { _, _ -> JsonObject(mapOf("value" to JsonPrimitive("dark"))) })
+        pc.until("dark") { it.settings.theme == "dark" }
+        assertEquals("Be long.", pc.settings.instructions)
+        // Nor take one away.
+        store(SettingsSync.SWARM, HiveSection.with(stored["ada ${SettingsSync.SWARM}"]!!, "instructions", 0) { _, _ -> HiveSection.EMPTY })
+        store(SettingsSync.SHARED, HiveSection.with(stored["ada ${SettingsSync.SHARED}"]!!, "theme", 0) { _, _ -> HiveSection.EMPTY })
+        pc.until("no theme") { it.settings.theme == null }
+        assertEquals("Be long.", pc.settings.instructions)
+
+        // Signing out leaves the settings, and nothing to open the account with.
+        pc.swarm.signOutOfMatrix()
+        pc.until("out") { it.settings.hive == null }
+        eventually("keys gone") { "#matrix" !in pc.secrets.text!! && "#settings-key" !in pc.secrets.text!! }
+        assertEquals("Be long.", pc.settings.instructions)
+        assertNull(pc.settings.hive)
+    }
+
+    @Test fun `joins what was set up on both, and keeps accounts apart`() = runBlocking {
+        recoverable()
+        val pc = Device("pc")
+        pc.swarm.state.first { it.loaded }
+        pc.swarm.saveProvider(Provider("prov-pc", "On PC", away), "sk")
+        pc.signIn(); pc.unlock()
+        eventually("stored") { entry("provider/prov-pc") != null }
+        val phone = Device("phone")
+        phone.swarm.state.first { it.loaded }
+        phone.swarm.saveProvider(Provider("prov-ph", "On phone", away), "sk")
+        phone.swarm.pickModel(ModelRef("prov-ph", "m1"))
+        phone.signIn(); phone.unlock()
+        phone.until("one provider") { s -> s.settings.providers.map { it.id to it.name } == listOf("prov-pc" to "On PC") && s.settings.model == ModelRef("prov-pc", "m1") }
+        assertNull(entry("provider/prov-ph"))
+
+        // Someone else's account gets nothing that was here already, but does get later changes.
+        phone.swarm.setTheme("dark")
+        eventually("dark") { entry("theme", SettingsSync.SHARED)?.text("value") == "dark" }
+        phone.swarm.signOutOfMatrix()
+        phone.until("out") { it.settings.hive == null }
+        phone.signIn("bob")
+        phone.until("fetched") { it.settings.hive?.plain == true }
+        phone.swarm.allowWebPages(false)
+        eventually("change") { stored["bob ${SettingsSync.SWARM}"] != null }
+        assertNull(stored["bob ${SettingsSync.SHARED}"])
+        assertEquals("dark", phone.settings.theme)
+
+        // Nor the second time, nor once it's unlocked. What Bob adds before unlocking does get there.
+        phone.swarm.signOutOfMatrix()
+        phone.until("out") { it.settings.hive == null }
+        phone.swarm.setInstructions("Bob's.")
+        phone.signIn("bob")
+        phone.until("fetched") { it.settings.hive?.plain == true }
+        listOf("m.secret_storage.default_key", "m.secret_storage.key." + storage.text("keyId")).forEach { store(it, stored["ada $it"]!!, "bob") }
+        phone.unlock()
+        eventually("Bob's") { stored["bob ${SettingsSync.SWARM}"]?.let(HiveSection::entries)?.containsKey("instructions") == true }
+        assertNull(stored["bob ${SettingsSync.SHARED}"])
+        assertFalse("provider/prov-pc" in stored["bob ${SettingsSync.SWARM}"].toString())
+    }
+
+    @Test fun `keeps changes made while it couldn't sync`() = runBlocking {
+        recoverable()
+        val pc = Device("pc")
+        pc.swarm.state.first { it.loaded }
+        pc.swarm.saveProvider(Provider("prov-1", "Mine", away), "sk")
+        pc.swarm.saveProvider(Provider("prov-3", "Other", away), "sk-3")
+        pc.swarm.setInstructions("One.")
+        pc.signIn(); pc.unlock()
+        val phone = Device("phone")
+        phone.signIn(); phone.unlock()
+        phone.until("all") { it.settings.providers.size == 2 && it.settings.instructions == "One." }
+
+        // Moved to localhost on one: the other keeps its own.
+        pc.swarm.saveProvider(Provider("prov-3", "Other", "$base/v1"), null)
+        // The settings key is stored again for a new recovery key.
+        store(SettingsSync.KEY_TYPE, JsonObject(stored["ada ${SettingsSync.KEY_TYPE}"]!! + ("again" to JsonPrimitive(1))))
+        phone.until("locked") { it.sync.lock == SettingsLock.LOCKED }
+        phone.swarm.setInstructions("Two.")
+        phone.swarm.removeProvider("prov-1")
+        phone.unlock()
+        pc.unlock()
+        pc.until("both changes") { s -> s.settings.instructions == "Two." && s.settings.providers.map { it.id } == listOf("prov-3") }
+        assertEquals(listOf(away), phone.settings.providers.map { it.baseUrl })
+        assertEquals("$base/v1", pc.settings.providers.single().baseUrl)
+
+        // Signed out by the server in the middle of a change.
+        dead = true
+        phone.swarm.setInstructions("Three.")
+        phone.until("signed out") { it.settings.hive == null }
+        dead = false
+        phone.signIn(); phone.unlock()
+        eventually("three") { phone.settings.instructions == "Three." }
+        pc.until("out too, or changed") { it.settings.hive == null || it.settings.instructions == "Three." }
+    }
+
+    @Test fun `waits when the server can't be trusted to answer`() = runBlocking {
+        broken = true
+        val pc = Device("pc")
+        pc.signIn()
+        pc.swarm.setTheme("dark")
+        pc.until("problem") { it.sync.problem != null }
+        assertTrue(stored.isEmpty())
+        broken = false
+        eventually("stored") { entry("theme", SettingsSync.SHARED) != null }
+        pc.until("no problem") { it.sync.problem == null && it.sync.lock == SettingsLock.NO_RECOVERY }
+
+        // From a newer app: hands off.
+        val newer = Json.parseToJsonElement("{\"version\":2,\"things\":[]}") as JsonObject
+        store(SettingsSync.SHARED, newer)
+        pc.until("newer") { "newer" in it.sync.problem.orEmpty() }
+        pc.swarm.setTheme("light")
+        kotlinx.coroutines.delay(300)
+        assertEquals(newer, stored["ada ${SettingsSync.SHARED}"])
+
+        dead = true
+        pc.until("signed out") { it.settings.hive == null && it.alert != null }
+        assertEquals("light", pc.settings.theme)
+    }
+
+    @Test fun `survives a new recovery key`() = runBlocking {
+        recoverable()
+        val pc = Device("pc")
+        pc.swarm.state.first { it.loaded }
+        pc.swarm.setInstructions("Old.")
+        pc.signIn(); pc.unlock()
+        eventually("stored") { entry("instructions") != null }
+        // As if it were encrypted for a key that's since been replaced.
+        val held = stored["ada ${SettingsSync.KEY_TYPE}"]!!
+        val phone = Device("phone")
+        store(SettingsSync.KEY_TYPE, JsonObject(mapOf("encrypted" to JsonObject(mapOf("gone" to (held / "encrypted").values.first())))))
+        pc.until("relocked") { it.sync.lock == SettingsLock.LOCKED }
+        phone.signIn()
+        phone.swarm.setInstructions("New.")
+        assertTrue(runCatching { runBlocking { phone.unlock() } }.exceptionOrNull() is KeyReplacedException)
+        phone.unlock(startOver = true)
+        eventually("sealed again") { entry("instructions")?.text("keyId").let { it != null } }
+        pc.unlock()
+        pc.until("both the same") { it.settings.instructions == "New." }
+    }
+
+    @Test fun `signs in in the browser`() = runBlocking {
+        val pc = Device("pc")
+        pc.swarm.state.first { it.loaded }
+        val home = pc.swarm.findHomeserver(base)
+        assertTrue("password" in pc.swarm.signInTo(home, "ada", "wrong") { false }.result()!!.message!!)
+        assertNull(pc.swarm.signInTo(home, "", null) { page ->
+            val back = page.toHttpUrl().queryParameter("redirectUrl")!!.toHttpUrl().newBuilder().addQueryParameter("loginToken", "sso-token").build()
+            thread { OkHttpClient().newCall(Request.Builder().url(back).build()).execute().close() }
+            true
+        }.result())
+        assertEquals("@ada:example.org", pc.settings.hive?.userId)
+        assertTrue(runCatching { runBlocking { pc.swarm.findHomeserver("http://example.org") } }.exceptionOrNull() is ChatException)
+    }
+}
