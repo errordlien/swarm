@@ -95,6 +95,8 @@ data class SwarmState(
 
     val notes: List<Note> get() = settings.notes.filter { !it.deleted }.sortedBy { it.changedAt }
     val projects: List<Project> get() = settings.projects.filter { !it.deleted }.sortedBy { it.name.lowercase() }
+    /** Projects as the sidebar shows them: the ones in no group first, under "". "work" and "Work" are the same group. */
+    val groups: List<ProjectGroup> get() = projects.groupBy { it.group.lowercase() }.toSortedMap().map { (key, all) -> ProjectGroup(if (key.isEmpty()) "" else all.minOf { it.group }, all) }
     /** The project on screen, if any. */
     val project: Project? get() = project(projectId)
     fun project(id: String?): Project? = id?.let { projects.firstOrNull { p -> p.id == it } }
@@ -194,6 +196,26 @@ class SwarmController(
         }
         saveSettings()
         links.changed()
+    }
+
+    /** Gives a group in the sidebar another name, or with a blank one, takes its projects out of it. */
+    fun renameGroup(name: String, to: String) {
+        val clean = to.trim().take(Project.MAX_GROUP)
+        mutable.update { s ->
+            s.copy(settings = s.settings.copy(
+                projects = s.settings.projects.map { if (!it.deleted && it.group.equals(name, ignoreCase = true)) it.changed(it, it.copy(group = clean), now()) else it },
+                foldedGroups = s.settings.foldedGroups - name.lowercase(),
+            ))
+        }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Closes or opens a group in this device's sidebar. */
+    fun foldGroup(name: String, folded: Boolean) {
+        val key = name.lowercase()
+        mutable.update { it.copy(settings = it.settings.copy(foldedGroups = if (folded) it.settings.foldedGroups + key else it.settings.foldedGroups - key)) }
+        saveSettings()
     }
 
     /** Its chats stay, outside any project. */
