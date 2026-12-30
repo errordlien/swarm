@@ -1,0 +1,374 @@
+package app.swarm.server
+
+import app.swarm.core.Answer
+import app.swarm.core.ChatException
+import app.swarm.core.ModelRef
+import app.swarm.core.NoModelListException
+import app.swarm.core.Provider
+import app.swarm.core.SwarmController
+import app.swarm.core.ToolServer
+import app.swarm.core.isExposed
+import app.swarm.core.newId
+import app.swarm.core.normaliseBaseUrl
+import app.swarm.core.normaliseServerUrl
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import java.io.File
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/** One-time ways in to the page: from the chat, or from Honeycomb. */
+class Tickets(private val now: () -> Long = System::currentTimeMillis) {
+    private val open = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    fun make(userId: String): String {
+        open.values.removeIf { it.second < now() }
+        return randomText().also { open[sha256(it)] = userId to now() + 10 * 60_000 }
+    }
+
+    fun use(ticket: String): String? = open.remove(sha256(ticket))?.takeIf { it.second >= now() }?.first
+}
+
+@Serializable
+private data class Session(val userId: String, val until: Long)
+
+/** Who's signed in to the page. The file only has fingerprints, which let nobody in. */
+class Sessions(private val file: File, private val now: () -> Long = System::currentTimeMillis) {
+    private val shape = MapSerializer(String.serializer(), Session.serializer())
+    private var all: Map<String, Session> = runCatching { json.decodeFromString(shape, file.readText()) }.getOrElse { emptyMap() }
+
+    @Synchronized fun start(userId: String): String = randomText().also { token -> save(all.filterValues { it.until > now() } + (sha256(token) to Session(userId, now() + DAYS * 86_400_000L))) }
+    @Synchronized fun who(token: String): String? = all[sha256(token)]?.takeIf { it.until > now() }?.userId
+    @Synchronized fun end(token: String) = save(all - sha256(token))
+    @Synchronized fun endAll(userId: String) = save(all.filterValues { it.userId != userId })
+
+    private fun save(new: Map<String, Session>) {
+        if (new == all) return
+        all = new
+        val temp = File(file.path + ".tmp").apply { writeText(json.encodeToString(shape, new)) }
+        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    companion object { const val DAYS = 30 }
+}
+
+/** The page, and what Synapse and Honeycomb ask. */
+class Web(private val config: Config, private val bot: Bot, private val tickets: Tickets) {
+    private val sessions = Sessions(File(config.data, "sessions.json"))
+    private val connecting = ConcurrentHashMap<String, SwarmController.Connecting>()
+    private val threads = Executors.newVirtualThreadPerTaskExecutor()
+    private val server = HttpServer.create(InetSocketAddress(config.port), 0).apply {
+        executor = threads
+        createContext("/") { exchange -> exchange.use { handle(it) } }
+    }
+    val port: Int get() = server.address.port
+
+    init { bot.ended = sessions::endAll }
+
+    fun start() = server.start()
+
+    fun stop() {
+        server.stop(0)
+        threads.shutdownNow()
+    }
+
+    private class Stop(val status: Int, val problem: String) : Exception(problem)
+
+    private fun handle(x: HttpExchange) {
+        val path = x.requestURI.path
+        try {
+            when {
+                path == "/health" -> x.answer(200, "ok", "text/plain")
+                path.startsWith("/_matrix/app/") -> x.synapse(path)
+                path.startsWith("/internal/") -> x.honeycomb(path)
+                path == Config.PATH -> x.move("${Config.PATH}/")
+                path.startsWith("${Config.PATH}/") -> x.page(path.removePrefix("${Config.PATH}/"))
+                else -> throw Stop(404, "There's nothing here.")
+            }
+        } catch (e: Stop) {
+            x.answer(e.status, buildJsonObject { put("problem", e.problem) })
+        } catch (e: ChatException) {
+            x.answer(400, buildJsonObject { put("problem", e.message); if (e is NoModelListException) put("unlisted", true) })
+        } catch (e: java.io.IOException) {
+            // They went away, or Synapse did.
+            runCatching { x.answer(502, buildJsonObject { put("problem", "The homeserver didn't answer. Try again soon.") }) }
+        } catch (e: Exception) {
+            log("${x.requestMethod} $path went wrong: $e")
+            runCatching { x.answer(500, buildJsonObject { put("problem", "Something went wrong on the server. Its log says more.") }) }
+        }
+    }
+
+    // Answers
+
+    private fun HttpExchange.answer(status: Int, bytes: ByteArray, type: String) {
+        responseHeaders.apply {
+            set("Content-Type", type)
+            set("Cache-Control", "no-store")
+            set("X-Content-Type-Options", "nosniff")
+            set("Referrer-Policy", "no-referrer")
+            set("Cross-Origin-Opener-Policy", "same-origin")
+            set("Cross-Origin-Resource-Policy", "same-origin")
+            set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        }
+        sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
+        if (bytes.isNotEmpty()) responseBody.write(bytes)
+    }
+
+    private fun HttpExchange.answer(status: Int, text: String, type: String) = answer(status, text.encodeToByteArray(), "$type; charset=utf-8")
+    private fun HttpExchange.answer(status: Int, body: JsonObject) = answer(status, body.toString(), "application/json")
+
+    private fun HttpExchange.move(to: String) {
+        responseHeaders.set("Location", to)
+        answer(303, ByteArray(0), "text/plain")
+    }
+
+    private fun HttpExchange.body(limit: Int): JsonObject {
+        val bytes = requestBody.readNBytes(limit + 1)
+        if (bytes.size > limit) throw Stop(413, "That's too long.")
+        return parseObject(bytes.decodeToString()) ?: throw Stop(400, "That wasn't JSON.")
+    }
+
+    private fun HttpExchange.mustHave(token: String) {
+        val shown = requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ").orEmpty()
+        if (!sameText(shown, token)) throw Stop(403, "Wrong token.")
+    }
+
+    // Synapse
+
+    private fun HttpExchange.synapse(path: String) {
+        mustHave(config.hsToken)
+        when {
+            path.startsWith("/_matrix/app/v1/transactions/") && requestMethod == "PUT" -> {
+                bot.take(body(64 * 1024 * 1024).list("events").orEmpty().mapNotNull { it as? JsonObject })
+                answer(200, JsonObject(emptyMap()))
+            }
+            path == "/_matrix/app/v1/ping" -> answer(200, JsonObject(emptyMap()))
+            // It only has the one account, which is there already.
+            else -> answer(404, buildJsonObject { put("errcode", "M_NOT_FOUND"); put("error", "Not here.") })
+        }
+    }
+
+    // Honeycomb
+
+    private fun HttpExchange.honeycomb(path: String) {
+        mustHave(config.adminToken)
+        if (requestMethod != "POST") throw Stop(405, "Use POST.")
+        val user = body(10_000).text("user")?.takeIf(bot::belongs) ?: throw Stop(400, "\"user\" has to be someone on this server.")
+        when (path) {
+            "/internal/ticket" -> answer(200, buildJsonObject { put("url", bot.link(user)) })
+            "/internal/end" -> {
+                sessions.endAll(user)
+                bot.find(user)?.let { a -> a.change { it.copy(room = null) }; a.stop() }
+                answer(200, JsonObject(emptyMap()))
+            }
+            else -> throw Stop(404, "There's nothing here.")
+        }
+    }
+
+    // The page
+
+    private val HttpExchange.cookie: String? get() = requestHeaders["Cookie"].orEmpty().flatMap { it.split(';') }.map { it.trim() }.firstOrNull { it.startsWith("$COOKIE=") }?.substringAfter('=')
+
+    private fun HttpExchange.setCookie(value: String, days: Int) = responseHeaders.add(
+        "Set-Cookie", "$COOKIE=$value; Path=${Config.PATH}/; Max-Age=${days * 86_400}; HttpOnly; SameSite=Lax" + if (config.publicUrl.isHttps) "; Secure" else "",
+    )
+
+    private fun HttpExchange.assistant(): Assistant = cookie?.let(sessions::who)?.let(bot::get) ?: throw Stop(401, "You're not signed in.")
+
+    /** Only from this page itself: a form or script on another site can't send this. */
+    private fun HttpExchange.mustBeOurs() {
+        if (requestMethod != "POST") throw Stop(405, "Use POST.")
+        if (requestHeaders.getFirst("Content-Type")?.substringBefore(';')?.trim() != "application/json") throw Stop(415, "Send JSON.")
+        val origin = requestHeaders.getFirst("Origin")
+        val ours = config.publicUrl.newBuilder().encodedPath("/").build().toString().trimEnd('/')
+        if (origin != null && origin != ours) throw Stop(403, "This page has to be opened at $ours.")
+        if (requestHeaders.getFirst("Sec-Fetch-Site").let { it != null && it != "same-origin" }) throw Stop(403, "Not from another site.")
+    }
+
+    private fun HttpExchange.page(name: String) {
+        when {
+            name in FILES -> {
+                if (requestMethod != "GET") throw Stop(405, "Use GET.")
+                val file = name.ifEmpty { "index.html" }
+                answer(200, Web::class.java.getResourceAsStream(if (file == "swarm.png") "/swarm.png" else "/web/$file")!!.readBytes(), FILES.getValue(name))
+            }
+            name == "api/enter" -> {
+                mustBeOurs()
+                val user = tickets.use(body(1_000).text("ticket").orEmpty()) ?: throw Stop(403, "That link has been used or is too old. Get a new one.")
+                val assistant = bot.get(user)
+                cookie?.let(sessions::end)
+                setCookie(sessions.start(user), Sessions.DAYS)
+                // Without a chat there's nowhere to send what tasks find.
+                try { runBlocking { bot.ensureRoom(assistant) } } catch (e: java.io.IOException) { log("Couldn't start a chat with $user: ${e.message}") }
+                answer(200, JsonObject(emptyMap()))
+            }
+            name == "api/leave" -> {
+                mustBeOurs()
+                cookie?.let(sessions::end)
+                setCookie("", 0)
+                answer(200, JsonObject(emptyMap()))
+            }
+            name == "api/state" -> state(assistant())
+            name == "return" -> {
+                // The cookie says whose sign-in this is, so nobody can finish theirs in someone else's assistant.
+                val assistant = assistant()
+                val url = config.publicUrl.newBuilder().encodedPath("${Config.PATH}/return").encodedQuery(requestURI.rawQuery).build()
+                if (!assistant.doors.back(url)) assistant.problems.value = "That sign-in took too long, or was finished already. Try it again."
+                move("${Config.PATH}/#connections")
+            }
+            name.startsWith("api/") -> {
+                mustBeOurs()
+                val assistant = assistant()
+                answer(200, runBlocking { act(assistant, name.removePrefix("api/"), body(200_000)) } ?: JsonObject(emptyMap()))
+            }
+            else -> throw Stop(404, "There's nothing here.")
+        }
+    }
+
+    /** Answers once there's something the page doesn't have, or after a while anyway. */
+    private fun HttpExchange.state(assistant: Assistant) {
+        val has = requestURI.query?.substringAfter("since=", "")
+        val until = System.nanoTime() + 25_000_000_000
+        var seen: List<Any?>? = null
+        while (true) {
+            val now = listOf(assistant.swarm.state.value, assistant.person.value, assistant.questions.value, assistant.problems.value)
+            if (seen == null || now.indices.any { now[it] !== seen!![it] }) {
+                seen = now
+                val state = view(assistant, config)
+                val version = sha256(state.toString()).take(16)
+                if (version != has) return answer(200, JsonObject(state + ("version" to JsonPrimitive(version))))
+            }
+            if (System.nanoTime() > until) return answer(204, ByteArray(0), "application/json")
+            Thread.sleep(200)
+        }
+    }
+
+    private suspend fun act(a: Assistant, what: String, b: JsonObject): JsonObject? {
+        val swarm = a.swarm
+        fun need(name: String) = b.text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
+        fun on() = b.flag("on") == true
+        fun safely(url: String) { if (isExposed(url)) throw ChatException("That address isn't encrypted, so your key and chats could be read on the way. Use https.") }
+        when (what) {
+            "chat" -> a.type(need("text").take(50_000))
+            "stop" -> a.stop()
+            "fresh" -> a.fresh()
+            "answer" -> {
+                val q = a.questions.value.firstOrNull { it.key == b.text("key") } ?: throw ChatException("That's already been settled.")
+                a.answer(q, when (b.text("answer")) { "yes" -> Answer.ONCE; "always" -> Answer.ALWAYS; else -> Answer.NO })
+            }
+
+            "task" -> {
+                val plan = Plan(need("start").take(16), Repeat.entries.firstOrNull { it.name == b.text("repeat") } ?: Repeat.ONCE, b.number("every")?.toInt() ?: 1, b.list("days").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(Plan::day) }.toSet())
+                val task = Task(title = need("title"), instructions = need("instructions"), plan = plan).let { t -> b.text("id")?.let { t.copy(id = it) } ?: t }
+                a.save(task)?.let { throw ChatException(it) }
+            }
+            "task/pause" -> a.pause(need("id"), on())
+            "task/run" -> a.runNow(need("id"))?.let { throw ChatException(it) }
+            "task/delete" -> a.delete(need("id"))
+
+            "provider" -> {
+                val url = normaliseBaseUrl(need("url")) ?: throw ChatException("That address isn't valid. It should look like https://api.openai.com/v1.")
+                safely(url)
+                swarm.saveProvider(Provider(b.text("id") ?: newId(), need("name").take(60), url), b.text("key"), b.flag("unlisted") == true)
+            }
+            "provider/refresh" -> swarm.state.value.settings.providers.firstOrNull { it.id == b.text("id") }?.let { swarm.refreshModels(it) }
+            "provider/remove" -> swarm.removeProvider(need("id"))
+            "model" -> swarm.pickModel(ModelRef(need("provider"), need("model").take(200), b.text("device")))
+
+            "server" -> {
+                val url = normaliseServerUrl(need("url")) ?: throw ChatException("That address isn't valid.")
+                safely(url)
+                val before = swarm.state.value.settings.servers.firstOrNull { it.id == b.text("id") }
+                val server = (before ?: ToolServer(name = "", url = url)).copy(name = need("name").take(60), url = url, asks = b.flag("asks") != false, preset = before?.preset ?: b.text("preset"))
+                return connect(a) { open -> swarm.connect(server, b.text("key"), b.flag("again") == true, open) }
+            }
+            "server/switch" -> swarm.switchServer(need("id"), on())
+            "server/remove" -> swarm.removeServer(need("id"))
+            "connect/cancel" -> connecting.remove(a.person.value.userId)?.cancel()
+
+            "settings" -> {
+                b.text("instructions")?.let { swarm.setInstructions(it.take(20_000)) }
+                b.flag("memory")?.let(swarm::useMemory)
+                b.flag("webPages")?.let(swarm::allowWebPages)
+                b.number("limit")?.let { limit -> a.change { it.copy(limit = limit.coerceIn(0, 1_000_000_000)) } }
+                b.text("zone")?.let { zone ->
+                    val to = runCatching { ZoneId.of(zone) }.getOrNull() ?: throw ChatException("That isn't a time zone.")
+                    // The browser says where they are the first time. After that it's theirs to choose.
+                    if (b.flag("guess") != true || a.person.value.zone == null) a.moveTo(to)
+                }
+            }
+            "note" -> swarm.saveNote(need("text"), b.text("id"))
+            "note/remove" -> swarm.deleteNotes(listOf(need("id")))
+            "grant/remove" -> b.list("grant")?.map { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }?.let { grant -> a.change { it.copy(allowed = it.allowed - setOf(grant)) } }
+
+            "matrix" -> {
+                val home = swarm.findHomeserver(config.publicUrl.toString())
+                if (!home.browser) throw ChatException("This homeserver only lets apps sign in with a password, and yours shouldn't be typed here. Set this up from the Swarm app instead.")
+                return connect(a) { open -> swarm.signInTo(home, a.person.value.userId, null, open) }
+            }
+            "matrix/leave" -> swarm.signOutOfMatrix()
+            "check" -> swarm.askAgain()
+            "check/accept" -> swarm.acceptCheck()
+            "check/confirm" -> swarm.confirmCheck()
+            "check/leave" -> swarm.leaveCheck(b.flag("different") == true)
+
+            "link" -> swarm.invite()
+            "link/end" -> swarm.endInvite()
+            "device/remove" -> swarm.unlink(need("id"))
+            "device/chats" -> swarm.syncChats(need("id"), on())
+
+            "room" -> bot.ensureRoom(a)
+            "dismiss" -> { swarm.dismissAlert(); a.problems.value = null }
+            else -> throw Stop(404, "There's nothing here.")
+        }
+        return null
+    }
+
+    /** Starts something that may need the person to sign in elsewhere, and gives the page to send them to if it does. */
+    private suspend fun connect(a: Assistant, begin: ((String) -> Boolean) -> SwarmController.Connecting): JsonObject? {
+        val page = CompletableDeferred<String>()
+        val user = a.person.value.userId
+        connecting.remove(user)?.cancel()
+        // The address comes from the other service, so it could be anything.
+        val now = begin { url -> (url.startsWith("https://") || url.startsWith("http://")).also { if (it) page.complete(url) } }
+        connecting[user] = now
+        return coroutineScope {
+            val result = async { now.result() }
+            try {
+                withTimeoutOrNull(100_000) {
+                    select {
+                        page.onAwait { url -> now.watched = false; buildJsonObject { put("open", url) } }
+                        result.onAwait { problem -> connecting.remove(user, now); if (problem != null) throw problem else JsonObject(emptyMap()) }
+                    }
+                } ?: run { now.cancel(); throw ChatException("That took too long. Try again.") }
+            } finally {
+                result.cancel()
+            }
+        }
+    }
+
+    private companion object {
+        const val COOKIE = "swarm"
+        val FILES = mapOf(
+            "" to "text/html; charset=utf-8", "app.js" to "text/javascript; charset=utf-8", "app.css" to "text/css; charset=utf-8", "swarm.png" to "image/png",
+        )
+    }
+}

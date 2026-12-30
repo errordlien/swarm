@@ -23,3 +23,6 @@ rootProject.name = "swarm-desktop"
 include(":core")
 project(":core").projectDir = file("../core")
 include(":app")
+// Swarm on a server, for Honeycomb. See server/README.md.
+include(":server")
+project(":server").projectDir = file("../server")
