@@ -110,7 +110,10 @@ data class SwarmState(
         val last = chat.messages.firstOrNull { it.state == MessageState.STREAMING } ?: chat.leafId?.let { id -> chat.messages.firstOrNull { it.id == id } }
         return when {
             last?.state == MessageState.STREAMING -> if (last.steps.lastOrNull()?.calls.orEmpty().any { it.asking }) ThreadState.NEEDS_YOU else ThreadState.WORKING
+            // Empty, with nothing for it here: another device has it queued.
             last == null || settings.mail.any { it.to == chat.id } -> ThreadState.QUEUED
+            // Stopped before it was answered.
+            last.role == Role.USER -> ThreadState.STOPPED
             last.state == MessageState.FAILED -> ThreadState.FAILED
             last.state == MessageState.STOPPED -> ThreadState.STOPPED
             else -> ThreadState.DONE
@@ -173,9 +176,9 @@ class SwarmController(
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
-    private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
+    private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); endLostTeams(); links.changed() }
     private val links: Links = Links()
-    private val serverChats = ServerChats(mutable, sync, store, scope, baseHttp, now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }, second)
+    private val serverChats = ServerChats(mutable, sync, store, scope, baseHttp, now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); endLostTeams(); links.changed() }, second)
     @Volatile private var closing = false
     @Volatile private var keysUnreadable = false
 
@@ -348,7 +351,8 @@ class SwarmController(
         val model = s.model ?: return alert("Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
         val new = s.project?.takeIf { s.meeting && s.open == null }
-        val chat = s.open ?: Conversation(
+        // It may have come from another device while this was being typed.
+        val chat = s.open ?: new?.let { p -> s.chats[p.coordinatorId]?.copy(projectId = p.id, projectAt = now()) } ?: Conversation(
             id = new?.coordinatorId ?: newId(),
             title = if (new != null) COORDINATOR else titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, projectId = s.project?.id, projectAt = now(),
         )
@@ -370,11 +374,15 @@ class SwarmController(
         val s = state.value
         val chat = s.open ?: return false
         val model = s.model ?: return alert("Pick a model first.")
-        return ask(chat.copy(leafId = reply.parentId), emptyList(), model)
+        val asked = chat.messages.firstOrNull { it.id == reply.parentId }
+        return ask(chat.copy(leafId = reply.parentId), emptyList(), model, reports = asked?.fromTeam == true)
     }
 
     fun stop() {
-        state.value.openId?.let(::halt)
+        val s = state.value
+        val chat = s.open ?: return
+        // Or a thread would go straight on with whatever it's to do next.
+        if (chat.isThread && s.onTeam(chat)) stopThread(chat.id) else halt(chat.id)
     }
 
     // Coordinators and their threads
@@ -418,9 +426,36 @@ class SwarmController(
         deliver(chat, s.mailFor(chatId), s.model.takeIf { s.openId == chatId } ?: s.usable(chat.model), null, quiet = true)
     }
 
+    /** Won't have the waiting mail of these chats answered. It's put in them all the same, so nobody loses it. */
     private fun dropMail(chats: Set<String>) {
-        mutable.update { s -> if (s.settings.mail.none { it.to in chats }) s else s.copy(settings = s.settings.copy(mail = s.settings.mail.filter { it.to !in chats })) }
+        if (state.value.settings.mail.none { it.to in chats }) return
+        mutable.update { s -> chats.fold(s) { now, id -> now.shelving(id) } }
         saveSettings()
+        chats.forEach { id -> scope.launch { keep(id) } }
+        links.changed()
+    }
+
+    private fun SwarmState.shelving(chatId: String): SwarmState {
+        val mail = mailFor(chatId)
+        val left = copy(settings = settings.copy(mail = settings.mail - mail.toSet()))
+        val chat = chats[chatId] ?: return left
+        if (mail.isEmpty()) return this
+        val at = maxOf(now(), chat.messages.maxOfOrNull { it.createdAt + 1 } ?: 0)
+        val said = mail.inside(chat.leafId, at)
+        return left.copy(chats = chats + (chatId to chat.copy(messages = chat.messages + said, leafId = said.last().id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1))))
+    }
+
+    /** As messages, one after another. */
+    private fun List<Mail>.inside(leafId: String?, at: Long): List<Message> {
+        var parent = leafId
+        return mapIndexed { i, it -> Message(it.id, parent, Role.USER, it.text, createdAt = at + i).also { m -> parent = m.id } }
+    }
+
+    /** A project can be deleted on another device while its threads work here. */
+    private fun endLostTeams() = state.value.settings.projects.filter { it.deleted }.forEach { project ->
+        val s = state.value
+        val team = s.chats.values.filter { it.projectId == project.id && (it.isThread || it.isCoordinator) }
+        if (team.any { chat -> chat.busy || s.mailFor(chat.id).isNotEmpty() }) stopTeam(project.id)
     }
 
     /** The name of a model for a coordinator to pick it by. */
@@ -437,6 +472,7 @@ class SwarmController(
             TeamThread(chat.id, chat.title, threadState(chat), chat.model?.let { named(it) }.orEmpty(), chat.path().lastOrNull { it.role == Role.ASSISTANT }?.report().orEmpty())
         },
         threadModels(coordinator).keys.toList(),
+        coordinator.path().takeLastWhile { it.role != Role.USER || it.fromTeam }.sumOf { m -> m.teamChanges().count { it is TeamChange.Start } },
     )
 
     private fun Message.report(): String = shorten(text.ifBlank { fullText }.trim(), MAX_REPORT)
@@ -452,8 +488,8 @@ class SwarmController(
                 val chat = Conversation(change.id, change.title, now(), now(), model = model, folder = folder, projectId = coordinator.projectId, projectAt = now())
                 if (change.id in s.chats) s else s.copy(chats = s.chats + (chat.id to chat)).posting(Mail(mailId(chat.id), chat.id, change.task, now()))
             }
-            is TeamChange.Tell -> if (s.chats[change.thread]?.projectId == coordinator.projectId) s.posting(Mail(change.id, change.thread, change.text, now())) else s
-            is TeamChange.Stop -> if (s.chats[change.thread]?.projectId == coordinator.projectId) s.copy(settings = s.settings.copy(mail = s.settings.mail.filter { it.to != change.thread })) else s
+            is TeamChange.Tell -> if (s.chats[change.thread]?.let { it.isThread && it.projectId == coordinator.projectId } == true) s.posting(Mail(change.id, change.thread, change.text, now())) else s
+            is TeamChange.Stop -> if (s.chats[change.thread]?.let { it.isThread && it.projectId == coordinator.projectId } == true) s.shelving(change.thread) else s
         }
     }
 
@@ -509,13 +545,15 @@ class SwarmController(
 
     /** Puts mail in a chat, and then what the person said, if anything, and has it answered. */
     private fun deliver(chat: Conversation, mail: List<Mail>, model: ModelRef?, message: Message?, quiet: Boolean): Boolean = synchronized(starting) {
-        var parent = chat.leafId
-        var at = now()
-        val said = mail.map { Message(it.id, parent, Role.USER, it.text, createdAt = at++).also { m -> parent = m.id } } + listOfNotNull(message?.copy(parentId = parent, createdAt = at))
+        val first = now()
+        val at = first + mail.size
+        val posted = mail.inside(chat.leafId, first)
+        val parent = posted.lastOrNull()?.id ?: chat.leafId
+        val said = posted + listOfNotNull(message?.copy(parentId = parent, createdAt = at))
         if (said.isEmpty()) return false
         if (model != null) return ask(chat, said, model, quiet = quiet, mail = mail)
         // Its model is gone. Said in the chat, or this would be tried over and over.
-        val reply = Message(parentId = parent, role = Role.ASSISTANT, text = "", createdAt = at + 1, state = MessageState.FAILED, notice = "The model for this isn't set up any more. Pick another one, then try again.")
+        val reply = Message(parentId = said.last().id, role = Role.ASSISTANT, text = "", createdAt = at + 1, state = MessageState.FAILED, notice = "The model for this isn't set up any more. Pick another one, then try again.")
         mutable.update { s ->
             val put = s.copy(
                 chats = s.chats + (chat.id to chat.copy(messages = chat.messages + said + reply, leafId = reply.id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1))),
@@ -606,16 +644,18 @@ class SwarmController(
     fun stop(chatId: String) = halt(chatId)
 
     /** The newest part of a chat that never ends, so it keeps fitting in what a model can take. */
-    private fun recent(history: List<Message>): List<Message> {
+    private fun recent(history: List<Message>, news: Int = 0): List<Message> {
         var size = 0
         val some = history.takeLastWhile { m ->
             size += m.text.length + m.steps.sumOf { step -> step.text.length + step.calls.sumOf { it.arguments.length + (it.result?.length ?: 0) } }
             size <= MAX_RECENT
         }.takeLast(MAX_RECENT_MESSAGES)
+        // What was only just said is always in, however long.
+        if (some.size < news) return history.takeLast(news)
         return some.dropWhile { it.role != Role.USER }.ifEmpty { history.takeLast(1) }
     }
 
-    private fun ask(chat: Conversation, said: List<Message>, model: ModelRef, turn: Turn? = null, quiet: Boolean = turn != null, mail: List<Mail> = emptyList()): Boolean = synchronized(starting) {
+    private fun ask(chat: Conversation, said: List<Message>, model: ModelRef, turn: Turn? = null, quiet: Boolean = turn != null, mail: List<Mail> = emptyList(), reports: Boolean = mail.isNotEmpty()): Boolean = synchronized(starting) {
         val settings = state.value.settings
         val provider = settings.providers.firstOrNull { it.id == model.providerId }
         if (provider == null && model.device == null) return alert("Pick a model first.")
@@ -630,15 +670,15 @@ class SwarmController(
         val started = chat.copy(
             messages = chat.messages + said + reply, leafId = reply.id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1), model = model,
         )
-        val history = started.path(reply.parentId).let { if (turn == null && !chat.isCoordinator) it else recent(it) }
+        val history = started.path(reply.parentId).let { if (turn == null && !chat.isCoordinator) it else recent(it, said.size) }
         val folder = state.value.allowed(started.folder, model.device)
         mutable.update { s ->
             // A coordinator wants to hear how something it asked for ends.
-            val awaited = if (mail.isNotEmpty() && chat.isThread) s.settings.awaited + (reply.id to chat.id) else s.settings.awaited
+            val awaited = if (reports && chat.isThread) s.settings.awaited + (reply.id to chat.id) else s.settings.awaited
             val next = s.copy(chats = s.chats + (started.id to started), settings = s.settings.copy(mail = s.settings.mail - mail.toSet(), awaited = awaited))
             if (quiet) next else next.copy(openId = started.id, draftModel = null, draftFolder = null, meeting = false)
         }
-        if (mail.isNotEmpty()) saveSettings()
+        if (mail.isNotEmpty() || reports) saveSettings()
         val project = state.value.project(started.projectId)
         val team = state.value.team(started)
         suspend fun prepare(): String? = try {
@@ -663,7 +703,9 @@ class SwarmController(
         return true
     }
 
-    private fun show(chatId: String, message: Message) {
+    private fun show(chatId: String, latest: Message) {
+        // The person didn't stop it, so its coordinator shouldn't take it that way next time.
+        val message = if (closing && latest.model?.device == null && latest.state == MessageState.STOPPED && latest.notice == STOPPED) latest.copy(notice = CLOSED) else latest
         var noted = false
         var acts = emptyList<TeamChange>()
         var reported = false
@@ -688,7 +730,7 @@ class SwarmController(
         if (acts.isNotEmpty()) {
             acts.forEach { act ->
                 if (act is TeamChange.Start) scope.launch { keep(act.id) }
-                if (act is TeamChange.Stop && act.thread != chatId) halt(act.thread)
+                if (act is TeamChange.Stop && state.value.run { chats[act.thread]?.let { it.isThread && it.projectId == chats[chatId]?.projectId } } == true) halt(act.thread)
             }
         }
         if (noted || reported || acts.isNotEmpty()) { saveSettings(); links.changed() }
@@ -740,7 +782,7 @@ class SwarmController(
             if (!closing || reply.model?.device == null) mutable.update { s ->
                 val current = s.chats[chatId] ?: return@update s
                 val left = current.messages.firstOrNull { it.id == reply.id && it.state == MessageState.STREAMING } ?: return@update s
-                val end = left.stopped(STOPPED)
+                val end = left.stopped(if (closing) CLOSED else STOPPED)
                 s.copy(chats = s.chats + (chatId to current.replace(end))).let { if (closing) it else it.reporting(end) }
             }
             scope.launch { save(chatId) }

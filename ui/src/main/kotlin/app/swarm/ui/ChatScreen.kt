@@ -196,7 +196,7 @@ private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmControll
     ) {
         items(path, key = { it.id }) { message ->
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
-                if (message.fromTeam) TeamMessage(if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text)
+                if (message.fromTeam) TeamMessage(if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
                 else if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
                 else Reply(chat, message, state, swarm, platform, onOpen)
             }

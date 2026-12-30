@@ -52,7 +52,7 @@ data class Mail(
 
 /** What a coordinator can see and use while it writes one reply, wherever that happens. */
 @Serializable
-internal data class Team(val threads: List<TeamThread>, /** What threads can run on, the usual one first. */ val models: List<String>)
+internal data class Team(val threads: List<TeamThread>, /** What threads can run on, the usual one first. */ val models: List<String>, /** Threads started since the person last said something. */ val started: Int = 0)
 
 @Serializable
 internal data class TeamThread(val id: String, val title: String, val state: ThreadState, val model: String, /** The end of what it last said. */ val last: String)
@@ -102,10 +102,10 @@ internal fun Message.teamChanges(): List<TeamChange> = steps.flatMap { it.calls 
     .mapIndexedNotNull { at, call -> (parse(call.arguments) as? JsonObject)?.let { change(id, at, call.name, it) } }
 
 /** For one reply of a coordinator. */
-internal fun teamTools(messageId: String, team: Team, history: List<Message>): List<Tool> {
+internal fun teamTools(messageId: String, team: Team): List<Tool> {
     val known = team.threads.associateByTo(LinkedHashMap()) { it.id }
     var done = 0
-    var started = history.takeLastWhile { it.role != Role.USER || it.fromTeam }.sumOf { m -> m.teamChanges().count { it is TeamChange.Start } }
+    var started = team.started
     fun no(why: String) = ToolResult(why, failed = true)
     fun unknown(args: JsonObject) = no("There's no thread ${args.thread().orEmpty()}. The threads are: ${known.keys.joinToString().ifEmpty { "none yet" }}.")
     val threadId = Triple("thread", "string", "The thread's id, like ${THREAD}0123456789ab")

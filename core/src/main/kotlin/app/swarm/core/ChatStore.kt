@@ -98,7 +98,7 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
             .map { chat ->
                 chat.copy(messages = chat.messages.map {
                     // A linked device carries on without us, so there may be more to collect.
-                    if (it.state == MessageState.STREAMING && it.model?.device == null) it.stopped("Swarm closed before this finished.") else it
+                    if (it.state == MessageState.STREAMING && it.model?.device == null) it.stopped(CLOSED) else it
                 })
             }
     }

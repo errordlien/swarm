@@ -69,7 +69,10 @@ internal class Host(
         val now = MutableStateFlow(ask.blank)
         val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team)
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) { now.value = it } }
+            withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {
+                // Only the person who asked can stop it without anyone wondering why.
+                now.value = if (it.notice == STOPPED && device to id !in stopped) it.copy(notice = "This was stopped on the device it ran on, before it finished.") else it
+            } }
         }
         val mine = Running(device, ask.folder, now, job)
         running.putIfAbsent(id, mine)?.let { return if (it.device == device) follow(it, wire) else wire.send(GONE) }

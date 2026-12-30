@@ -176,13 +176,18 @@ class TeamTest {
         swarm.send("Dig")
         until { s -> s.threads(project.id).any { it.title == "Digger" && it.busy } && s.coordinator(project.id)?.busy == false }
         val digger = threads().first { it.title == "Digger" }.id
+        script["finished"] = { says("Good.") }
         script["Enough"] = { uses("stop_thread" to "{\"thread\":\"$digger\"}") }
         swarm.send("Enough")
         quiet()
         hold.countDown()
         assertEquals(ThreadState.STOPPED, swarm.state.value.run { threadState(chats.getValue(digger)) })
-        // Being stopped isn't news to the one that stopped it.
-        assertFalse(lead().path().any { it.fromTeam && "Digger" in it.text })
+        // Once it's tried again by hand, that's news.
+        swarm.open(digger)
+        assertTrue(swarm.retry(swarm.state.value.open!!.path().last()))
+        quiet()
+        assertEquals(1, lead().path().count { it.fromTeam && "Digger" in it.text })
+        lead().path().last { it.fromTeam }.let { assertTrue("dug" in it.text) }
     }
 
     @Test fun `waits for the person after being stopped, and when it goes on for too long`() = runBlocking {
@@ -233,6 +238,38 @@ class TeamTest {
         swarm.deleteProject(project.id)
         val s = swarm.state.value
         assertTrue(s.settings.mail.isEmpty() && s.chats.values.none { s.onTeam(it) })
+    }
+
+    @Test fun `stops everything, and keeps what was still to be done`() = runBlocking {
+        swarm.setThreads(project.id, emptyList(), 1)
+        val hold = CountDownLatch(1)
+        script["Begin"] = { uses(start("One", "First job"), start("Two", "Second job")) }
+        script["First job"] = { hold.await(10, TimeUnit.SECONDS); says("done") }
+        swarm.send("Begin")
+        until { s -> s.threads(project.id).let { all -> all.size == 2 && all.any { it.busy } } && s.coordinator(project.id)?.busy == false }
+        swarm.stopTeam(project.id)
+        quiet()
+        hold.countDown()
+        assertEquals(listOf(ThreadState.STOPPED, ThreadState.STOPPED), threads().map(swarm.state.value::threadState))
+        assertEquals(listOf("Second job"), threads().first { it.title == "Two" }.path().map { it.text })
+    }
+
+    @Test fun `adds to a coordinator's chat that came from another device meanwhile`() = runBlocking {
+        assertTrue(swarm.state.value.meeting)
+        swarm.send("Hello")
+        quiet()
+        val there = lead()
+        swarm.openProject(project.id)
+        swarm.delete(there.id)
+        swarm.openCoordinator(project.id)
+        assertTrue(swarm.state.value.meeting)
+        // What syncing does: it's there all of a sudden.
+        @Suppress("UNCHECKED_CAST")
+        val state = SwarmController::class.java.getDeclaredField("mutable").apply { isAccessible = true }.get(swarm) as kotlinx.coroutines.flow.MutableStateFlow<SwarmState>
+        state.value = state.value.copy(chats = state.value.chats + (there.id to there))
+        swarm.send("Again")
+        quiet()
+        assertEquals(listOf("Hello", "ok", "Again", "ok"), lead().path().map { it.text })
     }
 
     @Test fun `stays the same whoever makes the ids`() {

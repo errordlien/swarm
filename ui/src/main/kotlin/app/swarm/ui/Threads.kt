@@ -87,7 +87,7 @@ fun ThreadCard(thread: Conversation, state: SwarmState, onClick: () -> Unit) {
 
 /** A message from the coordinator or a thread. It never looks like the person's own. */
 @Composable
-fun TeamMessage(label: String, text: String) {
+fun TeamMessage(label: String, text: String, versions: @Composable () -> Unit = {}) {
     var opened by remember { mutableStateOf(false) }
     val long = text.length > 400 || text.count { it == '\n' } > 5
     val shape = RoundedCornerShape(12.dp)
@@ -100,6 +100,7 @@ fun TeamMessage(label: String, text: String) {
             Text(text, maxLines = if (long && !opened) 5 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (long) TextButton({ opened = !opened }) { Text(if (opened) "Show less" else "Show all") }
+        Row(verticalAlignment = Alignment.CenterVertically) { versions() }
     }
 }
 

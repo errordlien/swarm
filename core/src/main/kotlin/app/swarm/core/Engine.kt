@@ -24,6 +24,8 @@ import java.util.concurrent.TimeUnit
 /** On a reply the person stopped. */
 internal const val STOPPED = "Stopped."
 
+internal const val CLOSED = "Swarm closed before this finished."
+
 enum class Answer { ONCE, ALWAYS, NO }
 
 /** One reply to write, with everything needed to write it. */
@@ -231,7 +233,7 @@ internal class Engine(
         if (folder != null && computer != null) tools += computer(File(folder))
         if (settings.webPages) tools += webPageTool(web)
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
-        work.team?.let { tools += teamTools(work.blank.id, it, work.history) }
+        work.team?.let { tools += teamTools(work.blank.id, it) }
         tools += more(work.chatId)
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
         val names = tools.mapTo((TEAM_TOOLS + REMEMBER + FORGET).toHashSet()) { it.name }
