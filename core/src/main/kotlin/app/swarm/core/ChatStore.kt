@@ -91,6 +91,7 @@ class ChatStore(private val dir: File) {
         Files.deleteIfExists(File(chats, "$id.json").toPath())
     }
 
+    @Synchronized
     fun addFile(name: String, mime: String, bytes: ByteArray, kind: AttachmentKind): Attachment {
         val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         val file = File(files, id)
@@ -99,6 +100,7 @@ class ChatStore(private val dir: File) {
     }
 
     /** Keeps a file that came from elsewhere. False if it isn't the one [id] stands for. */
+    @Synchronized
     fun putFile(id: String, bytes: ByteArray): Boolean {
         if (MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } != id) return false
         if (!hasFile(id)) replaceContents(File(files, id), bytes)

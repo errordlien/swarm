@@ -78,18 +78,22 @@ internal class ChatSync(
         val bytes = wire.read(Wire.MAX_FRAME)
         if (bytes.isEmpty()) return
         val theirs = json.decodeFromString<Conversation>(bytes.decodeToString())
-        if (take(me, theirs)) onChanged(setOf(theirs.id))
+        if (take(me, theirs) == true) onChanged(setOf(theirs.id))
     }
 
-    /** Joins their copy of a chat into the one here. True if that changed it, which still has to be saved. */
-    fun take(me: String, theirs: Conversation): Boolean {
+    /** Joins their copy of a chat into the one here. True if that changed it, which still has to be saved. Null if a reply is being written in it, so it has to wait. */
+    fun take(me: String, theirs: Conversation): Boolean? {
         // The id becomes a file's name.
         if (!ID.matches(theirs.id) || theirs.busy) return false
-        var changed = false
+        var changed: Boolean? = false
         state.update { s ->
             changed = false
             val mine = s.chats[theirs.id]
-            if (mine?.busy == true || theirs.gone(s.settings.deleted[theirs.id])) return@update s
+            if (mine?.busy == true) {
+                changed = null
+                return@update s
+            }
+            if (theirs.gone(s.settings.deleted[theirs.id])) return@update s
             val joined = (if (mine == null) theirs else join(mine.shared(me), theirs)).local(me)
             if (joined == mine) return@update s
             changed = true

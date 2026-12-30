@@ -118,7 +118,7 @@ on your devices without linking them or having both open.
   change, not their names or contents. If you lose the recovery key and every
   device, nobody can open them.
 - Deleting a chat deletes it from the server and your other devices. Files that no
-  chat uses any more go a week later.
+  chat uses any more go a week later, or an hour later if the server is full.
 - Turning it off, or signing out, leaves what's on the server there.
 
 ## Your data

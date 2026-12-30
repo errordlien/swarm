@@ -46,6 +46,8 @@ class ServerChatsTest {
     @Volatile private var honeycomb = true
     @Volatile private var down = false
     @Volatile private var biggest = Int.MAX_VALUE
+    @Volatile private var room = Int.MAX_VALUE
+    private val refused = AtomicInteger()
 
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -55,6 +57,10 @@ class ServerChatsTest {
                 fun no(status: Int, code: String) = MockResponse(code = status, body = "{\"errcode\":\"$code\",\"error\":\"No.\"}")
                 fun wait(count: AtomicInteger, since: Int?) { val until = System.currentTimeMillis() + 300; while (since != null && count.get() <= since && System.currentTimeMillis() < until) Thread.sleep(5) }
                 if (path.last() == "models") return ok("{\"data\":[{\"id\":\"m1\"}]}")
+                if (path.last() == "completions") {
+                    Thread.sleep(1500)
+                    return MockResponse.Builder().setHeader("Content-Type", "text/event-stream").body("data: {\"choices\":[{\"delta\":{\"content\":\"Slow answer\"}}]}\n\ndata: [DONE]\n\n").build()
+                }
                 if (path.last() == "login") {
                     if (request.method == "GET") return ok("{\"flows\":[{\"type\":\"m.login.password\"}]}")
                     val user = ((parse(request.body!!.utf8()) as JsonObject)["identifier"] as JsonObject).text("user")
@@ -83,7 +89,8 @@ class ServerChatsTest {
                         if (if (match != null) match != "\"${old?.first}\"" else old != null || request.headers["If-None-Match"] != "*") { conflicts.incrementAndGet(); return no(412, "NET_HIVE_CHANGED") }
                         if (request.method == "DELETE") { items.remove(name); at.incrementAndGet(); return ok() }
                         val body = request.body!!.toByteArray()
-                        if (body.size > biggest) return no(413, "M_TOO_LARGE")
+                        if (body.size > biggest) { refused.incrementAndGet(); return no(413, "M_TOO_LARGE") }
+                        if (items.filterKeys { it != name }.values.sumOf { it.second.size } + body.size > room) return no(507, "NET_HIVE_FULL")
                         val tag = "v${at.get() + 1}"
                         items[name] = tag to body
                         at.incrementAndGet()
@@ -263,8 +270,14 @@ class ServerChatsTest {
         pc.restart()
         phone.until("came anyway") { "b" in it.chats }
         pc.until("told") { it.serverChats.problem?.contains("too big") == true }
-        biggest = Int.MAX_VALUE
+        // Nor is it sent again each time.
+        val tries = refused.get()
         pc.swarm.rename("b", "Again")
+        phone.until("again") { it.chats["b"]?.title == "Again" }
+        assertEquals(tries, refused.get())
+        biggest = Int.MAX_VALUE
+        pc.clock.addAndGet(2 * 3600 * 1000L)
+        pc.swarm.rename("b", "Later")
         eventually("file") { phone.store.hasFile(big.id) }
 
         // A chat that's gone missing here without being deleted is fetched, not forgotten.
@@ -275,6 +288,7 @@ class ServerChatsTest {
     }
 
     @Test fun `keeps people apart, and tidies after a week`() = runBlocking {
+        account["ada ${SettingsSync.KEY_TYPE}"] = storage["secret"] as JsonObject
         val pc = Device("pc")
         val file = pc.store.addFile("f", "", "text".encodeToByteArray(), AttachmentKind.TEXT)
         pc.store.saveChat(chat("a", "ada's", files = listOf(file)))
@@ -286,15 +300,18 @@ class ServerChatsTest {
         delay(300)
         pc.clock.addAndGet(8 * 24 * 3600 * 1000L)
         // Any change starts a round.
-        items["ada c-junk"] = "j1" to ByteArray(50) { 1 }; at.incrementAndGet()
+        val junk = "ada " + vault("ada").name('c', "junk")
+        items[junk] = "j1" to ByteArray(50) { 1 }; at.incrementAndGet()
         eventually("file gone") { items.keys.none { "f-" in it } }
         delay(300)
+        // What another key saved isn't this device's to judge.
+        val other = "ada " + ChatVault(SettingsKey(ByteArray(32)), "@ada:example.org").name('f', "x")
+        items[other] = "o1" to ByteArray(50) { 1 }; at.incrementAndGet()
+        delay(300)
         pc.clock.addAndGet(8 * 24 * 3600 * 1000L); at.incrementAndGet()
-        eventually("junk gone") { "ada c-junk" !in items.keys }
-        // From a newer Swarm: left alone.
-        items["ada c-newer"] = "n1" to ByteArray(50) { 2 }; at.incrementAndGet()
-        pc.until("told") { it.serverChats.problem?.contains("newer") == true }
-        items.remove("ada c-newer"); at.incrementAndGet()
+        eventually("junk gone") { junk !in items.keys }
+        delay(300)
+        assertTrue(other in items.keys)
 
         val shared = Device("shared")
         shared.store.saveChat(chat("mine", "not bob's"))
@@ -304,10 +321,89 @@ class ServerChatsTest {
         assertTrue(items.keys.none { it.startsWith("bob ") })
         honeycomb = false
         shared.swarm.keepChatsOnServer(true)
-        shared.until("no honeycomb") { it.serverChats.state == ServerChatsState.UNAVAILABLE }
+        shared.until("no answer") { it.serverChats.state == ServerChatsState.ON && it.serverChats.problem != null }
         honeycomb = true
         shared.swarm.showing(true)
         shared.synced()
         eventually("bob's") { items.keys.any { it.startsWith("bob c-") } }
+    }
+
+    private fun vault(user: String) = ChatVault(SettingsKey(bytes64(storage.text("settingsKey")!!)!!), "@$user:example.org")
+
+    @Test fun `leaves alone what a newer Swarm wrote`() = runBlocking {
+        account["ada ${SettingsSync.KEY_TYPE}"] = storage["secret"] as JsonObject
+        val vault = vault("ada")
+        val pc = Device("pc")
+        pc.store.saveChat(chat("a", "mine")); pc.store.saveChat(chat("b", "other"))
+        val newer = vault.name('c', "a")
+        val sealed = vault.close(newer, "{\"id\":\"a\",\"title\":\"t\",\"createdAt\":1,\"updatedAt\":1,\"messages\":[{\"role\":\"ORACLE\"}]}".encodeToByteArray(), true)
+        items["ada $newer"] = "n1" to sealed; at.incrementAndGet()
+        pc.signIn()
+        pc.until("off") { it.serverChats.state == ServerChatsState.OFF }
+        pc.swarm.keepChatsOnServer(true)
+        pc.until("told") { it.serverChats.problem?.contains("newer") == true }
+        eventually("the other one goes") { "ada " + vault.name('c', "b") in items.keys }
+        delay(300)
+        pc.clock.addAndGet(8 * 24 * 3600 * 1000L); at.incrementAndGet()
+        pc.swarm.rename("a", "Changed")
+        delay(500)
+        assertArrayEquals(sealed, items.getValue("ada $newer").second)
+    }
+
+    @Test fun `makes room by deleting, and repairs a damaged file`() = runBlocking {
+        val pc = Device("pc"); val phone = Device("phone")
+        val file = pc.store.addFile("f", "", ByteArray(3000) { it.toByte() }, AttachmentKind.TEXT)
+        pc.store.saveChat(chat("a", "with file", files = listOf(file))); pc.store.saveChat(chat("b", "x"))
+        pc.signIn(); pc.on()
+        eventually("stored") { items.size == 3 }
+        val name = items.keys.single { " f-" in it }
+        items[name] = "bad" to ByteArray(60) { 1 }
+        phone.signIn()
+        eventually("repaired") { phone.store.hasFile(file.id) }
+
+        room = items.values.sumOf { it.second.size }
+        pc.swarm.setInstructions("x")
+        pc.swarm.delete("b")
+        phone.until("deleted on both") { "b" !in it.chats }
+        eventually("deletion is stored") { items.keys.count { " m-" in it } == 1 && items.keys.count { " c-" in it } == 1 }
+    }
+
+    @Test fun `an old copy on disk never replaces a newer one`() = runBlocking {
+        account["ada ${SettingsSync.KEY_TYPE}"] = storage["secret"] as JsonObject
+        val vault = vault("ada"); val name = vault.name('c', "a")
+        val pc = Device("pc")
+        pc.store.saveChat(chat("a", "hi"))
+        pc.signIn(); pc.on()
+        eventually("stored") { "ada $name" in items.keys }
+        delay(300)
+        // Its disk goes back to an older copy than it remembers.
+        val phone = Device("phone")
+        phone.signIn(); phone.until("there") { "a" in it.chats }
+        phone.swarm.rename("a", "From phone")
+        pc.until("renamed") { it.chats["a"]?.title == "From phone" }
+        delay(300)
+        pc.stop(); delay(100)
+        pc.store.saveChat(chat("a", "hi", "older"))
+        pc.restart()
+        pc.until("joined") { it.chats["a"]?.title == "From phone" && texts(it, "a") == setOf("hi", "older") }
+        phone.until("joined") { it.chats["a"]?.title == "From phone" && texts(it, "a") == setOf("hi", "older") }
+    }
+
+    @Test fun `joins what came while a reply was being written`() = runBlocking {
+        val pc = Device("pc"); val phone = Device("phone")
+        pc.store.saveChat(chat("a", "hi"))
+        pc.store.saveSettings(Settings(providers = listOf(Provider("p", "Mine", server.url("/v1").toString())), model = ModelRef("p", "m1")))
+        pc.signIn(); pc.on()
+        eventually("stored") { items.keys.any { " c-" in it } }
+        phone.signIn(); phone.until("there") { "a" in it.chats }
+        pc.swarm.open("a")
+        assertTrue(pc.swarm.send("question"))
+        pc.until("busy") { it.chats["a"]?.busy == true }
+        phone.swarm.rename("a", "From phone")
+        val before = at.get()
+        eventually("phone's is stored") { at.get() > before }
+        delay(300)
+        assertTrue(pc.state.chats.getValue("a").busy)
+        for (device in listOf(pc, phone)) device.until("joined") { it.chats["a"]?.title == "From phone" && texts(it, "a") == setOf("hi", "question", "Slow answer") }
     }
 }
