@@ -257,4 +257,10 @@ data class Settings(
     val notes: List<Note> = emptyList(),
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
+    /** "light" or "dark", or null to go by the device. */
+    val theme: String? = null,
+    /** This device's copy of the settings in the person's Matrix account, while signed in to one. */
+    val hive: HiveCopy? = null,
+    /** The last account settings were synced with. One account's settings don't belong in another's. */
+    val lastAccount: String? = null,
 )

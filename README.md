@@ -75,12 +75,30 @@ goes directly between devices when it can. Otherwise it passes through iroh's
 public relays, which can't read it but can see that the devices are connected.
 Nothing of this runs until you link a device.
 
+## The same settings everywhere
+
+In Settings, **Sign in with Matrix** keeps your settings in your own Matrix
+account, on your own homeserver, and the same on every device signed in to it.
+This is optional.
+
+- Providers with their API keys, tool servers and your instructions are encrypted
+  on the device first. Your homeserver can't read or change them. Your account's
+  recovery key, from Nectar or Element, opens them on a new device.
+- Light or dark, reading web pages and whether memory is on are stored as they
+  are, because they're harmless. Light or dark is shared with the other Hive apps.
+- Anything at `localhost`, folders, linked devices, chats, projects and memory
+  notes don't go there. You sign in to tool servers on each device.
+- Signing out leaves the settings on the device.
+
+All Hive apps store settings [the same way](https://github.com/errordlien/Honeycomb/blob/main/docs/SETTINGS-SYNC.md).
+
 ## Your data
 
 Chats stay on the device in plain files. API keys are encrypted with the Android
 Keystore or Windows DPAPI. Messages go only to the
 provider you pick, to a tool server when the model
-uses it, and to a linked device when you pick a model there.
+uses it, and to a linked device when you pick a model there. If you sign in with
+Matrix, settings go to your homeserver as described above.
 
 ## Building
 

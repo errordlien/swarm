@@ -1,13 +1,6 @@
 package app.swarm.core
 
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,11 +18,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
-import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -153,9 +141,9 @@ internal class SignIn(
         if (microsoft || "offline_access" in meta.list("scopes_supported").orEmpty()) scopes += "offline_access"
         val scope = scopes.joinToString(" ").ifEmpty { null }
 
-        return withContext(Dispatchers.IO) { try { ServerSocket(0, 20, InetAddress.getByName("127.0.0.1")) } catch (e: IOException) { throw deaf(e) } }.use { door ->
+        return BrowserReturn.open().use { door ->
             // Microsoft only takes "localhost" from an app the person registered, and then any port.
-            val back = if (server.client != null) "http://localhost:${door.localPort}" else "http://127.0.0.1:${door.localPort}/callback"
+            val back = if (server.client != null) "http://localhost:${door.port}" else "http://127.0.0.1:${door.port}/callback"
             val client = server.client?.let { buildJsonObject { put("client_id", it.id) } }
                 ?: register(server, safe(meta.text("registration_endpoint") ?: throw NeedsClientException("${server.name} only lets in apps it knows, so it needs a key, or a client ID from an app you register there."), "sign-in service"), back, scope)
             val verifier = random()
@@ -173,7 +161,7 @@ internal class SignIn(
                 ).forEach { (name, value) -> if (value != null) setQueryParameter(name, value) }
             }.build()
             if (!open(page.toString())) throw ChatException("Couldn't open your browser to sign in.")
-            val answer = withTimeoutOrNull(PATIENCE_MS) { wait(door, state) } ?: throw ChatException("Signing in to ${server.name} took too long. Try again.")
+            val answer = withTimeoutOrNull(PATIENCE_MS) { door.wait(state) } ?: throw ChatException("Signing in to ${server.name} took too long. Try again.")
             val from = answer.queryParameter("iss")
             // Otherwise another service could pass its own code off as this one's.
             if (if (from == null) meta.text("authorization_response_iss_parameter_supported") == "true" else from != issued) throw ChatException("The sign-in answer didn't come from ${server.name}, so Swarm stopped.")
@@ -232,57 +220,6 @@ internal class SignIn(
         return copy(access = access, refresh = answer.text("refresh_token") ?: refresh, expiresAt = answer.text("expires_in")?.toLongOrNull()?.let { now() + it * 1000 }, scope = answer.text("scope") ?: scope)
     }
 
-    /** Waits for the browser to come back with [state]. Browsers also open spare connections and ask for icons. */
-    private suspend fun wait(door: ServerSocket, state: String): HttpUrl = coroutineScope {
-        val found = CompletableDeferred<HttpUrl>()
-        val visitors = ConcurrentHashMap.newKeySet<Socket>()
-        val listening = launch(Dispatchers.IO) {
-            door.soTimeout = 300
-            while (currentCoroutineContext().isActive) {
-                val visitor = try { door.accept() } catch (_: SocketTimeoutException) { continue } catch (e: IOException) { found.completeExceptionally(deaf(e)); break }
-                visitors += visitor
-                launch(Dispatchers.IO) { runCatching { visitor.use { answer(it, state)?.let(found::complete) } }; visitors -= visitor }
-            }
-        }
-        try {
-            found.await()
-        } finally {
-            listening.cancel()
-            visitors.forEach { runCatching { it.close() } }
-            coroutineContext.cancelChildren()
-        }
-    }
-
-    private fun answer(visitor: Socket, state: String): HttpUrl? {
-        visitor.soTimeout = 10_000
-        val line = StringBuilder()
-        val into = visitor.getInputStream().buffered()
-        while (line.length < 16_000) {
-            val c = into.read()
-            if (c < 0 || c == '\n'.code) break
-            line.append(c.toChar())
-        }
-        val url = line.toString().trim().split(' ').takeIf { it.size == 3 && it[0] == "GET" && it[1].startsWith("/") }?.let { "http://127.0.0.1${it[1]}".toHttpUrlOrNull() }
-        val ours = url?.takeIf { it.queryParameter("state") == state }
-        // Read to the end, or closing can cut the answer off.
-        var phone = false
-        while (true) {
-            val header = StringBuilder()
-            while (header.length < 16_000) { val c = into.read(); if (c < 0 || c == '\n'.code) break; header.append(c.toChar()) }
-            if (header.isBlank()) break
-            if (header.startsWith("user-agent:", ignoreCase = true) && "Android" in header) phone = true
-        }
-        val body = if (ours == null) "Nothing here." else """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Swarm</title>
-<body style="font:18px system-ui;max-width:26em;margin:20vh auto;padding:0 1em"><p>Swarm has what it needs. ${if (phone) "<p><a href=\"swarm://signed-in\">Go back to Swarm</a>" else "You can close this page."}"""
-        val bytes = body.encodeToByteArray()
-        visitor.getOutputStream().apply {
-            write("HTTP/1.1 ${if (ours == null) "404 Not Found" else "200 OK"}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".encodeToByteArray())
-            write(bytes)
-            flush()
-        }
-        return ours
-    }
-
     internal companion object {
         private const val MICROSOFT = "login.microsoftonline.com"
         /** Answers that mean a sign-in is finished for good. */
@@ -291,7 +228,6 @@ internal class SignIn(
         private const val PATIENCE_MS = 10 * 60_000L
         private const val MAX_ANSWER = 256L * 1024
 
-        private fun deaf(e: IOException) = ChatException("Swarm couldn't listen for your browser to come back. Something on this device may be blocking it.", e)
         private fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         private fun random() = encode(ByteArray(32).also(SecureRandom()::nextBytes))
 

@@ -66,6 +66,8 @@ data class SwarmState(
     val invitation: String? = null,
     /** Replies being written for linked devices. */
     val hosting: Int = 0,
+    /** How syncing settings through the Matrix account in [Settings.hive] is going. */
+    val sync: SyncStatus = SyncStatus(),
     /** Something to tell the person once. */
     val alert: String? = null,
 ) {
@@ -106,6 +108,8 @@ class SwarmController(
     /** What linked devices call this one until the person names it. */
     private val usualName: String = "This device",
     private val network: Network = Network.Everywhere,
+    /** Shorter in tests. */
+    second: Long = 1_000,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -118,6 +122,8 @@ class SwarmController(
     private val signIn = SignIn(OkHttpClient(), { id -> keys[id + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } }, ::keepTokens, now)
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn)
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val matrix = Matrix(OkHttpClient())
+    private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); links.changed() }
     private val links: Links = Links()
     @Volatile private var closing = false
@@ -139,6 +145,7 @@ class SwarmController(
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.attachments } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
+                account.start()
                 // Even with no devices left, so it ends rather than waiting for good.
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
             }
@@ -434,7 +441,13 @@ class SwarmController(
     fun refreshDevices() = links.refresh()
 
     /** For Android, which doesn't tell the network code itself. */
-    fun networkChanged() = links.networkChanged()
+    fun networkChanged() {
+        links.networkChanged()
+        account.nudge()
+    }
+
+    /** For Android: whether Swarm is on screen. */
+    fun showing(on: Boolean) = account.showing(on)
 
     /** Whether to keep the same chats here and on that device. */
     fun syncChats(device: String, on: Boolean) = links.syncChats(device, on)
@@ -891,13 +904,13 @@ class SwarmController(
         saveSettings()
     }
 
-    /** [saveServer], carrying on if the screen that asked goes away while the person is in their browser. */
-    inner class Connecting internal constructor(server: ToolServer, key: String?, again: Boolean, open: (String) -> Boolean) {
+    /** Work that takes the person to their browser, and carries on if the screen that asked goes away meanwhile. */
+    inner class Connecting internal constructor(work: suspend () -> Unit) {
         /** Set to false when nobody will show the result. */
         @Volatile var watched = true
         private val job = scope.async {
             try {
-                saveServer(server, key, again, open)
+                work()
                 null
             } catch (e: ChatException) {
                 if (!watched) alert(e.message!!)
@@ -905,12 +918,90 @@ class SwarmController(
             }
         }
 
-        /** What went wrong, or null if it's saved. */
+        /** What went wrong, or null if it worked. */
         suspend fun result(): ChatException? = job.await()
         fun cancel() = job.cancel()
     }
 
-    fun connect(server: ToolServer, key: String?, again: Boolean = false, open: (String) -> Boolean) = Connecting(server, key, again, open)
+    /** [saveServer], in the background. */
+    fun connect(server: ToolServer, key: String?, again: Boolean = false, open: (String) -> Boolean) = Connecting { saveServer(server, key, again, open) }
+
+    // Settings in the person's Matrix account
+
+    suspend fun findHomeserver(typed: String): Homeserver = matrix.find(typed)
+
+    /** Signs in with a password, or without one, on the page [open] shows, and starts syncing settings. */
+    fun signInTo(server: Homeserver, user: String, password: String?, open: (String) -> Boolean) = Connecting {
+        if (keysUnreadable) throw ChatException("Your saved keys couldn't be read, so signing in now would lose them. Restart Swarm first.")
+        val device = "Swarm on $deviceName"
+        val new = if (password != null) matrix.signIn(server, user, password, device) else {
+            mutable.update { it.copy(signingIn = it.signingIn + 1) }
+            try { matrix.signIn(server, device, open) } finally { mutable.update { it.copy(signingIn = it.signingIn - 1) } }
+        }
+        account.signedIn(new)
+    }
+
+    /** Opens the encrypted settings with the account's recovery key. Throws a [KeyReplacedException] if that needs a fresh start. */
+    suspend fun unlockSettings(recoveryKey: String, startOver: Boolean = false) = account.unlock(recoveryKey, startOver)
+
+    /** Stops syncing. The settings stay here as they are. */
+    fun signOutOfMatrix() { scope.launch { account.signOut() } }
+
+    fun setTheme(theme: String?) {
+        mutable.update { it.copy(settings = it.settings.copy(theme = theme)) }
+        saveSettings()
+    }
+
+    private inner class Synced : SettingsSync.Host {
+        override suspend fun save() {
+            writeKeys()
+            guarded { store.saveSettings(state.value.settings) }
+        }
+
+        override fun removeProvider(id: String) = this@SwarmController.removeProvider(id)
+        override fun removeServer(id: String) = this@SwarmController.removeServer(id)
+
+        override fun renameProvider(id: String, to: String) {
+            keys.remove(id)?.let { keys[to] = it }
+            fun ModelRef.renamed() = if (device == null && providerId == id) copy(providerId = to) else this
+            var moved = emptyList<String>()
+            mutable.update { s ->
+                val chats = s.chats.values.filter { it.model?.let { m -> m.renamed() != m } == true }.map { it.copy(model = it.model!!.renamed(), changedAt = maxOf(now(), it.changed + 1)) }
+                moved = chats.map { it.id }
+                s.copy(
+                    chats = s.chats + chats.associateBy { it.id }, draftModel = s.draftModel?.renamed(),
+                    settings = s.settings.copy(
+                        providers = s.settings.providers.map { if (it.id == id) it.copy(id = to) else it }, model = s.settings.model?.renamed(),
+                        models = s.settings.models.mapKeys { if (it.key == id) to else it.key },
+                    ),
+                )
+            }
+            unsaved += moved
+            scope.launch { moved.forEach { save(it) } }
+            links.changed()
+        }
+
+        override fun renameServer(id: String, to: String) {
+            for (kind in listOf("", SIGN_IN)) keys.remove(id + kind)?.let { keys[to + kind] = it }
+            engine.forget(id)
+            mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(id = to) else it })) }
+        }
+
+        override fun arrived(providers: List<Provider>, servers: List<ToolServer>) {
+            // If one doesn't answer, Settings shows that it has nothing yet.
+            providers.forEach { provider ->
+                scope.launch { try { refreshModels(provider) } catch (_: ChatException) { } }
+            }
+            servers.forEach { server ->
+                engine.forget(server.id)
+                scope.launch {
+                    val tools = try { engine.open(server, keys[server.id] ?: signIn.access(server)) } catch (_: ChatException) { return@launch }
+                    mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == server.id && it.url == server.url) it.copy(tools = tools) else it })) }
+                    saveSettings()
+                }
+            }
+        }
+    }
 
     fun switchServer(id: String, on: Boolean) {
         mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(on = on) else it })) }
@@ -971,9 +1062,15 @@ class SwarmController(
 
     private fun saveSettings() {
         scope.launch { guarded { store.saveSettings(state.value.settings) } }
+        account.poke()
     }
 
-    private suspend fun saveKeys() = guarded { secrets.write(Json.encodeToString(KEYS, keys.toMap())) }
+    private suspend fun saveKeys() {
+        writeKeys()
+        account.poke()
+    }
+
+    private suspend fun writeKeys() = guarded { secrets.write(Json.encodeToString(KEYS, keys.toMap())) }
 
     private suspend fun guarded(write: () -> Unit) = withContext(Dispatchers.IO) {
         disk.withLock {

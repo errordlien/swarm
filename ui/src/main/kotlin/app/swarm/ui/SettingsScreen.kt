@@ -20,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +51,7 @@ import app.swarm.core.normaliseBaseUrl
 import app.swarm.core.providerPresets
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
     var editing by remember { mutableStateOf<Provider?>(null) }
@@ -56,6 +59,8 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
     var changing by remember { mutableStateOf<ToolServer?>(null) }
     var connecting by remember { mutableStateOf(false) }
     var instructions by remember { mutableStateOf(state.settings.instructions) }
+    // Changed on another device while this was open.
+    LaunchedEffect(state.settings.instructions) { instructions = swarm.state.value.settings.instructions }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 640.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -78,6 +83,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
             FilledTonalButton({ adding = true }) { Text("Add a provider") }
 
             DevicesSection(state, swarm, platform)
+            AccountSection(state, swarm, platform)
 
             Text("Tools", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             Text("What models can do besides talk, if they support it." + if (platform.isDesktop) " To let one work with files and run commands on this PC, pick a folder beside the message box." else "", color = quiet)
@@ -91,7 +97,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                         Column(Modifier.weight(1f)) {
                             Text(server.name, style = MaterialTheme.typography.titleSmall)
                             if (server.preset == null || server.preset == "home-assistant") Text(server.url, style = MaterialTheme.typography.bodyMedium, color = quiet)
-                            Text("${server.tools.size} ${if (server.tools.size == 1) "tool" else "tools"}, " + if (server.asks) "asks first" else "doesn't ask", style = MaterialTheme.typography.bodySmall, color = quiet)
+                            Text(if (server.tools.isEmpty()) "Open this to connect it on this device" else "${server.tools.size} ${if (server.tools.size == 1) "tool" else "tools"}, " + if (server.asks) "asks first" else "doesn't ask", style = MaterialTheme.typography.bodySmall, color = quiet)
                         }
                         Switch(server.on, { swarm.switchServer(server.id, it) })
                     }
@@ -109,6 +115,12 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                 placeholder = { Text("Use Australian English. Keep answers short.") },
             )
             MemorySection(state, swarm)
+            Text("Appearance", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(null to "Like this device", "light" to "Light", "dark" to "Dark").forEach { (theme, name) ->
+                    FilterChip(state.settings.theme == theme, { swarm.setTheme(theme) }, { Text(name) })
+                }
+            }
             Text("Swarm ${platform.version}", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodySmall, color = quiet)
         }
     }

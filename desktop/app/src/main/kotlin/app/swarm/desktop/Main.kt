@@ -44,7 +44,7 @@ fun main() {
             state = rememberWindowState(size = DpSize(1180.dp, 800.dp)),
         ) {
             window.minimumSize = Dimension(420, 480)
-            SwarmTheme { SwarmApp(swarm, platform) }
+            SwarmTheme(swarm) { SwarmApp(swarm, platform) }
         }
     }
     // The window is gone by now; give a last reply or rename time to be saved.

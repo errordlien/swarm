@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -22,6 +23,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -75,7 +77,10 @@ class MainActivity : ComponentActivity(), Platform {
         val swarm = (application as SwarmApplication).swarm
         // Not again when Android rebuilds the screen from an old intent.
         if (savedInstanceState == null) takeCode(intent)
-        setContent { SwarmTheme { SwarmApp(swarm, this) } }
+        setContent {
+            // The clock and battery have to stay readable when Swarm isn't as light or dark as the phone.
+            SwarmTheme(swarm, { dark -> SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }.let { enableEdgeToEdge(it, it) } }) { SwarmApp(swarm, this) }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -86,7 +91,12 @@ class MainActivity : ComponentActivity(), Platform {
     override fun onStart() {
         super.onStart()
         // Android may have frozen the link while Swarm was in the background.
-        (application as SwarmApplication).swarm.run { networkChanged(); refreshDevices() }
+        (application as SwarmApplication).swarm.run { showing(true); networkChanged(); refreshDevices() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (application as SwarmApplication).swarm.showing(false)
     }
 
     /** A code from another device, scanned with the camera app. */
