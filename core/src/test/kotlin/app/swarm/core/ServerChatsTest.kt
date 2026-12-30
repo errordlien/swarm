@@ -238,17 +238,17 @@ class ServerChatsTest {
         for (device in listOf(pc, phone)) device.until("renamed") { it.chats["pc"]?.title == "Renamed" && it.chats["phone"]?.title == "Also" }
         phone.swarm.delete("pc")
         pc.until("deleted") { "pc" !in it.chats }
-        eventually("gone from the server") { items.keys.count { "c-" in it } == 2 }
+        eventually("gone from the server") { items.keys.count { " c-" in it } == 2 }
         pc.restart(); pc.synced(); delay(300)
         assertEquals(setOf("both", "phone"), pc.state.chats.keys)
-        assertEquals(2, items.keys.count { "c-" in it })
+        assertEquals(2, items.keys.count { " c-" in it })
     }
 
     @Test fun `rides out an outage, a full proxy and lost files`() = runBlocking {
         val pc = Device("pc")
         pc.store.saveChat(chat("a", "first"))
         pc.signIn(); pc.on()
-        eventually("stored") { items.keys.count { "c-" in it } == 1 }
+        eventually("stored") { items.keys.count { " c-" in it } == 1 }
         down = true
         pc.swarm.rename("a", "While down")
         pc.until("problem") { it.serverChats.problem != null }
@@ -293,16 +293,16 @@ class ServerChatsTest {
         val file = pc.store.addFile("f", "", "text".encodeToByteArray(), AttachmentKind.TEXT)
         pc.store.saveChat(chat("a", "ada's", files = listOf(file)))
         pc.signIn(); pc.on()
-        eventually("stored") { items.keys.count { "f-" in it } == 1 }
+        eventually("stored") { items.keys.count { " f-" in it } == 1 }
         pc.swarm.delete("a")
-        eventually("chat gone") { items.keys.none { "c-" in it } }
-        assertEquals(1, items.keys.count { "f-" in it })
+        eventually("chat gone") { items.keys.none { " c-" in it } }
+        assertEquals(1, items.keys.count { " f-" in it })
         delay(300)
         pc.clock.addAndGet(8 * 24 * 3600 * 1000L)
         // Any change starts a round.
         val junk = "ada " + vault("ada").name('c', "junk")
         items[junk] = "j1" to ByteArray(50) { 1 }; at.incrementAndGet()
-        eventually("file gone") { items.keys.none { "f-" in it } }
+        eventually("file gone") { items.keys.none { " f-" in it } }
         delay(300)
         // What another key saved isn't this device's to judge.
         val other = "ada " + ChatVault(SettingsKey(ByteArray(32)), "@ada:example.org").name('f', "x")

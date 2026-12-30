@@ -129,7 +129,9 @@ internal class ServerChats(
     private val changed: suspend (Set<String>) -> Unit,
     private val second: Long,
 ) {
-    private val http = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(75, TimeUnit.SECONDS).writeTimeout(75, TimeUnit.SECONDS).build()
+    private val http = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(75, TimeUnit.SECONDS).writeTimeout(75, TimeUnit.SECONDS)
+        // Neither the sign-in nor the chats go anywhere but the address they were meant for.
+        .followRedirects(false).followSslRedirects(false).build()
     private val visible = MutableStateFlow(true)
     private val pokes = Channel<Unit>(Channel.CONFLATED)
     private val nudges = Channel<Unit>(Channel.CONFLATED)
@@ -268,7 +270,11 @@ internal class ServerChats(
 
         private suspend fun ask(path: String, change: Request.Builder.() -> Unit = {}): Answer {
             val request = Request.Builder().url("$base/$path".toHttpUrl()).header("Authorization", "Bearer ${account.token}").apply(change).build()
-            return http.fetch(request, "Your server") { Answer(it.code, it.body.bytes(), it.header("ETag")?.removePrefix("W/")?.trim('"')) }
+            return http.fetch(request, "Your server") {
+                val source = it.body.source()
+                if (source.request(MAX_ANSWER + 1)) throw ChatException("Your server's answer was far too long.")
+                Answer(it.code, source.readByteArray(), it.header("ETag")?.removePrefix("W/")?.trim('"'))
+            }
         }
 
         private fun refuse(answer: Answer): Nothing = throw ChatException(
@@ -601,6 +607,7 @@ internal class ServerChats(
 
     private companion object {
         const val TRIES = 5
+        const val MAX_ANSWER = 40L * 1024 * 1024
         const val BURIED = "deleted"
         val KINDS = setOf("c-", "f-", "m-")
         const val HOUR_MS = 60 * 60 * 1000L
