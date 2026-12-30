@@ -39,6 +39,8 @@ data class HiveCopy(
     val sealed: Boolean = false,
     /** A fingerprint of the stored settings key, to tell if it's replaced. */
     val key: String? = null,
+    /** Whether chats are kept on the person's server too. Null until that's been decided. */
+    val chats: Boolean? = null,
     /** Which settings key [seen] goes with. It's known even while the key itself isn't here. */
     val keyId: String? = null,
 )
@@ -105,6 +107,9 @@ internal class SettingsSync(
     private val account: MatrixAccount? get() = secrets[ACCOUNT]?.let { runCatching { Json.decodeFromString<MatrixAccount>(it) }.getOrNull() }
     private val settingsKey: SettingsKey? get() = secrets[KEY]?.let(::bytes64)?.takeIf { it.size == 32 }?.let(::SettingsKey)
     private val copy: HiveCopy? get() = mutable.value.settings.hive
+
+    /** The account and its key, while both are here. */
+    fun session(): Pair<MatrixAccount, SettingsKey>? { return (account ?: return null) to (settingsKey ?: return null) }
 
     private fun edit(change: (HiveCopy) -> HiveCopy) = mutable.update { s -> s.copy(settings = s.settings.copy(hive = s.settings.hive?.let(change))) }
     private fun tell(change: (SyncStatus) -> SyncStatus) = mutable.update { it.copy(sync = change(it.sync)) }

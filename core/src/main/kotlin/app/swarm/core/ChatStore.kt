@@ -98,6 +98,17 @@ class ChatStore(private val dir: File) {
         return Attachment(id, name, mime, bytes.size.toLong(), kind)
     }
 
+    /** Keeps a file that came from elsewhere. False if it isn't the one [id] stands for. */
+    fun putFile(id: String, bytes: ByteArray): Boolean {
+        if (MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } != id) return false
+        if (!hasFile(id)) replaceContents(File(files, id), bytes)
+        return true
+    }
+
+    internal fun loadVault(): VaultMemory = runCatching { json.decodeFromString(VaultMemory.serializer(), File(dir, "server.json").readText()) }.getOrElse { VaultMemory() }
+
+    internal fun saveVault(memory: VaultMemory) = replaceContents(File(dir, "server.json"), json.encodeToString(VaultMemory.serializer(), memory).encodeToByteArray())
+
     fun hasFile(id: String): Boolean = HASH.matches(id) && File(files, id).isFile
 
     /** Null when the file is gone. */
