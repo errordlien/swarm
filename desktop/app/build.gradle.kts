@@ -41,6 +41,8 @@ dependencies {
     implementation(libs.iroh)
     // Post-quantum key exchange for everything else.
     implementation(libs.conscrypt.openjdk)
+    // Reads and makes PDFs.
+    implementation(libs.pdfbox)
     // DPAPI, which encrypts API keys for the signed-in Windows user.
     implementation(libs.jna.platform)
     testImplementation(libs.junit)

@@ -39,6 +39,9 @@ dependencies {
     compileOnly(libs.iroh)
     testImplementation(libs.iroh)
     compileOnly(libs.conscrypt.openjdk)
+    // Android has one of its own, see PdfBoxAndroid.
+    compileOnly(libs.pdfbox)
+    testImplementation(libs.pdfbox)
     testImplementation(libs.conscrypt.openjdk)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
