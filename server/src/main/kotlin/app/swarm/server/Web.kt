@@ -382,6 +382,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "link" -> swarm.invite()
             "link/end" -> swarm.endInvite()
             "device/remove" -> swarm.unlink(need("id"))
+            "device/show" -> swarm.showDevice(need("id"))
+            "device/auto" -> swarm.linkByItself(on())
             "device/chats" -> swarm.syncChats(need("id"), on())
 
             "room" -> bot.ensureRoom(resident)

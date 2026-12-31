@@ -242,7 +242,7 @@ class SwarmController(
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, runsWatches, watchKeeper != null) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { id -> state.value.settings.devices.any { it.id == id && it.folderAccess } }, runsWatches, watchKeeper != null) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
@@ -282,6 +282,7 @@ class SwarmController(
                 // With settings that couldn't be read, every password would look left over.
                 if (store.unreadable == 0) dropLooseFolders()
                 account.loaded()
+                scope.launch { links.keepUp() }
                 if (keepsChats) serverChats.start()
                 // So the screen knows before the first message.
                 scope.launch { state.map { it.settings.hive?.userId }.distinctUntilChanged().collect { serverTools.offers() } }
@@ -1308,7 +1309,30 @@ class SwarmController(
         links.launch { links.join(code) }
     }
 
+    /** One that's in the person's account is hidden on this device instead, or it would come straight back. */
     fun unlink(id: String) = links.unlink(id)
+
+    /** Links again with one that was hidden here. */
+    fun showDevice(id: String) {
+        mutable.update { it.copy(settings = it.settings.copy(hidden = it.settings.hidden - id)) }
+        saveSettings()
+    }
+
+    /** Takes a device off the account's list, so those that linked with it by themselves drop it. */
+    fun removeDevice(id: String) {
+        account.whole { mutable.update { s -> s.copy(settings = s.settings.copy(known = s.settings.known.filter { it.id != id })) } }
+        saveSettings()
+    }
+
+    /** Whether this device links with the others in the person's account by itself. */
+    fun linkByItself(on: Boolean) {
+        val me = links.own()
+        account.whole { mutable.update { s -> s.copy(settings = s.settings.copy(autoLink = on, known = if (on) s.settings.known else s.settings.known.filter { it.id != me })) } }
+        saveSettings()
+    }
+
+    /** Whether a linked device may work in the folders here. */
+    fun allowFolders(device: String, on: Boolean) = links.allowFolders(device, on)
 
     /** Asks each linked device what it has now. */
     fun refreshDevices() = links.refresh()
@@ -1378,6 +1402,61 @@ class SwarmController(
 
         fun start() = launch { link(); refresh() }
 
+        /** The same without making one. */
+        fun own(): String? = keys[DEVICE_KEY]?.let { Link.idOf(Base64.getDecoder().decode(it)) }
+
+        /** The person is signing out, so it's no time to join the list again. */
+        @Volatile var leaving = false
+        /** Devices that said what they have since Swarm opened. */
+        private val greeted: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /** Links with whoever is in the person's account, and lists this device there. */
+        suspend fun keepUp() {
+            state.map { it.settings }.distinctUntilChanged { a, b ->
+                a.known == b.known && a.hidden == b.hidden && a.autoLink == b.autoLink && a.deviceName == b.deviceName && a.hive?.sealed == b.hive?.sealed
+            }.collect {
+                try { settle(); enlist() } catch (_: ChatException) { /* Its keys couldn't be read, which the person was told. */ }
+            }
+        }
+
+        private fun settle() {
+            // Without them it can't tell which one it is itself.
+            if (keysUnreadable) return
+            val me = own()
+            var gone = emptyList<Device>()
+            var new = emptyList<DeviceCard>()
+            mutable.update { s ->
+                val set = s.settings
+                val wanted = if (set.autoLink) set.known.filter { it.id != me && it.id !in set.hidden } else emptyList()
+                gone = set.devices.filter { d -> d.auto && wanted.none { it.id == d.id } }
+                new = wanted.filter { w -> set.devices.none { it.id == w.id } }
+                if (new.isEmpty()) s else s.copy(settings = set.copy(devices = set.devices + new.map { Device(it.id, it.name, it.ticket, chats = true, auto = true, folderAccess = false) }))
+            }
+            gone.forEach { drop(it.id) }
+            if (new.isEmpty()) return
+            saveSettings()
+            alert("Linked with ${new.joinToString { visible(it.name) }}, from your Matrix account. You can hide devices in Settings.")
+            new.forEach { scope.launch { hello(it.id) } }
+        }
+
+        private suspend fun enlist() {
+            fun due(s: Settings, me: String) = s.autoLink && s.hive?.sealed == true && !leaving && s.known.none { it.id == me && it.name == deviceName }
+            if (state.value.settings.let { !it.autoLink || it.hive?.sealed != true }) return
+            val me = identity()
+            if (!due(state.value.settings, me)) return
+            // Only a hint, for the first time they talk. The others can mostly find it without.
+            val ticket = state.value.settings.known.firstOrNull { it.id == me }?.ticket ?: try { link().ticket() } catch (_: ChatException) { "" }
+            account.whole {
+                mutable.update { s -> if (!due(s.settings, me)) s else s.copy(settings = s.settings.copy(known = s.settings.known.filter { it.id != me } + DeviceCard(me, deviceName, ticket))) }
+            }
+            saveSettings()
+        }
+
+        fun allowFolders(id: String, on: Boolean) {
+            edit(id) { it.copy(folderAccess = on) }
+            if (!on) host.drop(id)
+        }
+
         private fun device(id: String) = state.value.settings.devices.firstOrNull { it.id == id }
 
         private suspend fun serve(from: String, wire: Wire) {
@@ -1394,7 +1473,7 @@ class SwarmController(
                     if (!right) return wire.send(Told.No("That code has expired. Show a new one."))
                     endInvite()
                     add(Device(from, ask.name.take(60), ask.ticket, chats = true))
-                    wire.send(host.hi(deviceName))
+                    wire.send(host.hi(deviceName, from))
                     alert("Linked with ${ask.name.take(60)}.")
                     launch { hello(from) }
                 }
@@ -1403,7 +1482,9 @@ class SwarmController(
                     edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket) }
                     scope.launch { sendStops() }
                     mutable.update { it.copy(reached = it.reached + (from to true)) }
-                    wire.send(host.hi(deviceName))
+                    wire.send(host.hi(deviceName, from))
+                    // It may have linked by itself just now, and wasn't there when this device said hello.
+                    if (from !in greeted) scope.launch { hello(from) }
                 }
                 ask is Ask.Compare || ask is Ask.File -> {
                     val shared = { device(from)?.chats == true }
@@ -1419,7 +1500,7 @@ class SwarmController(
         private fun add(device: Device) {
             mutable.update { s ->
                 val before = s.settings.devices.firstOrNull { it.id == device.id }
-                s.copy(settings = s.settings.copy(devices = s.settings.devices - setOfNotNull(before) + device.copy(chats = before?.chats ?: device.chats)))
+                s.copy(settings = s.settings.copy(devices = s.settings.devices - setOfNotNull(before) + device.copy(chats = before?.chats ?: device.chats), hidden = s.settings.hidden - device.id))
             }
             saveSettings()
         }
@@ -1477,6 +1558,12 @@ class SwarmController(
         }
 
         fun unlink(id: String) {
+            mutable.update { s -> if (s.settings.known.none { it.id == id }) s else s.copy(settings = s.settings.copy(hidden = s.settings.hidden + id)) }
+            drop(id)
+        }
+
+        private fun drop(id: String) {
+            greeted -= id
             mutable.update { s ->
                 val drafted = (s.draftModel ?: s.settings.model)?.device == id
                 s.copy(draftFolder = s.draftFolder.takeIf { !drafted }, draftModel = s.draftModel?.takeIf { it.device != id }, settings = s.settings.copy(devices = s.settings.devices.filter { it.id != id }, model = s.settings.model?.takeIf { it.device != id }), reached = s.reached - id)
@@ -1497,6 +1584,7 @@ class SwarmController(
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
+                greeted += id
                 edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels) }
                 sendStops()
                 sync(id)
@@ -1923,7 +2011,8 @@ class SwarmController(
     fun signOutOfMatrix() {
         // It saves the keys, and there are none here to save.
         if (keysUnreadable) { alert("Your saved keys couldn't be read, so signing out now would lose them. Restart Swarm first."); return }
-        scope.launch { account.signOut() }
+        links.leaving = true
+        scope.launch { try { account.signOut() } finally { links.leaving = false } }
     }
 
     /** Keeps chats, projects and memory on the person's server too, encrypted. What's there already stays when it's turned off. */
@@ -1942,6 +2031,9 @@ class SwarmController(
             writeKeys()
             writeSettings()
         }
+
+        override fun ownDevice() = links.own()
+        override fun delisted() { alert("Another of your devices removed this one from your account's devices, so it no longer links by itself. You can turn that on again in Settings.") }
 
         override fun removeProvider(id: String) = this@SwarmController.removeProvider(id)
         override fun removeServer(id: String) = this@SwarmController.removeServer(id)

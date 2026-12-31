@@ -1,5 +1,6 @@
 package app.swarm.core
 
+import computer.iroh.presetMinimal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -102,14 +103,16 @@ class SettingsSyncTest {
         override fun write(text: String) { this.text = text }
     }
 
-    private inner class Device(private val name: String, start: Settings? = null) {
+    /** [links]: with the others in the account, on this machine only. */
+    private inner class Device(private val name: String, start: Settings? = null, private val links: Boolean = false, private val second: Long = 20) {
         val secrets = Secrets()
         val store = ChatStore(folder.newFolder(name)).also { if (start != null) it.saveSettings(start) }
         val swarm = open()
-        fun open() = SwarmController(store, secrets, scope, client = ChatClient(http), usualName = name, second = 20)
+        fun open() = SwarmController(store, secrets, scope, client = ChatClient(http), usualName = name, second = second, network = Network(::presetMinimal, relayed = false))
         val settings get() = swarm.state.value.settings
         suspend fun signIn(user: String = "ada") {
             swarm.state.first { it.loaded }
+            swarm.linkByItself(links)
             val home = swarm.findHomeserver(base)
             assertTrue(home.password && home.browser)
             assertNull(swarm.signInTo(home, user, "right") { false }.result())
@@ -253,6 +256,63 @@ class SettingsSyncTest {
         eventually("keys gone") { "#matrix" !in pc.secrets.text!! && "#settings-key" !in pc.secrets.text!! }
         assertEquals("Be long.", pc.settings.instructions)
         assertNull(pc.settings.hive)
+    }
+
+    private val Device.linked get() = settings.devices.map { it.name }.toSet()
+    private fun Device.id(name: String) = settings.known.single { it.name == name }.id
+    private suspend fun joined(name: String) = Device(name, links = true, second = 200).also { it.signIn(); it.unlock() }
+
+    @Test fun `devices in one account link by themselves, and can be hidden`() = runBlocking {
+        recoverable()
+        val pc = joined("pc")
+        pc.swarm.saveProvider(Provider("prov-here", "Here", "$base/v1"), null)
+        pc.swarm.shareFolder("/work", true)
+        pc.until("listed") { it.settings.known.size == 1 }
+        val phone = joined("phone")
+        phone.until("linked, with what the PC has") { s -> s.settings.devices.singleOrNull()?.let { it.auto && it.chats && it.offers.any { o -> o.providerId == "prov-here" } } == true }
+        pc.until("linked back") { it.settings.devices.singleOrNull()?.name == "phone" && it.reached.values.all { on -> on } }
+        // Folders wait for the person.
+        assertTrue(phone.settings.devices.single().folders.isEmpty())
+        pc.swarm.allowFolders(pc.id("phone"), true)
+        phone.swarm.refreshDevices()
+        phone.until("folders") { it.settings.devices.single().folders == listOf("/work") }
+        stored.values.forEach { assertFalse(it.toString(), pc.id("phone") in it.toString() || "phone" in it.toString()) }
+
+        // Hidden on one, not on the third.
+        val tablet = joined("tablet")
+        eventually("all linked") { pc.linked == setOf("phone", "tablet") && phone.linked == setOf("pc", "tablet") && tablet.linked == setOf("pc", "phone") }
+        phone.swarm.unlink(phone.id("pc"))
+        eventually("hidden") { phone.linked == setOf("tablet") && phone.settings.hidden == setOf(phone.id("pc")) }
+        kotlinx.coroutines.delay(1_000)
+        assertEquals(setOf("tablet"), phone.linked)
+        assertEquals(setOf("pc", "phone"), tablet.linked)
+        pc.swarm.refreshDevices()
+        pc.until("not answered") { it.reached[pc.id("phone")] == false }
+        phone.swarm.showDevice(phone.id("pc"))
+        phone.until("back") { s -> s.settings.devices.any { it.name == "pc" && it.offers.isNotEmpty() } }
+
+        // A new name goes round without anything coming apart.
+        tablet.swarm.nameDevice("slate")
+        pc.until("renamed") { s -> s.settings.known.any { it.name == "slate" } && s.settings.known.size == 3 }
+
+        // Taken off the list by another one, it stays off.
+        pc.swarm.removeDevice(pc.id("slate"))
+        tablet.until("off") { !it.settings.autoLink && it.settings.devices.isEmpty() && it.alert != null }
+        phone.until("dropped there too") { s -> s.settings.known.size == 2 && s.settings.devices.size == 1 }
+        tablet.swarm.linkByItself(true)
+        phone.until("asked back in") { s -> s.settings.devices.size == 2 }
+
+        // Signing out takes it off, and signing in again puts it back, except where it's hidden.
+        phone.swarm.unlink(phone.id("slate"))
+        tablet.swarm.signOutOfMatrix()
+        pc.until("gone") { it.settings.known.size == 2 && it.settings.devices.size == 1 }
+        tablet.until("unlinked") { it.settings.hive == null && it.settings.devices.isEmpty() && it.settings.autoLink }
+        tablet.signIn()
+        tablet.unlock()
+        pc.until("here again") { it.settings.devices.size == 2 }
+        assertTrue(tablet.settings.autoLink)
+        phone.until("listed again") { s -> s.settings.known.any { it.name == "slate" } }
+        assertEquals(setOf("pc"), phone.linked)
     }
 
     @Test fun `joins what was set up on both, and keeps accounts apart`() = runBlocking {

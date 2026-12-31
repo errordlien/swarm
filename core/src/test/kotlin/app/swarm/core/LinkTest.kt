@@ -482,6 +482,13 @@ class LinkTest {
         assertTrue("Taxes/: ${taxes.path.replace("\\", "\\\\")} on laptop (read only)" in model.takeRequest().body!!.utf8())
         model.takeRequest()
 
+        // Not without the PC's say, neither its own folder nor another device's through it.
+        val me = pc.swarm.state.value.settings.devices.single().id
+        pc.swarm.allowFolders(me, false)
+        assertTrue(phone.swarm.send("Once more"))
+        assertTrue(phone.settled().notice!!.contains("doesn't let this one use its folders"))
+        pc.swarm.allowFolders(me, true)
+
         // One that's away is said to be, and doesn't hide the others.
         laptop.quit()
         model.enqueue(calls("search_files" to """{"text":"dig"}"""))

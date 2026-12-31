@@ -147,6 +147,8 @@ class ServerChatsTest {
         suspend fun restart() { stop(); delay(100); scope = scope(); opened = null; swarm.state.first { it.loaded } }
         suspend fun signIn(user: String = "ada", unlock: Boolean = true) {
             swarm.state.first { it.loaded }
+            // That has a test of its own.
+            swarm.linkByItself(false)
             swarm.signInTo(swarm.findHomeserver(server.url("/").toString()), user, "right") { false }.result()
             if (unlock) swarm.unlockSettings(recovery, false)
         }

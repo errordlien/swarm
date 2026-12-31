@@ -363,6 +363,12 @@ data class Settings(
     val noImages: Boolean = false,
     /** The person's other devices. */
     val devices: List<Device> = emptyList(),
+    /** What the person's Matrix account lists, this device included. */
+    val known: List<DeviceCard> = emptyList(),
+    /** Those of [known] the person doesn't want linked to this one. */
+    val hidden: Set<String> = emptySet(),
+    /** Link with the others in the account, and be listed there. */
+    val autoLink: Boolean = true,
     /** What the others call this one. Blank until it's changed from the usual name. */
     val deviceName: String = "",
     /** Folders on this computer that linked devices may work in. */

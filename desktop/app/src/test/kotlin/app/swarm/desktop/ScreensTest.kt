@@ -354,6 +354,13 @@ class ScreensTest {
         draw("meet-coordinator", 400, 860, dark = true, open = null, before = { it.deleteProject(project.id); it.saveProject(Project(id = "new", name = "Shed")); it.openCoordinator("new") })
     }
 
+    @Test fun `draws devices that linked by themselves`() {
+        val listed = listOf("Pixel 10 Pro XL", "My server", "Old laptop").mapIndexed { n, name -> DeviceCard("$n".repeat(64), name, "") }
+        val devices = listOf(Device(listed[0].id, listed[0].name, "", listOf(Offer("x", "Ollama", listOf("qwen3:14b"))), chats = true, auto = true), Device(listed[1].id, listed[1].name, "", chats = true, auto = true, folderAccess = false, server = true))
+        store.saveSettings(Settings(listOf(provider), model, devices = devices, known = listed, hidden = setOf(listed[2].id), hive = HiveCopy("@ada:example.org", sealed = true)))
+        for ((name, width) in listOf("wide" to 1180, "phone" to 400)) draw("devices-linked-$name", width, 1000, dark = width == 400, open = null, settings = true, page = SettingsPage.DEVICES)
+    }
+
     @Test fun `draws comparing emoji`() {
         val emoji = listOf("🐶" to "Dog", "☂️" to "Umbrella", "🔧" to "Spanner", "💡" to "Light Bulb", "👍" to "Thumbs Up", "🚲" to "Bicycle", "⚓" to "Anchor").map { CheckEmoji(it.first, it.second) }
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))

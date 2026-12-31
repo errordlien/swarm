@@ -202,7 +202,19 @@ export. It doesn't bring over past chats.
 
 ## Linking devices
 
-In Settings, **Link a device** shows a code to scan with your phone's camera.
+If you're [signed in with Matrix](#the-same-settings-everywhere), your devices link
+by themselves as soon as each is verified, your assistant on a server included. In
+Settings, under Devices:
+
+- **Hide** a device you don't want to use from this one. The two stop sharing
+  anything, your other devices aren't affected, and you can show it again.
+- A device that linked by itself can't use this one's folders until you turn on
+  "Can use this device's folders".
+- **Remove** a hidden device you no longer have, and all your devices that linked
+  with it by themselves drop it. Signing out of Matrix takes a device off too.
+- "Link my devices automatically" turns all this off for one device.
+
+Without Matrix, **Link a device** shows a code to scan with your phone's camera.
 After that, each device can use the models set up on the other, `localhost`
 ones included, in either direction.
 
@@ -221,7 +233,7 @@ ones included, in either direction.
 The connection is end-to-end encrypted ([iroh](https://www.iroh.computer)). It
 goes directly between devices when it can. Otherwise it passes through iroh's
 public relays, which can't read it but can see that the devices are connected.
-Nothing of this runs until you link a device.
+Nothing of this runs until you link a device, or sign in with Matrix and verify.
 
 ## The same settings everywhere
 
@@ -234,7 +246,9 @@ This is optional.
   open on a new device once you verify it.
 - Light or dark, reading web pages and whether memory is on are stored as they
   are, because they're harmless. Light or dark is shared with the other Hive apps.
-- Anything at `localhost`, folders and linked devices don't go there. You sign in
+- So is the list of your devices, which is how they [link](#linking-devices). Your
+  homeserver can see how many there are, but not which, and can't add its own.
+- Anything at `localhost` and folders don't go there. You sign in
   to tool servers on each device.
 - Signing out leaves the settings on the device.
 

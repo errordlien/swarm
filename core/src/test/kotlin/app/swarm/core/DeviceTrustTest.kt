@@ -78,6 +78,8 @@ class DeviceTrustTest {
         val state get() = app.state.value
         suspend fun signIn() {
             app.state.first { it.loaded }
+            // That has a test of its own.
+            app.linkByItself(false)
             assertNull(app.signInTo(app.findHomeserver(at), user, "right") { false }.result())
         }
         suspend fun until(what: String, test: (SwarmState) -> Boolean) = assertNotNull("$name $what: ${state.trust} ${state.sync} ${state.alert}", withTimeoutOrNull(20_000) { app.state.first(test) })

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -37,9 +38,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Device
+import app.swarm.core.DeviceCard
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.qrCode
+import app.swarm.core.visible
 import kotlinx.coroutines.launch
 
 @Composable
@@ -47,29 +50,56 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
     val scope = rememberCoroutineScope()
     var linking by remember { mutableStateOf(false) }
     var unlinking by remember { mutableStateOf<Device?>(null) }
+    var removing by remember { mutableStateOf<DeviceCard?>(null) }
+    var showHidden by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(swarm.deviceName) }
+    val listed = state.settings.known.map { it.id }.toSet()
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     LaunchedEffect(Unit) { swarm.refreshDevices() }
 
     OutlinedTextField(name, { name = it; swarm.nameDevice(it) }, Modifier.fillMaxWidth(), label = { Text("This device's name") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+    if (state.settings.hive != null) Panel {
+        SwitchRow(
+            "Link my devices automatically", state.settings.autoLink,
+            if (state.settings.hive?.sealed == true) "Every Swarm that's verified in your Matrix account links with this one, with no code to scan. Your assistant on a server counts too."
+            else "This starts once this device is verified. See Account and sync.",
+        ) { swarm.linkByItself(it) }
+    }
     state.settings.devices.forEach { device ->
         Panel {
             Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Tile(Icons.Outlined.Devices, 38.dp)
                 Column(Modifier.weight(1f)) {
-                    Text(device.name, style = MaterialTheme.typography.titleSmall)
+                    Text(visible(device.name), style = MaterialTheme.typography.titleSmall)
                     val count = device.offers.sumOf { it.models.size }
                     val status = when (state.reached[device.id]) { true -> "Connected"; false -> "Not answering"; null -> "Looking for it" }
                     Text("$status, $count ${if (count == 1) "model" else "models"}", style = MaterialTheme.typography.bodySmall, color = quiet)
                 }
-                IconButton({ unlinking = device }) { Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }
+                IconButton({ unlinking = device }) { if (device.id in listed) Icon(Icons.Outlined.VisibilityOff, "Hide ${device.name}") else Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SwitchRow("Same chats, projects and memory on both", device.chats) { swarm.syncChats(device.id, it) }
+            if (platform.isDesktop || state.settings.held.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SwitchRow("Can use this device's folders", device.folderAccess, if (device.folderAccess) null else "Off until you allow it, because it linked by itself.".takeIf { device.auto }) { swarm.allowFolders(device.id, it) }
+            }
+        }
+    }
+    val hidden = state.settings.known.filter { it.id in state.settings.hidden }
+    if (hidden.isNotEmpty()) {
+        TextButton({ showHidden = !showHidden }) { Text(if (showHidden) "Close hidden devices" else "Hidden devices (${hidden.size})") }
+        if (showHidden) hidden.forEach { card ->
+            Panel {
+                Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(visible(card.name), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    TextButton({ swarm.showDevice(card.id) }) { Text("Show") }
+                    TextButton({ removing = card }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                }
+            }
         }
     }
     if (state.hosting > 0) Text("Working on ${state.hosting} ${if (state.hosting == 1) "reply" else "replies"} for a linked device.", color = MaterialTheme.colorScheme.primary)
-    FilledTonalButton({ linking = true; swarm.invite() }) { Text("Link a device") }
+    FilledTonalButton({ linking = true; swarm.invite() }) { Text(if (state.settings.hive == null) "Link a device" else "Link with a code") }
 
     if (platform.isDesktop && state.settings.devices.isNotEmpty()) {
         Text("Folders linked devices can work in", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
@@ -90,12 +120,22 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
         LaunchedEffect(state.settings.devices.size) { if (state.settings.devices.size > before) close() }
         LinkDialog(state.code, swarm, platform, ::close)
     }
+    removing?.let { card ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${visible(card.name)} everywhere?") },
+            text = { Text("For a device you no longer have. All your devices that linked with it by themselves drop it. If it was lost or stolen, also sign it out of your Matrix account, and change your API keys. Any you linked with a code have to be unlinked there.") },
+            confirmButton = { TextButton({ swarm.removeDevice(card.id); removing = null }) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ removing = null }) { Text("Cancel") } },
+        )
+    }
     unlinking?.let { device ->
+        val hide = device.id in listed
         AlertDialog(
             onDismissRequest = { unlinking = null },
-            title = { Text("Unlink ${device.name}?") },
-            text = { Text("The two devices won't be able to share chats, models or folders until you link them again. Chats already on each one stay.") },
-            confirmButton = { TextButton({ swarm.unlink(device.id); unlinking = null }) { Text("Unlink", color = MaterialTheme.colorScheme.error) } },
+            title = { Text("${if (hide) "Hide" else "Unlink"} ${visible(device.name)}?") },
+            text = { Text(if (hide) "This device and that one stop sharing chats, models and folders. Your other devices stay linked with both. You can show it again any time, under Hidden devices. Chats already on each one stay." else "The two devices won't be able to share chats, models or folders until you link them again. Chats already on each one stay.") },
+            confirmButton = { TextButton({ swarm.unlink(device.id); unlinking = null }) { Text(if (hide) "Hide" else "Unlink", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ unlinking = null }) { Text("Cancel") } },
         )
     }
