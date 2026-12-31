@@ -248,9 +248,10 @@ function server(s, preset) {
 }
 
 const matrixIntro = () => ask({
-  title: 'Use your Swarm settings here?', yes: 'Sign in with Matrix',
+  title: 'Use your Swarm settings and devices here?', yes: 'Sign in with Matrix',
   body: [h('p', {}, 'If you use the Swarm app with your Matrix account, your model providers, their keys and your tool servers can come from there.'),
-    h('p', {}, h('b', {}, 'This lets your server open them. '), 'They\'re normally encrypted so that it can\'t. After you sign in and compare emoji on another device, this server holds the key to your synced Swarm settings, and whoever runs it could get at them. It isn\'t given your messages.'),
+    h('p', {}, h('b', {}, 'This lets your server open them. '), 'They\'re normally encrypted so that it can\'t. After you sign in and compare emoji on another device, this server holds the key to your synced Swarm settings, and whoever runs it could get at them. It isn\'t given your Matrix messages.'),
+    h('p', {}, h('b', {}, 'It also links with your other devices by itself. '), 'Your Swarm chats, projects and memory then come here too, and this assistant can use the models and connections on those devices, but not their folders. You can hide a device, or turn this off, under Swarm app.'),
     h('p.quiet', {}, 'If you\'d rather not, add only what the assistant needs by hand.')],
   work: () => connect('matrix', {}),
 })
@@ -319,10 +320,13 @@ function connectionsView() {
 
     h('h2', {}, 'Swarm app'),
     h('p.quiet', {}, 'Link the Swarm app on your phone or PC. Our chat then shows up there too, your chats there can use what\'s connected here, and I can use models on your PC while it\'s on.'),
+    state.matrix && h('.card', {}, toggle('Link my devices automatically', state.autoLink, on => send('device/auto', { on })), h('p.quiet', {}, 'Every Swarm that\'s verified in your Matrix account links here, with no code to scan.')),
     state.devices.map(d => h('.card', {}, h('.row', {}, h('h3.grow', {}, d.name), h('span.quiet', {}, d.reached === true ? 'Online' : d.reached === false ? "Can't reach it" : '')), toggle('Keep the same chats on both', d.chats, on => send('device/chats', { id: d.id, on })),
-      h('.row', {}, h('button.danger', { onclick: confirm(`Unlink ${d.name}?`, 'It can\'t use this assistant any more, and I can\'t use its models.', 'Unlink', 'device/remove', { id: d.id }) }, 'Unlink')))),
+      h('.row', {}, d.listed ? h('button', { onclick: confirm(`Hide ${d.name}?`, 'It can\'t use this assistant any more, and I can\'t use its models. Your other devices stay linked with both, so chats can still reach it through them. You can show it again here.', 'Hide', 'device/remove', { id: d.id }) }, 'Hide')
+        : h('button.danger', { onclick: confirm(`Unlink ${d.name}?`, 'It can\'t use this assistant any more, and I can\'t use its models.', 'Unlink', 'device/remove', { id: d.id }) }, 'Unlink')))),
+    state.hidden.length > 0 && h('.card', {}, h('h3', {}, 'Hidden devices'), state.hidden.map(d => h('.row', {}, h('span.grow', {}, d.name), h('button', { onclick: act('device/show', { id: d.id }) }, 'Show')))),
     state.code ? h('.card', {}, h('p', {}, 'In the Swarm app, go to Settings, Link a device, and scan this or paste the code. It works once, for ten minutes. Only link devices that are yours: a linked device can do everything you can here.'), qr(state.qr), h('input', { value: state.code, readOnly: true, 'aria-label': 'Code', onfocus() { this.select() } }), h('.row', {}, h('button', { onclick: act('link/end') }, 'Cancel')))
-      : h('.row', {}, h('button', { onclick: act('link') }, 'Link a device')),
+      : h('.row', {}, h('button', { onclick: act('link') }, state.matrix ? 'Link with a code' : 'Link a device')),
     matrixCard(),
   ]
 }

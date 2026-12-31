@@ -23,10 +23,12 @@ import app.swarm.core.ChatStore
 import app.swarm.core.CheckEmoji
 import app.swarm.core.Conversation
 import app.swarm.core.Device
+import app.swarm.core.DeviceCard
 import app.swarm.core.DeviceCheck
 import app.swarm.core.FolderKind
 import app.swarm.core.FolderPlaces
 import app.swarm.core.HeldFolder
+import app.swarm.core.HiveCopy
 import app.swarm.core.LocalFiles
 import app.swarm.core.Mail
 import app.swarm.core.MAIN_CHANNEL
@@ -356,6 +358,13 @@ class ScreensTest {
             state.project(project.id)?.let { ProjectScreen(it, state, swarm, DesktopPlatform(), mutableMapOf(), 0, {}, {}) {} }
         }
         draw("meet-coordinator", 400, 860, dark = true, open = null, before = { it.deleteProject(project.id); it.saveProject(Project(id = "new", name = "Shed")); it.openCoordinator("new") })
+    }
+
+    @Test fun `draws devices that linked by themselves`() {
+        val listed = listOf("Pixel 10 Pro XL", "My server", "Old laptop").mapIndexed { n, name -> DeviceCard("$n".repeat(64), name, "") }
+        val devices = listOf(Device(listed[0].id, listed[0].name, "", listOf(Offer("x", "Ollama", listOf("qwen3:14b"))), chats = true, auto = true), Device(listed[1].id, listed[1].name, "", chats = true, auto = true, folderAccess = false, server = true))
+        ChatStore(folder.root).saveSettings(Settings(devices = devices, known = listed, hidden = setOf(listed[2].id), hive = HiveCopy("@ada:example.org", sealed = true)))
+        for ((name, width) in listOf("wide" to 1180, "phone" to 400)) draw("devices-linked-$name", width, 1000, dark = width == 400, open = null, settings = true, page = SettingsPage.DEVICES)
     }
 
     @Test fun `draws comparing emoji`() {

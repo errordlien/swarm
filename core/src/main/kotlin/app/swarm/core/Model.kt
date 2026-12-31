@@ -365,6 +365,13 @@ data class Settings(
     val noImages: Boolean = false,
     /** The person's other devices. */
     val devices: List<Device> = emptyList(),
+    /** What the person's Matrix account lists, this device included. */
+    val known: List<DeviceCard> = emptyList(),
+    /** Those of [known] the person doesn't want linked to this one. */
+    val hidden: Set<String> = emptySet(),
+    val choices: Map<String, DeviceChoice> = emptyMap(),
+    /** Link with the others in the account, and be listed there. Null until it's been decided, and then it's on. See [linksItself]. */
+    val autoLink: Boolean? = null,
     /** What the others call this one. Blank until it's changed from the usual name. */
     val deviceName: String = "",
     /** Folders on this computer that linked devices may work in. */
@@ -428,4 +435,6 @@ data class Settings(
     val paused: HiveCopy? = null,
     /** A fingerprint of the saved keys these settings go with. The two are saved one after the other, so one can be missing. */
     val keysPrint: String? = null,
-)
+) {
+    val linksItself: Boolean get() = autoLink != false
+}

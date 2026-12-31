@@ -26,6 +26,8 @@ internal class Host(
     private val settings: () -> Settings,
     private val key: (String) -> String?,
     private val folders: LinkedFolders,
+    /** Whether a linked device may work in folders here. */
+    private val trusted: (String) -> Boolean,
     /** Whether this device runs watches. */
     private val watches: Boolean,
     /** Whether this is an assistant on a server. */
@@ -33,14 +35,14 @@ internal class Host(
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
-    private class Running(val device: String, val folder: String?, val now: MutableStateFlow<Message>, val job: Job)
+    private class Running(val device: String, val folder: String?, /** Whether it can use any folder here. */ val inFolders: Boolean, val now: MutableStateFlow<Message>, val job: Job)
     private val running = ConcurrentHashMap<String, Running>()
     /** Replies told to stop, in case that got here before the reply itself. */
     private val stopped: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
 
-    fun hi(name: String): Told.Hi {
+    fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, settings.sharedFolders, threads = true, projectFolders = true, watches = watches, server = server, channels = true)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -56,7 +58,7 @@ internal class Host(
                 wire.send(bytes)
             }
             is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File -> Unit
-            is Ask.Folder -> folders.serve(ask, wire)
+            is Ask.Folder -> if (trusted(device)) folders.serve(ask, wire) else wire.send(Told.No(NO_FOLDERS))
         }
     }
 
@@ -70,6 +72,8 @@ internal class Host(
         val settings = settings()
         val provider = settings.providers.firstOrNull { it.id == ask.model.providerId }
             ?: return wire.send(Told.No("That model isn't set up on this device any more."))
+        fun barred() = !trusted(device) && (ask.folder != null || ask.folders.any { it.id in settings().held })
+        if (barred()) return wire.send(Told.No(NO_FOLDERS))
         if (ask.folder != null && ask.folder !in settings.sharedFolders) {
             return wire.send(Told.No("Linked devices aren't allowed to work in ${ask.folder}."))
         }
@@ -80,18 +84,20 @@ internal class Host(
             val bytes = wire.read(SwarmController.MAX_FILE.toInt())
             if (store.addFile(file.name, file.mime, bytes, file.kind).id != file.id) return wire.send(Told.No("\"${file.name}\" was damaged on the way."))
         }
+        // It mustn't reach through this device what others only let this one use. Its own way there still works.
+        val linked = if (trusted(device)) ask.folders else ask.folders.map { f -> f.copy(on = f.on.filterKeys { it == device }) }
         val now = MutableStateFlow(ask.blank)
-        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(ask.folders, device))
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device))
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {
                 // Only the person who asked can stop it without anyone wondering why.
                 now.value = if (it.notice == STOPPED && device to id !in stopped) it.copy(notice = "This was stopped on the device it ran on, before it finished.") else it
             } }
         }
-        val mine = Running(device, ask.folder, now, job)
+        val mine = Running(device, ask.folder, ask.folder != null || linked.isNotEmpty(), now, job)
         running.putIfAbsent(id, mine)?.let { return if (it.device == device) follow(it, wire) else wire.send(GONE) }
         // Either could have changed while the files were arriving.
-        if (device to id in stopped || (ask.folder != null && ask.folder !in settings().sharedFolders)) job.cancel()
+        if (device to id in stopped || barred() || (ask.folder != null && ask.folder !in settings().sharedFolders)) job.cancel()
         busy()
         job.invokeOnCompletion {
             // Stopped before it even began.
@@ -128,6 +134,9 @@ internal class Host(
     /** Stops everything a device asked for, once it's no longer linked. */
     fun drop(device: String) = running.values.filter { it.device == device }.forEach { it.job.cancel(CancellationException("Unlinked")) }
 
+    /** Stops what a device has working in folders, once it may not. The rest carries on. */
+    fun dropFolders(device: String) = running.values.filter { it.device == device && it.inFolders }.forEach { it.job.cancel() }
+
     /** Stops whatever is working in a folder that's no longer shared. */
     fun dropFolder(folder: String) = running.values.filter { it.folder == folder }.forEach { it.job.cancel() }
 
@@ -136,6 +145,7 @@ internal class Host(
 
     private companion object {
         val GONE = Told.No("The other device no longer has this reply. Swarm may have restarted there.")
+        const val NO_FOLDERS = "That device doesn't let this one use its folders yet. Turn that on there, in Settings under Devices."
         const val PACE_MS = 100L
         const val KEEP_MS = 6 * 60 * 60 * 1000L
         const val LONGEST_MS = 24 * 60 * 60 * 1000L

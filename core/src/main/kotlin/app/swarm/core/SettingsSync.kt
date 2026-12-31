@@ -101,6 +101,10 @@ internal class SettingsSync(
         /** Gives what's saved here under one id another, the one it has in the account. */
         fun renameProvider(id: String, to: String)
         fun renameServer(id: String, to: String)
+        /** What the person's other devices know this one as, if it has a name yet. */
+        fun ownDevice(): String?
+        /** Another device took this one off the account's list. */
+        fun delisted()
         /** These are new or have changed, so what they offer isn't known. */
         fun arrived(providers: List<Provider>, servers: List<ToolServer>)
     }
@@ -146,6 +150,7 @@ internal class SettingsSync(
             s.copy(
                 settings = old.copy(
                     hive = old.paused?.takeIf { it.userId == new.userId } ?: HiveCopy(new.userId), paused = null, lastAccount = new.userId,
+                    known = if (same) old.known else emptyList(), autoLink = old.autoLink ?: true,
                     apart = if (same) old.apart else mine(old).mapValues { fingerprint(it.value) },
                 ),
                 sync = SyncStatus(),
@@ -158,6 +163,12 @@ internal class SettingsSync(
     /** Settings stay as they are on this device. */
     suspend fun signOut() {
         val old = account
+        // The others shouldn't stay linked to a device that left. If this doesn't get through, they can take it off themselves.
+        if (old != null && settingsKey != null) withTimeoutOrNull(5 * second) {
+            val me = host.ownDevice()
+            whole { mutable.update { s -> s.copy(settings = s.settings.copy(known = s.settings.known.filter { it.id != me })) } }
+            try { exchange(old) } catch (_: ChatException) { }
+        }
         forget()
         if (old != null) try { matrix.signOut(old) } catch (_: ChatException) { /* The person can end it from another Matrix app. */ }
     }
@@ -176,7 +187,7 @@ internal class SettingsSync(
             run = null
             secrets.remove(ACCOUNT)
             secrets.remove(KEY)
-            mutable.update { it.copy(settings = it.settings.copy(hive = null, paused = it.settings.hive.takeIf { ended != null }), sync = SyncStatus()) }
+            mutable.update { it.copy(settings = it.settings.copy(hive = null, paused = it.settings.hive.takeIf { ended != null }, known = if (ended != null) it.settings.known else emptyList()), sync = SyncStatus()) }
         }
         trust.forget()
         host.save()
@@ -414,6 +425,7 @@ internal class SettingsSync(
         if (!s.webPages) put(WEB_PAGES, JsonPrimitive(false))
         if (!s.memory) put(MEMORY, JsonPrimitive(false))
         if (s.instructions.isNotBlank()) put(INSTRUCTIONS, JsonPrimitive(s.instructions))
+        s.known.forEach { put(cardName(it.id), buildJsonObject { put("id", it.id); put("name", it.name); put("ticket", it.ticket) }) }
         // Localhost is somewhere else on every device.
         s.providers.filter { !isThisDevice(it.baseUrl) }.forEach { p ->
             put(PROVIDER + p.id, buildJsonObject { put("name", p.name); put("url", p.baseUrl); secrets[p.id]?.let { put("key", it) } })
@@ -557,6 +569,21 @@ internal class SettingsSync(
                 name == WEB_PAGES -> { set { copy(webPages = (value as? JsonPrimitive)?.booleanOrNull ?: true) }; true }
                 name == MEMORY -> { set { copy(memory = (value as? JsonPrimitive)?.booleanOrNull ?: true) }; true }
                 name == INSTRUCTIONS -> { set { copy(instructions = text.orEmpty()) }; true }
+                name.startsWith(DEVICE) && value == null -> {
+                    val gone = now.known.firstOrNull { cardName(it.id) == name }
+                    val me = gone != null && gone.id == host.ownDevice()
+                    // At once, or this device would put itself back.
+                    if (gone != null) set { copy(known = known.filter { it.id != gone.id }, autoLink = if (me) false else autoLink) }
+                    if (me) host.delisted()
+                    true
+                }
+                name.startsWith(DEVICE) -> {
+                    val card = (value as? JsonObject)?.let { DeviceCard(it.text("id").orEmpty(), it.text("name").orEmpty().trim().take(60), it.text("ticket").orEmpty()) }
+                    if (card == null || cardName(card.id) != name || card.name.isEmpty() || card.ticket.length > 2_000) false else {
+                        set { copy(known = known.filter { it.id != card.id } + card) }
+                        true
+                    }
+                }
                 value == null -> {
                     // One that's now at localhost was only taken out of the account.
                     if (name.startsWith(PROVIDER)) now.providers.firstOrNull { it.id == id && !isThisDevice(it.baseUrl) }?.let { host.removeProvider(id) }
@@ -627,6 +654,10 @@ internal class SettingsSync(
         private const val INSTRUCTIONS = "instructions"
         private const val PROVIDER = "provider/"
         private const val SERVER = "server/"
+        private const val DEVICE = "device/"
+
+        /** Names are readable on the server, and with a device's id anyone could look up where it is. */
+        private fun cardName(id: String) = DEVICE + SettingsKey.name("device", id)
 
         /** Which entry it is, without keeping what's in it. */
         private fun mark(entry: JsonObject) = "${HiveSection.at(entry)} ${HiveSection.by(entry)}"
@@ -636,10 +667,10 @@ internal class SettingsSync(
         /** Of the keys that go with settings, and not Swarm's own. */
         fun keysPrint(secrets: Map<String, String>): String = fingerprint(JsonObject(secrets.filterKeys { '#' !in it }.mapValues { JsonPrimitive(it.value) }))
 
-        private fun isSealed(name: String) = name == INSTRUCTIONS || name.startsWith(PROVIDER) || name.startsWith(SERVER)
+        private fun isSealed(name: String) = name == INSTRUCTIONS || name.startsWith(PROVIDER) || name.startsWith(SERVER) || name.startsWith(DEVICE)
 
         /** Ids go among this device's own secrets, so they can't be just anything. */
-        private val NAMED = Regex("(provider|server)/[A-Za-z0-9-]{4,64}")
+        private val NAMED = Regex("(provider|server|device)/[A-Za-z0-9-]{4,64}")
         private fun isKnown(type: String, name: String) = if (type == SHARED) name == THEME else name == WEB_PAGES || name == MEMORY || name == INSTRUCTIONS || NAMED.matches(name)
     }
 }

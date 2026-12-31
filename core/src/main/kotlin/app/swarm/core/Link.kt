@@ -58,7 +58,19 @@ data class Device(
     val server: Boolean = false,
     /** Its Swarm is new enough for Main to read the other channels there. */
     val channels: Boolean = false,
+    /** Linked by itself, through the person's Matrix account. It goes when it's gone from there. */
+    val auto: Boolean = false,
+    /** It may work in folders here. One that linked by itself may not until the person says so. */
+    val folderAccess: Boolean = true,
 )
+
+/** One of the person's devices as their Matrix account lists it, encrypted. Whoever is on the list gets linked. */
+@Serializable
+data class DeviceCard(val id: String, val name: String, val ticket: String)
+
+/** What the person chose for a device, kept while it's hidden or away, so it comes back the same. */
+@Serializable
+data class DeviceChoice(val chats: Boolean, val folderAccess: Boolean, val auto: Boolean)
 
 /** What one device asks another. Each goes on its own stream. */
 @Serializable

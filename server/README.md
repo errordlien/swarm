@@ -11,7 +11,7 @@ Swarm without a screen: an always-on assistant for each person on a Matrix serve
 - **Asking first.** Before a tool is used, the person gets a message showing exactly what would be sent. They answer yes, no or always, with a reply or an emoji. "Always" counts for that one tool, in the chat or in that one task, and can be taken back. Tasks ask even for tools that may run freely in the chat. No answer in 12 hours means no.
 - **The page.** Models, tool servers, tasks and settings are at `/_honeycomb/swarm/` on the homeserver's address. The way in is a one-time link from the chat (say "settings") or from Honeycomb.
 - **Watches.** A watch in a channel or project of the Swarm app can be given to this server ("Runs on"), when it's linked and shares chats. It then runs without a phone or PC. Its reports go in its channel and in the Matrix chat, and its questions in the Matrix chat. While the assistant is locked it waits. Afterwards it runs once if it was due in the last 12 hours, however many times it missed.
-- **The Swarm app.** Linked with a code, like any two devices with Swarm. The chat then shows up there, and chats there can use what's connected here.
+- **The Swarm app.** Linked by itself once both are verified in the person's Matrix account, or with a code, like any two devices with Swarm. Either side can hide the other. The chat then shows up there, and chats there can use what's connected here.
 
 ## Limits it keeps to
 
