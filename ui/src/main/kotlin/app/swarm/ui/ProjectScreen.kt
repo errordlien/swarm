@@ -243,10 +243,11 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
                 val said = drafts[""] ?: Draft()
                 if (said.text.isNotBlank() || said.files.isNotEmpty()) {
                     if (team) {
-                        val (model, folder) = state.draftModel to state.draftFolder
+                        val (model, folder, tied) = Triple(state.draftModel, state.draftFolder, state.tied)
                         swarm.openCoordinator(project.id)
+                        state.draftRunsOn?.let(swarm::runOn)
                         model?.let(swarm::pickModel)
-                        folder?.let(swarm::workIn)
+                        folder?.let { swarm.workIn(it, tied) }
                     }
                     if (swarm.send(said.text, said.files, said.research && state.searches, said.review)) { drafts.remove(""); onChat() }
                     // Still here, with what they wrote.

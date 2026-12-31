@@ -251,9 +251,17 @@ Without Matrix, **Link a device** shows a code to scan with your phone's camera.
 After that, each device can use the models set up on the other, `localhost`
 ones included, in either direction.
 
-- The model list shows each model once. **Runs on** above it picks the device, and
-  the whole job runs there, with that device's keys and tools. Only the reply
-  comes back. Keys never leave.
+- The model list shows each model once, and Swarm works out where to run it. A
+  cloud model runs on the device you're using, if it's set up there, or else on a
+  linked one that has it. A model at home runs on the machine that has it. If that's
+  off, Swarm says so and never switches to another model by itself.
+- For a job that needs a certain machine, pick it under **Runs on**, above the model
+  list. The chat or channel then only runs there, whichever device you're using,
+  until you pick **Automatic** again. Working in a folder does the same.
+  A long job in the cloud is safer on a device that stays on, like your assistant
+  on a server.
+- On another device, the whole job runs there, with that device's keys and tools.
+  Only the reply comes back. Keys never leave.
 - If the connection drops, the other device carries on and the reply is
   collected later.
 - To let the AI work on your PC from your phone, add a folder on the PC under
@@ -341,7 +349,7 @@ Windows or a password that someone else reset. So chats you'd miss should be on
 another linked device or on your own server too. File names and sizes aren't hidden,
 and other programs running as you on Windows can still get in. Messages go only to the
 provider you pick, to a tool server when the model
-uses it, and to a linked device when you pick a model there. If you sign in with
+uses it, and to a linked device when a chat runs there. If you sign in with
 Matrix, settings go to your homeserver as described above, and so do encrypted chats if
 you turn that on.
 

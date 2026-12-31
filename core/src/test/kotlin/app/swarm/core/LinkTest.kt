@@ -296,6 +296,41 @@ class LinkTest {
         withTimeout(5_000) { while (phone.dir.resolve("chats").list()!!.isNotEmpty()) delay(50) }
     }
 
+    @Test fun `stays on one device only while it's told to`() = runBlocking {
+        val (phone, pc) = pair()
+        val there = phone.swarm.state.value.settings.devices.single().id
+        // The same service on both, each with a key of its own to tell them apart.
+        for (node in listOf(phone, pc)) {
+            model.enqueue(MockResponse(body = """{"data":[{"id":"m1"}]}"""))
+            node.swarm.saveProvider(Provider(id = "p", name = "Ollama", baseUrl = model.url("/v1").toString()), "${node.name}-key")
+            model.takeRequest()
+        }
+        pc.swarm.refreshDevices()
+        pc.until { it.settings.devices.single().offers.isNotEmpty() }
+        phone.swarm.pickModel(ModelRef("p", "m1", there))
+        phone.swarm.runOn(there)
+        suspend fun asked(node: Node, text: String): String { model.enqueue(sse("ok")); assertTrue(node.swarm.send(text)); assertEquals("ok", node.settled().text); return model.takeRequest().headers["Authorization"]!! }
+        assertEquals("Bearer pc-key", asked(phone, "One"))
+        val id = phone.swarm.state.value.openId!!
+        same(phone, pc) { it[id]?.runsOn == there }
+        pc.swarm.open(id)
+        assertEquals(HERE, pc.swarm.state.value.tied)
+        assertEquals("Bearer pc-key", asked(pc, "Two"))
+        // The other way round, chosen on the PC.
+        pc.swarm.runOn(pc.swarm.state.value.settings.devices.single().id)
+        assertEquals("Bearer phone-key", asked(pc, "Three"))
+        same(phone, pc) { it.getValue(id).messages.size == 6 }
+        assertEquals(HERE, phone.swarm.state.value.tied)
+        phone.swarm.runOn(null)
+        same(phone, pc) { it.getValue(id).runsOn == null }
+        assertNull(phone.swarm.state.value.tied)
+        // Tied to one that goes away, it says so rather than running here.
+        phone.swarm.runOn(there)
+        phone.swarm.unlink(there)
+        assertFalse(phone.swarm.send("Four"))
+        assertTrue(phone.swarm.state.value.alert!!, "isn't linked" in phone.swarm.state.value.alert!!)
+    }
+
     @Test fun `joins what changed while apart`() = runBlocking {
         val (phone, pc) = pair()
         model.enqueue(sse("one")); model.enqueue(sse("two"))
