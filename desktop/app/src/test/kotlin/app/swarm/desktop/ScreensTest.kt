@@ -31,9 +31,11 @@ import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Offer
+import app.swarm.core.Plan
 import app.swarm.core.Project
 import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
+import app.swarm.core.Repeat
 import app.swarm.core.Role
 import app.swarm.core.SecretStore
 import app.swarm.core.Settings
@@ -41,9 +43,14 @@ import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ToolCall
+import app.swarm.core.Watch
+import app.swarm.core.WatchRun
 import app.swarm.core.artifacts
 import app.swarm.core.coordinatorId
+import app.swarm.ui.ActivityScreen
 import app.swarm.ui.ArtifactPanel
+import app.swarm.ui.ChannelDialog
+import app.swarm.ui.ChannelList
 import app.swarm.ui.CloudFolderDialog
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.HoneyButton
@@ -63,6 +70,8 @@ import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmMark
 import app.swarm.ui.SwarmTheme
+import app.swarm.ui.WatchDialog
+import app.swarm.ui.WatchList
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
@@ -224,6 +233,47 @@ class ScreensTest {
         draw("project-files-wide", 1000, 860, dark = false, open = null) { ProjectScreen(project, state, swarm, DesktopPlatform(), mutableMapOf(), 1, {}, {}) {} }
         draw("network-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NetworkFolderDialog(FolderKind.SFTP, null, swarm, {}) {} } }
         draw("cloud-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { CloudFolderDialog(FolderKind.GOOGLE_DRIVE, null, swarm, DesktopPlatform(), {}) {} } }
+    }
+
+    @Test fun `draws channels and what runs in them`() {
+        val store = ChatStore(folder.root)
+        val provider = Provider(name = "Home PC", baseUrl = "http://localhost:11434/v1")
+        val model = ModelRef(provider.id, "qwen3:14b")
+        val now = System.currentTimeMillis()
+        val start = "2026-01-01T07:00"
+        fun watch(id: String, title: String, plan: Plan, run: WatchRun?, paused: Boolean = false) = Watch(id, title, "Look at it.", plan, "Australia/Brisbane", "me", paused = paused, at = now, last = run)
+        val brief = watch("w1", "Morning brief", Plan(start, Repeat.DAILY), WatchRun(now - 7_200_000, WatchRun.Outcome.DONE, endedAt = now))
+        val price = watch("w2", "Headphones under \$450", Plan(start, Repeat.MINUTES, 60), WatchRun(now - 600_000, WatchRun.Outcome.NOTHING, endedAt = now))
+        val bins = watch("w3", "Bin night", Plan(start, Repeat.WEEKLY, days = setOf(java.time.DayOfWeek.TUESDAY)), WatchRun(now - 90_000_000, WatchRun.Outcome.FAILED, "The model didn't answer.", endedAt = now), paused = true)
+        val home = Project("channel-home", "Home", "Keep the house running: bills, bins, repairs and shopping.", icon = "home", color = "teal", watches = listOf(price, bins, brief))
+        val quiet = Project("channel-work", "Work", icon = "work", color = "blue")
+        val thread = Conversation("thread-abcdefabcdef", "Compare three plumbers", now, now, listOf(Message("a", null, Role.USER, "Compare them.", createdAt = now), Message("b", "a", Role.ASSISTANT, "Done.", model = model, createdAt = now)), "b", model, projectId = home.id)
+        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model)), projects = listOf(home, quiet, Project("garden", "Garden", icon = "🌱", color = "green")), watchSpent = 182_400, watchSpentOn = java.time.LocalDate.now().toString()))
+        store.saveChat(thread)
+        val report = "Morning brief\n**Needs you today**\n\n- The plumber wants a yes by 2 pm\n- Rates notice is due Friday, \$612.40\n\nNothing else came in overnight."
+        store.saveChat(Conversation(
+            home.coordinatorId, "Home", now, now, projectId = home.id, model = model, leafId = "d",
+            messages = listOf(
+                Message("a", null, Role.USER, "Tell me each morning what needs me.", createdAt = now - 90_000_000),
+                Message("b", "a", Role.ASSISTANT, "I'll do that every day at 7 am.", model = model, createdAt = now - 89_000_000),
+                Message("c-watch-team", "b", Role.USER, report, createdAt = now - 7_200_000),
+                Message("d", "c-watch-team", Role.USER, "Tell the plumber yes", createdAt = now - 60_000),
+            ),
+        ))
+        val open = home.coordinatorId
+        draw("channel-wide", 1180, 860, dark = true, open = open)
+        draw("channel-phone", 400, 860, dark = false, open = open)
+        draw("channel-new-wide", 1180, 860, dark = false, open = null, before = { it.openChannel(quiet.id) })
+        draw("channel-new-phone", 400, 860, dark = true, open = null, before = { it.openChannel(quiet.id) })
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default), runsWatches = true)
+        val state = runBlocking { swarm.state.first { it.loaded } }
+        draw("activity-wide", 900, 1000, dark = true, open = null) { ActivityScreen(state, swarm, DesktopPlatform(), null) {} }
+        draw("activity-phone", 400, 1000, dark = false, open = null) { ActivityScreen(state, swarm, DesktopPlatform(), {}) {} }
+        draw("channels-phone", 400, 860, dark = true, open = null) { ChannelList(state, swarm, {}) {} }
+        draw("channel-edit-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ChannelDialog(home, state, swarm, {}) {} } }
+        draw("watch-edit-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { WatchDialog(home, bins, false, state, swarm, DesktopPlatform()) {} } }
+        draw("watch-edit-wide", 1000, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { WatchDialog(home, price, true, state, swarm, DesktopPlatform()) {} } }
+        draw("watch-list-wide", 1000, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { WatchList(home, state, swarm, DesktopPlatform()) {} } }
     }
 
     @Test fun `draws projects`() {

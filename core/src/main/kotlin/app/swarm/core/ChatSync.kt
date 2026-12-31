@@ -60,7 +60,8 @@ internal class ChatSync(
 
     /** A fingerprint of every chat. One with a reply still arriving waits its turn. */
     private fun overview(me: String): Map<String, String> {
-        val chats = state.value.chats
+        // What a watch does stays where it does it. Its reports are in its channel.
+        val chats = state.value.chats.filterKeys { !isWatchChat(it) }
         prints.keys.retainAll(chats.keys)
         return chats.mapValues { (id, chat) ->
             if (chat.busy) BUSY else prints[id]?.takeIf { it.first === chat }?.second
@@ -84,7 +85,7 @@ internal class ChatSync(
     /** Joins their copy of a chat into the one here. True if that changed it, which still has to be saved. Null if a reply is being written in it, so it has to wait. */
     fun take(me: String, theirs: Conversation): Boolean? {
         // The id becomes a file's name.
-        if (!ID.matches(theirs.id) || theirs.busy) return false
+        if (!ID.matches(theirs.id) || theirs.busy || theirs.isWatch) return false
         var changed: Boolean? = false
         state.update { s ->
             changed = false

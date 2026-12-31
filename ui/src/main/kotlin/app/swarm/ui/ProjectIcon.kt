@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Newspaper
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -66,6 +70,7 @@ private val Symbols: Map<String, ImageVector> = linkedMapOf(
     "money" to Icons.Outlined.AccountBalance, "shopping" to Icons.Outlined.ShoppingCart, "travel" to Icons.Outlined.Flight, "car" to Icons.Outlined.DirectionsCar,
     "health" to Icons.Outlined.Favorite, "food" to Icons.Outlined.Restaurant, "garden" to Icons.Outlined.Yard, "pets" to Icons.Outlined.Pets,
     "tools" to Icons.Outlined.Build, "photos" to Icons.Outlined.CameraAlt, "music" to Icons.Outlined.MusicNote, "games" to Icons.Outlined.SportsEsports,
+    "chat" to Icons.Outlined.Forum, "news" to Icons.Outlined.Newspaper, "calendar" to Icons.Outlined.CalendarMonth, "watch" to Icons.Outlined.Visibility,
 )
 
 /** By the name saved in [Project.color]: for a dark background, and for a light one. */

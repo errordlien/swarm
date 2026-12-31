@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <!-- Runs watches when they're due, also after a restart (WatchJob), and tells the person about them (Notices). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Plain http is allowed because model servers at home rarely have
          certificates. The app warns when an http address is on the internet.
          Chats stay out of cloud backups. -->
@@ -50,6 +54,13 @@
             android:name=".android.ReplyService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".android.WatchJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".android.WatchAlarm"
+            android:exported="false" />
         <!-- Shows a file a tool made to the app the person opens it in. -->
         <provider
             android:name="androidx.core.content.FileProvider"

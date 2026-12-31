@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -23,8 +25,11 @@ import kotlin.concurrent.thread
 /** Holds the controller, so a reply outlives the screen. [ReplyService] keeps it going in the background. */
 class SwarmApplication : Application() {
     val swarm: SwarmController by lazy {
-        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, places = FolderPlaces({ TreeFiles(contentResolver, Uri.parse(it)) }, network = true), pdf = PdfBoxAndroid(this), localCode = LocalCode(File(noBackupFilesDir, "python"), HiddenWebView(this)))
+        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, places = FolderPlaces({ TreeFiles(contentResolver, Uri.parse(it)) }, network = true), pdf = PdfBoxAndroid(this), localCode = LocalCode(File(noBackupFilesDir, "python"), HiddenWebView(this)), runsWatches = true)
     }
+
+    /** Whether Swarm is on screen. */
+    val front = MutableStateFlow(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -40,5 +45,9 @@ class SwarmApplication : Application() {
                 .distinctUntilChanged()
                 .collect { replying -> ReplyService.set(this@SwarmApplication, replying) }
         }
+        MainScope().launch { swarm.nextWatch.collect { WatchJob.next(this@SwarmApplication, it) } }
+        MainScope().launch { swarm.news.collect { Notices.show(this@SwarmApplication, it) } }
+        // What's on screen needs no notification any more.
+        MainScope().launch { combine(swarm.state.map { it.openId }, front) { open, front -> open.takeIf { front } }.distinctUntilChanged().collect { if (it != null) Notices.clear(this@SwarmApplication, it) } }
     }
 }

@@ -114,6 +114,21 @@ not changed.
 Names, passwords and sign-ins stay on the device where you entered them. Your other devices
 go through it, or can be set up to reach the folder themselves.
 
+## Channels and watches
+
+A channel is one conversation that carries on, about one part of life or work, with
+a purpose the AI keeps to. **Main** is always there. In a channel (or a project's
+coordinator), press **Watch**, or just ask, to have something run by itself: a
+morning brief, a check-in through the day, an eye on a page or price, or a reminder.
+It reports in the channel, and says nothing when there's nothing new. **Activity**
+shows what needs you, what's running, what's next and what finished, with quiet
+hours and a daily token limit.
+
+Each watch runs on one device. On Windows, closing the window leaves Swarm beside
+the clock while it has something to run; it doesn't start with Windows. On Android
+it runs in the background, at a time Android picks, so it can be late. Anything that
+needs your OK waits for you, up to 12 hours.
+
 ## Projects
 
 A project keeps chats together, with instructions and files that every chat in it

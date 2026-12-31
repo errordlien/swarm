@@ -488,6 +488,7 @@ internal class ServerChats(
             val unsure = rest in shelf.items && rest !in known
             prints.keys.retainAll(chats.keys)
             for (chat in chats.values) {
+                if (chat.isWatch) continue
                 val name = vault.name('c', chat.id)
                 // Never over something that hasn't been joined.
                 if (chat.busy || full || (if (name in shelf.items) name !in known else unsure)) continue
