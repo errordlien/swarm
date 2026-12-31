@@ -3,8 +3,10 @@ package app.swarm.core
 import computer.iroh.presetMinimal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -108,8 +110,11 @@ class SettingsSyncTest {
     private inner class Device(private val name: String, start: Settings? = null, private val links: Boolean = false, private val second: Long = 20) {
         val secrets = Secrets()
         val store = ChatStore(folder.newFolder(name)).also { if (start != null) it.saveSettings(start) }
+        private var life = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default)
         val swarm = open()
-        fun open() = SwarmController(store, secrets, scope, client = ChatClient(http), usualName = name, second = second, network = Network(::presetMinimal, relayed = false))
+        /** Closes Swarm here. Left open, it could still write its settings over what the test puts in the file. */
+        suspend fun close() { life.coroutineContext[Job]!!.cancelAndJoin(); life = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default) }
+        fun open() = SwarmController(store, secrets, life, client = ChatClient(http), usualName = name, second = second, network = Network(::presetMinimal, relayed = false))
         val settings get() = swarm.state.value.settings
         suspend fun signIn(user: String = "ada") {
             swarm.state.first { it.loaded }
@@ -434,6 +439,7 @@ class SettingsSyncTest {
         val hive = saved.hive!!
         assertFalse(hive.seen.getValue(name).print == fingerprint(without))
         val before = entry(name)
+        phone.close()
         phone.store.saveSettings(saved.copy(servers = listOf(office.copy(mailboxes = emptyList())), hive = hive.copy(seen = hive.seen + (name to hive.seen.getValue(name).copy(print = fingerprint(without))))))
         val updated = phone.open()
         assertNotNull(withTimeoutOrNull(10_000) { updated.state.first { it.settings.servers.singleOrNull()?.mailboxes == office.mailboxes } })
@@ -451,6 +457,7 @@ class SettingsSyncTest {
         phone.until("has it") { s -> s.settings.servers.singleOrNull()?.mailboxes == office.mailboxes }
         eventually("saved") { phone.store.loadSettings().let { it.hive?.seen?.containsKey("server/office") == true && it.servers == phone.settings.servers } }
         // Removed, and closed before that was sent: only the file knows.
+        phone.close()
         val saved = phone.store.loadSettings()
         phone.store.saveSettings(saved.copy(servers = saved.servers.map { it.copy(mailboxes = emptyList()) }))
         val before = entry("server/office")
