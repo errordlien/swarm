@@ -51,7 +51,7 @@ internal class Element(private var tag: String) : Node() {
         var done = false
         attributes { name, start, from, to ->
             if (name != wanted) return@attributes true
-            tag = if (value == null) tag.substring(0, start).trimEnd() + tag.substring(to + 1) else tag.substring(0, from) + xml(value) + tag.substring(to)
+            tag = if (value == null) tag.substring(0, start).trimEnd() + tag.substring(to + 1) else tag.substring(0, from - 1) + "\"${xml(value)}\"" + tag.substring(to + 1)
             done = true
             false
         }

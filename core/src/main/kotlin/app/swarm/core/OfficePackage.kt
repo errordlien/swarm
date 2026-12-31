@@ -65,6 +65,17 @@ internal class OfficePackage(private val bytes: ByteArray) {
         types().elements.filter { it.name == "Override" && it["PartName"]?.removePrefix("/") == name }.forEach { it.remove() }
     }
 
+    /** Takes out what [of] linked to, on and on, unless the rest of the file still uses it. What people take out shouldn't go along unseen. */
+    fun removeUnused(of: Collection<Link>) {
+        fun reach(from: Collection<Link>) = HashSet<String>().also { found ->
+            val next = ArrayDeque(from)
+            while (next.isNotEmpty()) next.removeFirst().let { if (!it.outside && it.target in this && found.add(it.target)) next += links(it.target) }
+        }
+        val asked = reach(of)
+        val top = links("")
+        if (asked.isNotEmpty() && top.isNotEmpty()) (asked - reach(top)).forEach(::remove)
+    }
+
     private fun types() = change("[Content_Types].xml")
 
     fun typeOf(name: String): String? = tree("[Content_Types].xml").elements.let { all ->

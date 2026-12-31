@@ -64,7 +64,9 @@ internal class SheetsEdit(private val file: OfficePackage) {
         private fun look(row: Row, column: Int): Int? = (if (row.element["customFormat"] in TRUE) row.element["s"]?.toIntOrNull() else null)
             ?: tree.child("cols")?.elements?.firstOrNull { column in (it["min"]?.toIntOrNull() ?: 0)..(it["max"]?.toIntOrNull() ?: 0) }?.get("style")?.toIntOrNull()
 
-        val tables by lazy { file.links(part).filter { it.kind == "table" && it.target in file }.map { it.target } }
+        private val linked by lazy { file.links(part).filter { it.kind == "table" && it.target in file }.map { it.target } }
+        /** Without those an edit took out. */
+        val tables get() = linked.filter { it in file }
         /** Null when they have to be looked up again. */
         var known: List<Area>? = null
         val merged get() = known ?: tree.child("mergeCells")?.elements.orEmpty().mapNotNull { m -> m["ref"]?.let(Area::of) }.also { known = it }
@@ -78,6 +80,8 @@ internal class SheetsEdit(private val file: OfficePackage) {
     private val strings by lazy { stringsPart?.let { part -> file.tree(part).elements.filterTo(ArrayList()) { it.name == "si" } } ?: ArrayList() }
     private val from1904 = book.child("workbookPr")?.get("date1904") in TRUE
     private var valuesChanged = false
+    /** Texts, by number, that some cell no longer has. */
+    private val dropped = HashSet<Int>()
     private var room = 20_000_000L
 
     init {
@@ -128,6 +132,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
         }
         tabs.filter { it.used }.forEach(::nameColumns)
         if (valuesChanged) workOutAgain()
+        forget()
         return said
     }
 
@@ -139,8 +144,9 @@ internal class SheetsEdit(private val file: OfficePackage) {
         val rows = edit.json.list("rows").map { (it as? JsonArray)?.toList() ?: listOf(it) }.ifEmpty { listOf(listOf(edit.json["value"] ?: edit.wrong("\"value\" or \"rows\" is missing"))) }
         var count = 0
         rows.forEachIndexed { r, row -> row.forEachIndexed { c, value ->
-            if (value !is JsonNull || rows.size == 1 && row.size == 1) { put(edit, tab, at.column + c, at.row + r, value); count++ }
+            if (value !is JsonNull) { put(edit, tab, at.column + c, at.row + r, value); count++ }
         } }
+        if (count == 0) edit.wrong("null leaves a cell as it is. Use \"\" to empty it")
         return if (count == 1) "Set ${tab.name}!$at." else "Set $count cells of ${tab.name}, from $at on."
     }
 
@@ -153,6 +159,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
         val cell = tab.cell(column, row)
         if (cell.child("f")?.get("t") == "shared") spread(tab)
         val held = cell.child("v") != null && (cell["t"] ?: "n") == "n"
+        leave(cell)
         cell.children.clear()
         cell.drop("t", "cm", "vm")
         valuesChanged = true
@@ -176,7 +183,12 @@ internal class SheetsEdit(private val file: OfficePackage) {
         if (text.startsWith("=") && text.length > 1) {
             if (REACHING.containsMatchIn(text)) edit.wrong("the formula for $name reaches outside the workbook, which Swarm doesn't put in files. Use the values themselves")
             if (text.length > 8_192) edit.wrong("the formula for $name is longer than Excel allows")
-            cell.add(Element("${p}f")).text = storedFormula(text.drop(1)) ?: edit.wrong("the formula for $name uses a function whose answer can fill several cells, which Swarm can't write. Use an older function or the values")
+            val answers = answers(text.drop(1))
+            if (answers == Answers.MANY) edit.wrong("the formula for $name works through a range and has an answer for each cell of it, so it would fill several. Write one formula for each cell, or put it in something like SUM")
+            if (answers == Answers.FROM_MANY && tab.merged.any { it.has(column, row) }) edit.wrong("the formula for $name works through a range cell by cell, which Excel doesn't allow in merged cells. Use SUMPRODUCT or SUMIFS")
+            val formula = cell.add(Element("${p}f"))
+            if (answers == Answers.FROM_MANY) { formula["t"] = "array"; formula["ref"] = name }
+            formula.text = storedFormula(text.drop(1)) ?: edit.wrong("the formula for $name uses a function whose answer can fill several cells, which Swarm can't write. Use an older function or the values")
             return
         }
         val day = if (text.length in 10..19) serial(text) else null
@@ -221,9 +233,10 @@ internal class SheetsEdit(private val file: OfficePackage) {
         for ((tab, _, cell) in found) {
             change(tab)
             val old = words(cell)!!
+            leave(cell)
             fun swap(words: Element) = Line(words, Flavour.CELL).let { line ->
                 val text = line.text
-                line.change(known.getValue(old).flatMap { start -> Line.differences(text.substring(start, start + find.length), new).map { Swap(it.from + start, it.to + start, it.new) } })
+                line.change(known.getValue(old).flatMap { start -> Line.differences(find, new, exact = true).map { Swap(it.from + start, it.to + start, it.new) } })
             }
             if (cell["t"] != "s") { swap(old); continue }
             // A text of its own, as others may share the old one.
@@ -246,7 +259,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
         val looks = Looks(edit)
         val number = edit.text("number")?.trim()
         if (!looks.letters && looks.align == null && number.isNullOrEmpty()) edit.wrong("say how it should look")
-        val code = number?.ifEmpty { null }?.let { wanted -> NUMBER_LOOKS.firstOrNull { it.first == wanted.lowercase() }?.second ?: wanted.takeIf { it.length < 200 } ?: edit.wrong("\"number\" is too long") }
+        val code = number?.ifEmpty { null }?.let { wanted -> NUMBER_LOOKS.firstOrNull { it.first == wanted.lowercase() }?.second ?: wanted.takeIf { it.length < 200 && isNumberFormat(it) } ?: edit.wrong("\"${WordsEdit.short(wanted)}\" isn't a way to show numbers. Use ${NUMBER_LOOKS.drop(1).joinToString { it.first }}, or a code of Excel's like 0.000") }
         val area = edit.need("cells").replace("$", "").trim().let(Area::of) ?: edit.wrong("\"cells\" should be cells like B2:D9, B:B or 3:3")
         val whole = area.from.row == 0 || area.from.column == 0
         if (!whole && (area.right - area.left + 1L) * (area.bottom - area.top + 1) > MAX_CELLS) edit.wrong("that's too many cells at once")
@@ -307,8 +320,10 @@ internal class SheetsEdit(private val file: OfficePackage) {
                 // Left out, not left empty: what works itself out in the row above does so here too.
                 val value = given.getOrNull(i - 1)?.getOrNull(c - first)
                 val formula = old.child("f")
-                if ((c < first || value == null || value is JsonNull) && formula != null && formula["t"].let { it == null || it == "normal" } && formula.text.isNotEmpty()) {
-                    cell.add(Element("${old.prefix}f")).text = spend(copyFormula(formula.text, 0, after + i - shift.moved(like)!!))
+                if ((c < first || value == null || value is JsonNull) && formula != null && (formula["t"].let { it == null || it == "normal" } || formula["t"] == "array" && formula["ref"]?.let(Area::of)?.single == true) && formula.text.isNotEmpty()) {
+                    val new = cell.add(Element("${old.prefix}f"))
+                    if (formula["t"] == "array") { new["t"] = "array"; new["ref"] = cell["r"] }
+                    new.text = spend(copyFormula(formula.text, 0, after + i - shift.moved(like)!!))
                     copied += c
                 }
             }
@@ -388,17 +403,23 @@ internal class SheetsEdit(private val file: OfficePackage) {
         }
         val widest = if (rows) tab.rows.lastEntry()?.key ?: 0 else tab.rows.values.maxOfOrNull { it.cells.lastEntry()?.key ?: 0 } ?: 0
         if (shift.adding && widest >= shift.at && widest + shift.count > if (rows) LAST_ROW else LAST_COLUMN) edit.wrong("the sheet is full")
-        tab.tables.forEach { moveTable(edit, tab, it, shift) }
+        val lostNames = tab.tables.flatMap { moveTable(edit, tab, it, shift) }
 
         val grew = mutableListOf<String>()
         val missed = mutableListOf<String>()
+        /** Whether [sheet], a stretch of them, has this one in it and [area] would be somewhere else on it. */
+        fun splits(sheet: SheetName, area: Area): Boolean {
+            val ends = sheet.name.split(':').map { name -> tabs.indexOfFirst { it.name.equals(name, ignoreCase = true) } }
+            return (ends.size != 2 || ends.any { it < 0 } || tabs.indexOf(tab) in ends.min()..ends.max()) && shift.moved(area) != area
+        }
+        fun stretch(say: String?): Nothing = edit.wrong("the formula ${say?.let { "in $it " }.orEmpty()}adds up the same cells of several sheets, which would no longer line up. Do that in Excel")
         /** [text] is on sheet [home], in row or column [host] of it if it's in a cell. */
         fun follow(text: String, home: String?, host: Int?, say: String?): String {
             var grown = false
             var below = false
             val new = changeCells(text) { sheet, area ->
                 if (sheet?.elsewhere == true) return@changeCells area
-                if (sheet?.several == true) edit.wrong("the formula ${say?.let { "in $it " }.orEmpty()}adds up the same cells of several sheets, which would no longer line up. Do that in Excel")
+                if (sheet?.several == true) { if (splits(sheet, area)) stretch(say); return@changeCells area }
                 if (!(sheet?.name ?: home).equals(tab.name, ignoreCase = true)) return@changeCells area
                 // A running total ends at its own row on purpose.
                 val inside = host != null && home == tab.name && host in low(area)..high(area)
@@ -409,6 +430,26 @@ internal class SheetsEdit(private val file: OfficePackage) {
             if (say != null && grown) grew += "$say =${WordsEdit.short(new)}"
             if (say != null && below && !grown) missed += "$say =${WordsEdit.short(new)}"
             return spend(new)
+        }
+
+        /**
+         * A rule for many cells is written for the first of them, and the others count from there. So what isn't fixed
+         * with a $ keeps its distance to that cell, whichever that is now.
+         */
+        fun followRule(text: String, areas: List<Area>): String {
+            val first = areas.minOf(::low)
+            val stays = areas.mapNotNull { a -> (if (shift.adding || low(a) < shift.at) low(a) else maxOf(low(a), end + 1)).takeIf { it <= high(a) } }.minOrNull() ?: return text
+            val now = shift.moved(stays) ?: return text
+            fun Corner.on(n: Int?) = if (n == null || n !in 1..if (rows) LAST_ROW else LAST_COLUMN) null else if (rows) copy(row = n) else copy(column = n)
+            return spend(changeCells(text) { sheet, area ->
+                if (sheet?.elsewhere == true || (if (rows) area.from.row else area.from.column) == 0) return@changeCells area
+                if (sheet?.several == true) { if (splits(sheet, area)) stretch(null); return@changeCells area }
+                val here = sheet == null || sheet.name.equals(tab.name, ignoreCase = true)
+                fun fixed(c: Corner) = if (rows) c.fixedRow else c.fixedColumn
+                if (here && fixed(area.from) && fixed(area.to)) return@changeCells shift.moved(area, grow = true)
+                fun at(c: Corner): Corner? { val n = if (rows) c.row else c.column; return c.on(if (!fixed(c)) n + (if (here) now else stays) - first else if (here) shift.moved(n) else n) }
+                at(area.from)?.let { from -> at(area.to)?.let { Area(from, it, area.single) } }
+            })
         }
 
         spread(tab)
@@ -429,18 +470,24 @@ internal class SheetsEdit(private val file: OfficePackage) {
                 if (other === tab) listOf("ref", "r1", "r2").forEach { key -> f[key]?.let(Area::of)?.let { f[key] = shift.moved(it)?.toString() ?: edit.wrong("${other.name}!${column(c - 1)}$r works from cells that would go") } }
             }
             other.tree.elements.filter { it.name != "sheetData" }.forEach { part ->
-                fun each(e: Element) {
-                    if (e.name in RULES && e.elements.isEmpty()) { val new = follow(e.text, other.name, null, null); if (new != e.text) { e.text = new; touched = true } }
+                fun each(e: Element, over: List<Area>?) {
+                    val areas = if (other === tab && e.name in setOf("conditionalFormatting", "dataValidation")) (e["sqref"] ?: e.child("sqref")?.text)?.trim()?.split(' ')?.mapNotNull(Area::of)?.ifEmpty { null } else over
+                    if (e.name in RULES && e.elements.isEmpty()) { val new = if (areas != null) followRule(e.text, areas) else follow(e.text, other.name, null, null); if (new != e.text) { e.text = new; touched = true } }
                     e["val"]?.takeIf { e.name == "cfvo" && e["type"] == "formula" }?.let { val new = follow(it, other.name, null, null); if (new != it) { e["val"] = new; touched = true } }
                     e["location"]?.takeIf { e.name == "hyperlink" }?.let { val new = follow(it, null, null, null); if (new != it) { e["location"] = new; touched = true } }
-                    e.elements.forEach(::each)
+                    e.elements.forEach { each(it, areas) }
                 }
-                each(part)
+                each(part, null)
             }
             if (touched) file.change(other.part)
         }
         moveRules(tab, shift)
-        tabs.flatMap { it.tables }.distinct().forEach { part -> formulasIn(part, tab, setOf("calculatedColumnFormula", "totalsRowFormula")) { follow(it, tabs.first { t -> part in t.tables }.name, null, null) } }
+        tabs.flatMap { it.tables }.distinct().forEach { part ->
+            formulasIn(part, tab, setOf("calculatedColumnFormula", "totalsRowFormula")) { follow(it, tabs.first { t -> part in t.tables }.name, null, null) }
+            // What a new row would get. Better nothing than an error.
+            file.tree(part).all("calculatedColumnFormula").filter { !shift.adding && "#REF!" in it.text }.forEach { it.remove(); file.change(part) }
+        }
+        moveLinks(tab) { text, home -> follow(text, home, null, null) }
         file.parts.filter { it.startsWith("xl/charts/") && it.endsWith(".xml") }.forEach { part -> formulasIn(part, tab, setOf("f")) { follow(it, null, null, null) } }
         book.child("definedNames")?.elements?.forEach { name ->
             val new = follow(name.text, null, null, name["name"]?.takeIf { !it.startsWith("_xlnm.") }?.let { "the name $it" })
@@ -455,6 +502,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
         known.clear()
         tab.known = null
         valuesChanged = true
+        lostNames.firstOrNull { (table, column) -> used(table, column) }?.let { (table, column) -> edit.wrong("formulas go by ${if (column == null) "the name of the table $table, which would go" else "the column \"$column\" of the table $table, which would go"}. Change or take out those formulas first") }
         val what = if (shift.adding) "Added ${shift.count} ${if (rows) "row" else "column"}${if (shift.count == 1) "" else "s"} to ${tab.name}, now ${name(shift.at, end)}." else "Took out ${name(shift.at, end)} of ${tab.name}."
         fun some(all: List<String>) = all.take(8).joinToString("; ") + if (all.size > 8) "; and ${all.size - 8} more" else ""
         return what + (if (grew.isEmpty()) "" else " These now take in what was added: ${some(grew)}.") + if (missed.isEmpty()) "" else " These start right after what was added and don't take it in: ${some(missed)}."
@@ -466,7 +514,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
     private fun mentions(part: String, name: String): Boolean {
         if (file.isRead(part)) return true
         val text = file.text(part)
-        return name.any { it in "&<>'\"" } || text.contains(name, ignoreCase = true)
+        return name.any { it in "&<>'\"" } || text.contains(name, ignoreCase = true) || STRETCH.containsMatchIn(text)
     }
 
     private fun formulasIn(part: String, tab: Tab, names: Set<String>, each: (String) -> String) {
@@ -476,7 +524,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
 
     private fun moveCells(tab: Tab, shift: Shift) {
         if (shift.rows) {
-            val gone = tab.rows.filterKeys { shift.moved(it) == null }.values.mapTo(HashSet()) { it.element }
+            val gone = tab.rows.filterKeys { shift.moved(it) == null }.values.onEach { it.cells.values.forEach(::leave) }.mapTo(HashSet()) { it.element }
             if (gone.isNotEmpty()) tab.data.children.removeAll { it in gone }
             val moved = TreeMap<Int, Row>()
             tab.rows.forEach { (n, row) ->
@@ -490,7 +538,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
         }
         tab.rows.forEach { (n, row) ->
             val moved = TreeMap<Int, Element>()
-            row.cells.forEach { (c, cell) -> val new = shift.moved(c); if (new == null) cell.remove() else { cell["r"] = "${column(new - 1)}$n"; moved[new] = cell } }
+            row.cells.forEach { (c, cell) -> val new = shift.moved(c); if (new == null) { leave(cell); cell.remove() } else { cell["r"] = "${column(new - 1)}$n"; moved[new] = cell } }
             row.cells.clear()
             row.cells.putAll(moved)
             row.element["spans"] = null
@@ -513,6 +561,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
         fun each(e: Element) {
             if (e.name in setOf("selection", "pane", "sheetView", "customSheetViews")) { if (e.name != "sheetView") return }
             val sticks = e.name == "mergeCell" || e.name == "hyperlink"
+            if (e.name == "autoFilter" && !shift.rows) e["ref"]?.let(Area::of)?.let { old -> shift.moved(old, grow = true)?.let { moveFilters(e, shift, old, it) } }
             listOf("ref", "sqref").forEach { key -> e[key]?.let { old ->
                 val new = moved(old, !sticks)
                 if (new.isEmpty() || (e.name == "mergeCell" && Area.of(new).let { it == null || (it.left == it.right && it.top == it.bottom) })) lost += e else if (new != old) e[key] = new
@@ -534,9 +583,16 @@ internal class SheetsEdit(private val file: OfficePackage) {
         }
     }
 
-    private fun moveTable(edit: Edit, tab: Tab, part: String, shift: Shift) {
+    /** A filter's columns count from its left edge. */
+    private fun moveFilters(filter: Element, shift: Shift, old: Area, new: Area) = filter.all("filterColumn").forEach { f ->
+        val c = f["colId"]?.toIntOrNull() ?: return@forEach
+        shift.moved(old.left + c)?.let { f["colId"] = "${it - new.left}" } ?: f.remove()
+    }
+
+    /** Returns the names that go with it, of the table itself or of columns in it. */
+    private fun moveTable(edit: Edit, tab: Tab, part: String, shift: Shift): List<Pair<String, String?>> {
         val table = file.change(part)
-        val name = table["displayName"] ?: table["name"]
+        val name = table["displayName"] ?: table["name"].orEmpty()
         val old = table["ref"]?.let(Area::of) ?: throw ChatException(Element.DAMAGED)
         val end = shift.at + shift.count - 1
         if (shift.rows && !shift.adding && shift.moved(old) != null) {
@@ -557,15 +613,16 @@ internal class SheetsEdit(private val file: OfficePackage) {
                 file.change(file.linksOf(tab.part))
             }
             file.remove(part)
-            return
+            return listOf(name to null)
         }
         table["ref"] = "$new"
         table.all("autoFilter", "sortState").flatMap { listOf(it) + it.all("sortState", "sortCondition") }.forEach { e ->
             e["ref"]?.let(Area::of)?.let { area -> shift.moved(area, grow = true).let { if (it == null) e.remove() else e["ref"] = "$it" } }
         }
-        if (shift.rows || new.right - new.left == old.right - old.left) return
+        if (shift.rows || new.right - new.left == old.right - old.left) return emptyList()
         val columns = table.child("tableColumns") ?: throw ChatException(Element.DAMAGED)
         val at = maxOf(shift.at, old.left) - old.left
+        val lost = mutableListOf<Pair<String, String?>>()
         if (shift.adding) {
             val taken = names(table).mapTo(HashSet()) { it["name"].orEmpty().lowercase() }
             var id = names(table).maxOf { it["id"]?.toIntOrNull() ?: 0 }
@@ -575,11 +632,30 @@ internal class SheetsEdit(private val file: OfficePackage) {
                 val column = Element.of("<${columns.prefix}tableColumn id=\"${++id}\" name=\"$called\"/>")
                 if (beside == null) columns.add(column) else beside.addBefore(column)
             }
-        } else names(table).drop(at).take(minOf(end, old.right) - maxOf(shift.at, old.left) + 1).forEach { it.remove() }
+        } else names(table).drop(at).take(minOf(end, old.right) - maxOf(shift.at, old.left) + 1).forEach { lost += name to it["name"].orEmpty(); it.remove() }
         columns["count"] = "${names(table).size}"
-        table.all("autoFilter").flatMap { it.all("filterColumn") }.forEach { f ->
-            val c = f["colId"]?.toIntOrNull() ?: return@forEach
-            shift.moved(old.left + c)?.let { f["colId"] = "${it - new.left}" } ?: f.remove()
+        table.all("autoFilter").forEach { moveFilters(it, shift, old, new) }
+        return lost
+    }
+
+    /** Tick boxes, lists and other controls that go with a cell, and shapes that show what one says, on any sheet. */
+    private fun moveLinks(tab: Tab, follow: (String, String) -> String) {
+        for (other in tabs) file.links(other.part).filter { !it.outside && it.target in file && it.kind in setOf("ctrlProp", "drawing", "vmlDrawing") }.forEach { link ->
+            if (other !== tab && !mentions(link.target, tab.name)) return@forEach
+            if (link.kind == "vmlDrawing") {
+                val text = file.text(link.target)
+                val new = text.replace(IN_VML) { m -> m.groupValues[1] + xml(follow(Raw(m.groupValues[2]).text, other.name)) + m.groupValues[3] }
+                if (new != text) file.put(link.target, new.encodeToByteArray())
+                return@forEach
+            }
+            fun each(e: Element) {
+                for (key in listOf("fmlaLink", "fmlaRange", "fmlaGroup", "fmlaTxbx", "textlink")) e[key]?.takeIf { it.isNotEmpty() }?.let { old -> val new = follow(old, other.name); if (new != old) { e[key] = new; file.change(link.target) } }
+                e.elements.forEach(::each)
+            }
+            each(file.tree(link.target))
+        }
+        tabs.filter { it === tab || file.isRead(it.part) || mentions(it.part, tab.name) }.forEach { other ->
+            other.tree.all("controlPr").forEach { e -> for (key in listOf("linkedCell", "listFillRange")) e[key]?.let { old -> val new = follow(old, other.name); if (new != old) { e[key] = new; file.change(other.part) } } }
         }
     }
 
@@ -587,11 +663,11 @@ internal class SheetsEdit(private val file: OfficePackage) {
     private fun moveDrawings(tab: Tab, shift: Shift) {
         val axis = if (shift.rows) "row" else "col"
         fun moved(n: Int) = (shift.moved(n + 1) ?: shift.at) - 1
+        fun moveAnchor(anchor: Element) = listOf("from", "to").mapNotNull { anchor.child(it)?.child(axis) }.forEach { e -> e.text.trim().toIntOrNull()?.let { e.text = "${moved(it)}" } }
+        tab.tree.elements.filter { it.name != "sheetData" }.flatMap { it.all("anchor") }.forEach(::moveAnchor)
         file.links(tab.part).filter { !it.outside && it.target in file }.forEach { link ->
             when (link.kind) {
-                "drawing" -> file.change(link.target).elements.filter { it["editAs"] != "absolute" }.forEach { anchor ->
-                    listOf("from", "to").mapNotNull { anchor.child(it)?.child(axis) }.forEach { e -> e.text.trim().toIntOrNull()?.let { e.text = "${moved(it)}" } }
-                }
+                "drawing" -> file.change(link.target).elements.filter { it["editAs"] != "absolute" }.forEach(::moveAnchor)
                 "comments", "threadedComment" -> file.change(link.target).all("comment", "threadedComment").forEach { c ->
                     c["ref"]?.let(Area::of)?.let { area -> shift.moved(area).let { if (it == null) c.remove() else c["ref"] = "$it" } }
                 }
@@ -624,14 +700,30 @@ internal class SheetsEdit(private val file: OfficePackage) {
             val same = old.replace("_x000a_", "\n", ignoreCase = true).replace("_x000d_", "", ignoreCase = true) == said.replace("\r", "")
             if (!taken.add(said.lowercase()) || said.isBlank()) { if (same) return@forEachIndexed; throw ChatException("Nothing was changed: every column of the table ${table["displayName"]} needs a name of its own in ${tab.name}!${column(top.left + i - 1)}${top.top}.") }
             if (same) return@forEachIndexed
-            val used = (tabs.map { it.part } + tabs.flatMap { it.tables }).filter { it in file }.any { p -> file.tree(p).let { tree ->
-                fun has(e: Element): Boolean = (e.name in FORMULAS && e.text.let { "[$old]" in it || "[@$old]" in it }) || e.elements.any(::has)
-                has(tree)
-            } }
-            if (used) throw ChatException("Nothing was changed: formulas go by the column name \"$old\" of the table ${table["displayName"]}, so rename it in Excel, which changes those too.")
+            if (used(table["displayName"] ?: table["name"].orEmpty(), old)) throw ChatException("Nothing was changed: formulas go by the column name \"$old\" of the table ${table["displayName"]}, so rename it in Excel, which changes those too.")
             column["name"] = said.replace("\n", "_x000a_")
             file.change(part)
         }
+    }
+
+    private fun used(table: String, column: String?): Boolean = (tabs.map { it.part } + tabs.flatMap { it.tables } + BOOK).filter { it in file && mentions(it, table) }.any { p ->
+        fun has(e: Element): Boolean = (e.name in FORMULAS && goesBy(e.text, table, column)) || e.elements.any(::has)
+        has(file.tree(p))
+    }
+
+    /** Remembers that [cell] no longer has its text. */
+    private fun leave(cell: Element) { if (cell["t"] == "s") cell.child("v")?.text?.trim()?.toIntOrNull()?.let(dropped::add) }
+
+    /** Texts are kept apart from cells. One that no cell has any more would still be in the file for anyone who looks. */
+    private fun forget() {
+        val part = stringsPart ?: return
+        for (tab in tabs) {
+            if (dropped.isEmpty()) return
+            if (file.isRead(tab.part)) tab.tree.child("sheetData")?.let { tab.rows.values.forEach { row -> row.cells.values.forEach { c -> if (c["t"] == "s") c.child("v")?.text?.trim()?.toIntOrNull()?.let(dropped::remove) } } }
+            else HAS_NUMBER.findAll(file.text(tab.part)).forEach { it.groupValues[1].toIntOrNull()?.let(dropped::remove) }
+        }
+        dropped.mapNotNull(strings::getOrNull).ifEmpty { return }.forEach { it.children.clear(); it.add(Element("${it.prefix}t")) }
+        file.change(part)
     }
 
     /** What formulas came to is out of date, and an old total is worse than none, so Excel is left to work them out when it opens the file. */
@@ -660,8 +752,12 @@ internal class SheetsEdit(private val file: OfficePackage) {
         val TRUE = setOf("1", "true")
         val NUMBER = Regex("(-?\\$?|\\$-)\\s?(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?|\\.\\d+)\\s?(%?)")
         val HAS_FORMULA = Regex("<(\\w+:)?f[ >/]")
+        val HAS_NUMBER = Regex("<(?:\\w+:)?v>\\s*(\\d{1,9})\\s*<")
+        /** Sheets from one to another, as in Jan:Mar!A1. */
+        val STRETCH = Regex(":(?:[\\p{L}\\p{N}_.]{1,31}|[^:<>!\"]{1,60}(?:'|&apos;|&#39;))!")
+        val IN_VML = Regex("(<x:Fmla(?:Link|Range|Group|Txbx|Pict)>)([^<]{1,8200})(</x:)")
         val RULES = setOf("formula", "formula1", "formula2", "f")
-        val FORMULAS = setOf("f", "calculatedColumnFormula", "totalsRowFormula", "formula", "formula1", "formula2")
+        val FORMULAS = setOf("f", "calculatedColumnFormula", "totalsRowFormula", "formula", "formula1", "formula2", "definedName")
         val COUNTED = setOf("mergeCells", "dataValidations", "hyperlinks", "rowBreaks", "colBreaks", "tableParts")
         val BOOK_ORDER = "fileVersion fileSharing workbookPr workbookProtection bookViews sheets functionGroups externalReferences definedNames calcPr oleSize customWorkbookViews pivotCaches smartTagPr smartTagTypes webPublishing fileRecoveryPr webPublishObjects extLst".split(' ')
     }

@@ -121,12 +121,20 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
         val found = search(edit, find)
         found.forEach { (place, at) ->
             val line = line(place)
-            val text = line.text
-            line.change(at.flatMap { start -> Line.differences(text.substring(start, start + find.length), new).map { Swap(it.from + start, it.to + start, it.new) } })
+            line.change(at.flatMap { start -> Line.differences(find, new, exact = true).map { Swap(it.from + start, it.to + start, it.new) } })
             touch(place)
         }
         val count = found.sumOf { it.second.size }
         return if (count == 1) "Now says: ${short(line(found.single().first).text)}" else "Replaced $count times."
+    }
+
+    private val added = HashMap<Element, HashSet<Element>>()
+
+    /** [anchor], or the last of what earlier edits put right after it, so things come in the order they were asked for. */
+    private fun behind(anchor: Element): Element {
+        val mine = added[anchor] ?: return anchor
+        var at = anchor
+        while (true) at = at.parent!!.let { all -> all.children.subList(all.indexOf(at) + 1, all.children.size).firstOrNull { it is Element } }?.takeIf { it in mine } as Element? ?: return at
     }
 
     private fun insert(edit: Edit): String {
@@ -134,7 +142,8 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
         val anchor = after ?: spot(edit, "before") ?: edit.wrong("say where, with the number of a paragraph in after or before")
         val make = like(edit, anchor, spot(edit, "like"))
         val new = edit.need("text").trimEnd('\n').split('\n').map(make)
-        var last: Element = anchor.element
+        var last: Element = behind(anchor.element)
+        if (after != null) added.getOrPut(anchor.element) { HashSet() } += new
         new.forEach { p -> if (after != null) last = last.addAfter(p) else anchor.element.addBefore(p) }
         // At the end, so numbers the model has stay right.
         new.forEach { places += Place(anchor.part, it, anchor.where) }
@@ -149,15 +158,51 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
         if (last < first || last > numbered) edit.wrong("\"to\" should be the number of a paragraph after $first")
         if (from.part != places[last - 1].part) edit.wrong("paragraphs $first and $last are in different parts of it")
         val all = (first..last).map { places[it - 1] }.filter { !it.gone }
-        drop(edit, all)
-        return "Took out ${if (all.size == 1) "paragraph $first" else "${all.size} paragraphs"}."
+        check(edit, all)
+        val linked = file.links(from.part).associateBy { it.id }
+        val used = HashSet<String>()
+        fun note(e: Element) { e.attributeNames().forEach { name -> e[name]?.takeIf { it in linked }?.let(used::add) }; e.elements.forEach(::note) }
+
+        // A table goes with the last of its words, and not only what's in it.
+        fun tables(place: Place) = generateSequence(place.element.up("tbl")) { it.up("tbl") }
+        val going = all.toHashSet()
+        val staying = places.filter { !it.gone && it.part == from.part && it !in going }.flatMapTo(HashSet()) { tables(it) }
+        val tables = all.mapNotNull { place -> tables(place).lastOrNull { it !in staying }?.let { it to place } }.distinctBy { it.first }
+        for ((table, place) in tables) {
+            touch(place)
+            val whole = table.up("graphicFrame") ?: table
+            note(whole)
+            loosen(whole)
+            whole.remove()
+        }
+        val out = tables.mapTo(HashSet()) { it.first }
+        all.forEach { place -> if (tables(place).any { it in out }) place.gone = true }
+        val rest = all.filter { !it.gone }
+        rest.forEach { note(it.element) }
+        drop(edit, rest)
+
+        // Pictures and such that only this had, so they aren't still in the file for anyone who looks.
+        if (used.isNotEmpty()) {
+            fun keep(e: Element) { e.attributeNames().forEach { name -> e[name]?.let(used::remove) }; e.elements.forEach(::keep) }
+            keep(file.tree(from.part))
+            val lost = used.mapNotNull(linked::get)
+            if (lost.isNotEmpty()) { lost.forEach { it.element.remove() }; file.change(file.linksOf(from.part)); file.removeUnused(lost) }
+        }
+        return "Took out ${if (all.size == 1) "paragraph $first" else "${all.size} paragraphs"}${if (tables.isEmpty()) "" else if (tables.size == 1) ", and the table they were in" else ", and the tables they were in"}."
     }
+
+    /** Throws if [all] can't be taken out together. */
+    protected open fun check(edit: Edit, all: List<Place>) = Unit
+    /** Leaves behind what [element] has that others need too, as it's about to go. */
+    protected open fun loosen(element: Element) = Unit
 
     protected open fun drop(edit: Edit, all: List<Place>) = all.forEach { place ->
         touch(place)
         val inside = place.element.parent!!
-        // A cell or box needs one paragraph.
-        if (inside.name != "body" && inside.elements.count { it.name == "p" } == 1) line(place).say("") else { place.element.remove(); place.gone = true }
+        val blocks = inside.elements.filter { it.name in setOf("p", "tbl", "sdt") }
+        // A cell or box needs one paragraph, and one after any table in it.
+        val needed = inside.name != "body" && (blocks.count { it.name == "p" } == 1 || (blocks.last() === place.element && blocks[blocks.size - 2].name == "tbl"))
+        if (needed) line(place).say("") else { place.element.remove(); place.gone = true }
     }
 
     // Tables
@@ -177,7 +222,8 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
         if (said.size > cells.size) edit.wrong("that row has ${cells.size} cells, and there were ${said.size} for it")
         val table = row.up("tbl")!!
         val rows = table.rows()
-        val below = if (after != null) rows.getOrNull(rows.indexOfFirst { it === row } + 1) else row
+        val last = behind(row)
+        val below = if (after != null) rows.getOrNull(rows.indexOfFirst { it === last } + 1) else row
         val new = model.copy()
         new.drop("paraId", "textId")
         new.child("trPr")?.elements?.filter { it.name in setOf("tblHeader", "ins", "del", "trPrChange") }?.forEach { it.remove() }
@@ -196,7 +242,7 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
             if (flavour == Flavour.SLIDE) { cell["rowSpan"] = null; cell["vMerge"] = if (goesOn[i]) "1" else null }
         }
         if (flavour == Flavour.SLIDE) grown(table, rows, row, below, new["h"]?.toLongOrNull() ?: 0)
-        if (after != null) row.addAfter(new) else row.addBefore(new)
+        if (after != null) { last.addAfter(new); added.getOrPut(row) { HashSet() } += new } else row.addBefore(new)
         touch(anchor)
         return "Added a row: ${short(said.joinToString(" | "))}"
     }
@@ -350,19 +396,36 @@ internal class WordEdit(file: OfficePackage) : WordsEdit(file, Flavour.WORD) {
 
     private fun isList(p: Element) = p.child("pPr")?.let { props -> props.child("numPr") != null || props.child("pStyle")?.get("val")?.let { styles[it] ?: it }?.contains("list", ignoreCase = true) == true } == true
 
-    override fun drop(edit: Edit, all: List<Place>) {
+    override fun check(edit: Edit, all: List<Place>) {
         // Contents lists and such start in one paragraph and end in another. Half of one is damage.
         val fields = all.flatMap { it.element.all("fldChar") }.map { it["fldCharType"] }
         if (fields.count { it == "begin" } != fields.count { it == "end" }) edit.wrong("part of a field, like a table of contents, starts there and ends elsewhere. Take out all of its paragraphs together, or leave it to Word")
+    }
+
+    override fun loosen(element: Element) {
+        // Marks for a stretch that goes on beyond it stay behind.
+        val marks = element.all(*MARKS.keys.toTypedArray(), *MARKS.values.toTypedArray())
+        marks.groupBy { (MARKS[it.name] ?: it.name) to it["id"] }.values.filter { it.size == 1 }.flatten().forEach { it.remove(); element.addBefore(it) }
+        // Notes and comments are kept apart from what they're about, and would still say it.
+        for ((mark, kind) in listOf("footnoteReference" to "footnotes", "endnoteReference" to "endnotes", "commentReference" to "comments")) {
+            val ids = element.all(mark).mapNotNullTo(HashSet()) { it["id"] }
+            if (ids.isEmpty()) continue
+            val part = file.links(MAIN).firstOrNull { it.kind == kind && it.target in file }?.target ?: continue
+            file.change(part).elements.filter { it["id"] in ids }.forEach { note ->
+                val words = note.all("p")
+                words.forEach { Line(it, flavour).say("") }
+                places.forEach { if (it.part == part && it.element in words) it.gone = true }
+            }
+        }
+    }
+
+    override fun drop(edit: Edit, all: List<Place>) {
         val inside = all.map { it.element }.toHashSet()
         all.forEach { place ->
             val p = place.element
             // One in a text box that has already gone with its paragraph.
             if (generateSequence(p.parent) { it.parent }.any { it in inside }) { place.gone = true; return@forEach }
-            // Marks for a stretch that goes on beyond this paragraph stay behind.
-            val marks = p.all(*MARKS.keys.toTypedArray(), *MARKS.values.toTypedArray())
-            val ids = marks.groupBy { (MARKS[it.name] ?: it.name) to it["id"] }
-            ids.values.filter { it.size == 1 }.flatten().forEach { it.remove(); p.addBefore(it) }
+            loosen(p)
             if (p.child("pPr")?.child("sectPr") != null) { touch(place); line(place).say(""); return@forEach }
             super.drop(edit, listOf(place))
         }

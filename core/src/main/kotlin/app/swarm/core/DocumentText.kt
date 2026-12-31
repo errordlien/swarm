@@ -28,6 +28,18 @@ interface PdfTools {
 /** One thing to fill in. [options] are what it can be set to, if not anything. */
 class PdfField(val name: String, val about: String, val value: String, val options: List<String>, val locked: Boolean)
 
+/** The most fields a form is read for. */
+const val MAX_FIELDS = 2_000
+
+/** What to set a box with these [states] to for [answer], "Off" to leave it empty, or null if it's not clear. A box can have several states when a few share one name. */
+fun tickFor(answer: String, states: List<String>): String? {
+    val said = answer.trim().lowercase()
+    val named = states.firstOrNull { it == answer.trim() } ?: states.firstOrNull { it.equals(said, ignoreCase = true) }
+    if (states.size > 1 && named != null) return named
+    if (said in setOf("no", "n", "false", "off", "0", "", "none", "unchecked", "unticked", "not checked", "not ticked")) return "Off"
+    return if (states.size == 1 && said in setOf("yes", "y", "true", "on", "x", "1", "checked", "ticked", "check", "tick", "selected")) states[0] else named
+}
+
 /** Page [page] of file number [file], both from 0, turned clockwise by [turn] degrees. */
 data class PdfPick(val file: Int, val page: Int, val turn: Int = 0)
 

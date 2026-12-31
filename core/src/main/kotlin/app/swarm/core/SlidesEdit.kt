@@ -98,7 +98,22 @@ internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) 
     }
 
     /** Where a slide goes: after this many of those there are now. */
-    private fun after(edit: Edit): Int = if (edit.number("after") == 0) 0 else slides.indexOf(slide(edit, "after")) + 1
+    private fun after(slide: SlideRef?): Int {
+        var at = if (slide == null) 0 else slides.indexOf(slide) + 1
+        // Behind what earlier edits put there, so they come in the order they were asked for.
+        while (slides.getOrNull(at).let { it != null && it in placed[slide].orEmpty() }) at++
+        return at
+    }
+    private val placed = HashMap<SlideRef?, HashSet<SlideRef>>()
+    private fun anchor(edit: Edit) = if (edit.number("after") == 0) null else slide(edit, "after")
+
+    /** Puts a slide's number in [entry] into the section of the slides next to it. One in none, or out of order, would make PowerPoint repair the file. */
+    private fun section(slide: SlideRef, entry: Element) {
+        val all = deck.all("sectionLst").flatMap { it.all("sldId") }
+        fun of(at: Int) = slides.getOrNull(at)?.entry?.get("id")?.let { id -> all.firstOrNull { it["id"] == id && it !== entry } }
+        val at = slides.indexOf(slide)
+        of(at - 1)?.addAfter(entry) ?: of(at + 1)?.addBefore(entry)
+    }
 
     override fun other(edit: Edit): String = when (edit.what) {
         "add_slide" -> add(edit)
@@ -110,11 +125,21 @@ internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) 
         }
         "move_slide" -> {
             val slide = slide(edit, "slide")
-            val to = after(edit)
+            val anchor = anchor(edit)
+            val to = after(anchor)
             val from = slides.indexOf(slide)
             slides.removeAt(from)
             slides.add(if (to > from) to - 1 else to, slide)
             order()
+            placed.values.forEach { it -= slide }
+            if (anchor !== slide) placed.getOrPut(anchor) { HashSet() } += slide
+            deck.all("sectionLst").flatMap { it.all("sldId") }.firstOrNull { it["id"] == slide.entry["id"] }?.let { entry ->
+                val held = entry.parent!!
+                val was = held.indexOf(entry)
+                entry.remove()
+                section(slide, entry)
+                if (entry.parent == null) held.add(entry, was)
+            }
             "Moved slide ${slide.number}."
         }
         else -> edit.wrong("there's no such thing to do")
@@ -137,8 +162,13 @@ internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) 
         file.change(MAIN)
         file.links(MAIN).filter { it.id == id }.forEach { it.element.remove() }
         file.change(file.linksOf(MAIN))
-        links.filter { it.kind == "notesSlide" && it.target in file }.forEach { file.remove(it.target) }
+        val used = links + links.filter { it.kind == "notesSlide" && it.target in file }.flatMap { notes -> file.links(notes.target).also { file.remove(notes.target) } }
         file.remove(slide.part)
+        // The file also has the titles of its slides, and a picture of the first.
+        file.links("").filter { it.target in file }.forEach { link ->
+            if (link.kind == "extended-properties") file.change(link.target).elements.filter { it.name in setOf("TitlesOfParts", "HeadingPairs") }.forEach { it.remove() }
+            if (link.kind == "thumbnail" && slides.first() === slide) { link.element.remove(); file.change(file.linksOf("")); file.remove(link.target) }
+        }
         slides.remove(slide)
         // Links to it on other slides would lead nowhere, which PowerPoint calls damage.
         (slides.map { it.part } + slides.flatMap { s -> file.links(s.part).filter { it.kind == "notesSlide" }.map { it.target } }).filter { it in file }.forEach { part ->
@@ -151,12 +181,14 @@ internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) 
                 file.change(file.linksOf(part))
             }
         }
+        file.removeUnused(used)
         places.forEach { if (it.part == slide.part || links.any { l -> l.kind == "notesSlide" && l.target == it.part }) it.gone = true }
     }
 
     private fun add(edit: Edit): String {
         val like = slide(edit, "like")
-        val at = if (edit.text("after") == null) slides.indexOf(like) + 1 else after(edit)
+        val anchor = if (edit.text("after") == null) like else anchor(edit)
+        val at = after(anchor)
         val part = copy(like.part, HashMap())
         file.change(part).also { new -> new.walk { if (it.name == "creationId") it["val"] = "${(1..Int.MAX_VALUE).random()}"; true } }
         val old = file.links(MAIN).first { it.target == like.part }
@@ -166,11 +198,11 @@ internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) 
         val entry = like.entry.copy()
         entry["id"] = "$id"
         entry[entry.attributeNames().first { it.endsWith(":id") }] = link
-        slides.add(at, SlideRef(part, entry, null))
+        val new = SlideRef(part, entry, null)
+        slides.add(at, new)
+        placed.getOrPut(anchor) { HashSet() } += new
         order()
-        // One that's in no section would make PowerPoint repair the file.
-        deck.all("sectionLst").flatMap { it.all("sldId") }.let { all -> all.firstOrNull { it["id"] == slides.getOrNull(at - 1)?.entry?.get("id") } ?: all.firstOrNull { it["id"] == like.entry["id"] } }
-            ?.let { beside -> beside.addAfter(beside.copy().also { it["id"] = "$id" }) }
+        deck.all("sectionLst").flatMap { it.all("sldId") }.firstOrNull()?.let { section(new, it.copy().also { mine -> mine["id"] = "$id" }) }
 
         val texts = edit.json.list("texts")
         val boxes = boxes(part).sortedBy { if ("itle" in it.first && "sub" !in it.first) 0 else 1 }

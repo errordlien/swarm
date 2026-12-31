@@ -78,7 +78,7 @@ internal class Line(val element: Element, private val flavour: Flavour) {
     }
 
     /** Makes it say [new], touching only the words that differ. */
-    fun say(new: String) = change(differences(text, new))
+    fun say(new: String) = change(differences(text, new).ifEmpty { differences(text, new, exact = true) })
 
     private fun put(seg: Seg, new: String) {
         val p = seg.element.prefix
@@ -198,11 +198,12 @@ internal class Line(val element: Element, private val flavour: Flavour) {
         }
 
         /** For comparing: models write plain quotes, hyphens and spaces whatever the file has. */
-        private fun simple(c: Char): Char = when (c) {
+        private fun simple(c: Char): Char = if (c == '\t' || c == '\n' || c == '\r') ' ' else soft(c)
+        private fun soft(c: Char): Char = when (c) {
             '\u2018', '\u2019', '\u201B' -> '\''
             '\u201C', '\u201D' -> '"'
             '\u2010', '\u2011' -> '-'
-            '\u00A0', '\u202F', '\t', '\n', '\r' -> ' '
+            '\u00A0', '\u202F' -> ' '
             else -> c
         }
         fun simple(text: String): String = String(CharArray(text.length) { simple(text[it]) })
@@ -223,11 +224,14 @@ internal class Line(val element: Element, private val flavour: Flavour) {
             }
         }
 
-        /** The fewest words to swap to get from [old] to [new], or all of them if little stays the same. */
-        fun differences(old: String, new: String): List<Swap> {
+        /**
+         * The fewest words to swap to get from [old] to [new], or all of them if little stays the same. Unless it's
+         * to be [exact], another kind of quote or hyphen isn't a difference: nobody asked for that.
+         */
+        fun differences(old: String, new: String, exact: Boolean = false): List<Swap> {
             val a = words(old)
             val b = words(new)
-            fun same(i: Int, j: Int) = a[i].length == b[j].length && simple(a[i]) == simple(b[j])
+            fun same(i: Int, j: Int) = if (exact) a[i] == b[j] else a[i].length == b[j].length && a[i].indices.all { soft(a[i][it]) == soft(b[j][it]) }
             var start = 0
             while (start < a.size && start < b.size && same(start, start)) start++
             var end = 0

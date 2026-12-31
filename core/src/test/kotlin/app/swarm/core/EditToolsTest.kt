@@ -3,6 +3,24 @@ package app.swarm.core
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.apache.pdfbox.Loader
+import org.apache.pdfbox.cos.COSDictionary
+import org.apache.pdfbox.cos.COSName
+import org.apache.pdfbox.cos.COSStream
+import org.apache.pdfbox.pdfwriter.compress.CompressParameters
+import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.PDPageContentStream
+import org.apache.pdfbox.pdmodel.PDResources
+import org.apache.pdfbox.pdmodel.common.PDRectangle
+import org.apache.pdfbox.pdmodel.font.PDType1Font
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm
+import org.apache.pdfbox.pdmodel.interactive.form.PDTextField
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,11 +41,11 @@ class EditToolsTest {
 
     private fun put(name: String, bytes: ByteArray): Attachment { val id = "${store.size}"; store[id] = bytes; return Attachment(id, name, "", bytes.size.toLong(), AttachmentKind.FILE) }
 
-    private var tools = editTools(PdfBox, files, null)
+    private var tools = editTools(PdfBox, files, { put(it.name, it.bytes) }, null)
 
     private fun use(tool: String, arguments: String): ToolResult = runBlocking {
         tools.first { it.name == tool }.run(parse(arguments) as JsonObject)
-    }.also { result -> result.files.forEach { file ->
+    }.also { result -> result.kept.forEach(files::add); result.files.forEach { file ->
         files.add(put(file.name, file.bytes))
         // To look at them: SWARM_KEEP=/some/folder
         System.getenv("SWARM_KEEP")?.let { dir -> File(dir, "${Thread.currentThread().stackTrace.first { "Test" in it.className && ' ' in it.methodName && '$' !in it.methodName }.methodName.take(40)}-${file.name}").writeBytes(file.bytes) }
@@ -171,7 +189,141 @@ class EditToolsTest {
         ZipOutputStream(out).use { zip -> parts.forEach { (name, text) -> zip.putNextEntry(ZipEntry(name)); zip.write(text.encodeToByteArray()) } }
     }.toByteArray()
 
+    @Test fun `quotes and breaks change when that's what's asked`() {
+        files.add(put("a.docx", word("<w:p><w:r><w:t>Say \"hi\" it\u2019s</w:t><w:br/><w:t>late</w:t></w:r></w:p>")))
+        edit("a.docx", """{"do":"replace","find":"\"hi\"","with":"\u201Chi\u201D"}""")
+        has(part("a.docx", "word/document.xml"), "Say \u201Chi\u201D it\u2019s")
+        val at = number("a.docx", "Say")
+        edit("a.docx", """{"do":"rewrite","at":$at,"text":"Say \"hi\" it's late"}""")
+        // The kind of quote stays, as nobody asked.
+        has(part("a.docx", "word/document.xml"), "Say \u201Chi\u201D it\u2019s")
+        assertFalse("<w:br/>" in part("a.docx", "word/document.xml"))
+    }
+
+    @Test fun `what goes in one after the other stays in that order`() {
+        files.add(put("a.docx", word("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>")))
+        open("a.docx")
+        edit("a.docx", """{"do":"insert","after":1,"text":"A"}""", """{"do":"insert","after":1,"text":"B\nC"}""", """{"do":"insert","before":2,"text":"D"}""", """{"do":"insert","after":1,"text":"E"}""")
+        assertEquals(listOf("one", "A", "B", "C", "E", "D", "two"), Regex("<w:t[^>]*>([^<]*)").findAll(part("a.docx", "word/document.xml")).map { it.groupValues[1] }.toList())
+    }
+
+    @Test fun `tables go with their last words, and cells never end in one`() {
+        fun p(text: String) = "<w:p><w:r><w:t>$text</w:t></w:r></w:p>"
+        val table = "<w:tbl><w:tr><w:tc>${p("in")}</w:tc><w:tc>${p("side")}</w:tc></w:tr></w:tbl>"
+        files.add(put("a.docx", word(p("before") + table + p("after") + "<w:tbl><w:tr><w:tc>${p("top")}$table${p("last")}</w:tc></w:tr></w:tbl>")))
+        val last = number("a.docx", "last")
+        val before = number("a.docx", "before")
+        has(edit("a.docx", """{"do":"delete","at":$last}""", """{"do":"delete","at":$before,"to":${before + 2}}"""), "the table they were in")
+        assertEquals("<w:body>${p("after")}<w:tbl><w:tr><w:tc>${p("top")}$table<w:p/></w:tc></w:tr></w:tbl></w:body>", part("a.docx", "word/document.xml").substringAfter("mc=\"mc\">").substringBefore("</w:document>"))
+    }
+
+    @Test fun `pictures, notes and comments don't outlive what they were in`() {
+        assertTrue(parts("contract.docx").keys.any { "media/" in it })
+        val picture = number("contract.docx", "[picture]")
+        edit("contract.docx", """{"do":"delete","at":$picture}""")
+        assertFalse(parts("contract.docx").keys.any { "media/" in it })
+        files.add(put("a.docx", zip(
+            "[Content_Types].xml" to "<Types/>", "_rels/.rels" to "<Relationships><Relationship Id=\"a\" Type=\"x/officeDocument\" Target=\"word/document.xml\"/></Relationships>",
+            "word/document.xml" to "<w:document><w:body><w:p><w:r><w:t>one</w:t><w:footnoteReference w:id=\"2\"/><w:commentReference w:id=\"0\"/></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p></w:body></w:document>",
+            "word/_rels/document.xml.rels" to "<Relationships><Relationship Id=\"r1\" Type=\"x/footnotes\" Target=\"footnotes.xml\"/><Relationship Id=\"r2\" Type=\"x/comments\" Target=\"comments.xml\"/></Relationships>",
+            "word/footnotes.xml" to "<w:footnotes><w:footnote w:id=\"2\"><w:p><w:r><w:t>secret</w:t></w:r></w:p></w:footnote><w:footnote w:id=\"3\"><w:p><w:r><w:t>stays</w:t></w:r></w:p></w:footnote></w:footnotes>",
+            "word/comments.xml" to "<w:comments><w:comment w:id=\"0\"><w:p><w:r><w:t>secret</w:t></w:r></w:p></w:comment></w:comments>",
+        )))
+        open("a.docx")
+        edit("a.docx", """{"do":"delete","at":1}""")
+        assertFalse(parts("a.docx").values.any { "secret" in it.decodeToString() })
+        has(part("a.docx", "word/footnotes.xml"), "stays")
+    }
+
     // Excel
+
+    /** A workbook with these sheets, by name, and other parts. */
+    private fun book(vararg sheets: Pair<String, String>, more: List<Pair<String, String>> = emptyList(), rels: String = "") = zip(
+        "[Content_Types].xml" to "<Types/>", "xl/workbook.xml" to "<workbook><sheets>${sheets.indices.joinToString("") { "<sheet name=\"${sheets[it].first}\" sheetId=\"${it + 1}\" r:id=\"r$it\"/>" }}</sheets></workbook>",
+        "xl/_rels/workbook.xml.rels" to "<Relationships>${sheets.indices.joinToString("") { "<Relationship Id=\"r$it\" Type=\"x/worksheet\" Target=\"worksheets/s$it.xml\"/>" }}<Relationship Id=\"st\" Type=\"x/styles\" Target=\"styles.xml\"/>$rels</Relationships>",
+        "xl/styles.xml" to "<styleSheet><cellXfs><xf/></cellXfs></styleSheet>", *sheets.mapIndexed { i, it -> "xl/worksheets/s$i.xml" to "<worksheet>${it.second}</worksheet>" }.toTypedArray(), *more.toTypedArray(),
+    )
+
+    @Test fun `rules go on counting from their first cell`() {
+        fun rules(at: String, formula: String) = "<conditionalFormatting sqref=\"$at\"><cfRule><formula>$formula</formula></cfRule></conditionalFormatting>"
+        fun after(formula: String, edit: String, at: String = "A2:D9"): String {
+            val name = "r${store.size}.xlsx"
+            files.add(put(name, book("S" to "<sheetData/>${rules(at, formula)}", "T" to "<sheetData/>")))
+            edit(name, edit)
+            return Regex("sqref=\"([^\"]*)\".*<formula>(.*)</formula>").find(part(name, "xl/worksheets/s0.xml"))!!.let { it.groupValues[1] + " " + it.groupValues[2] }
+        }
+        fun rows(at: Int) = """{"do":"delete_rows","sheet":"S","at":$at}"""
+        assertEquals("A2:D8 \$D2&gt;100".replace("&gt;", ">"), after("\$D2&gt;100", rows(2)).replace("&gt;", ">"))
+        assertEquals("A2:D8 A2=A1", after("A2=A1", rows(2)))
+        assertEquals("A2:D8 A2=A3", after("A2=A3", rows(3)))
+        assertEquals("A2:D8 A2=\$F\$19", after("A2=\$F\$20", rows(2)))
+        assertEquals("A2:D8 A2=T!A3", after("A2=T!A2", rows(2)))
+        assertEquals("A3:D7 A3=1", after("A4=1", """{"do":"delete_rows","sheet":"S","at":3,"to":5}""", "A4:D10"))
+        assertEquals("A2:D10 A2=A3", after("A2=A3", """{"do":"insert_rows","sheet":"S","after":2}"""))
+        assertEquals("A3:D10 A3=A4", after("A2=A3", """{"do":"insert_rows","sheet":"S","after":0}"""))
+        assertEquals("A2:C9 A2=1", after("A2=1", """{"do":"delete_columns","sheet":"S","at":"A"}"""))
+    }
+
+    @Test fun `totals over several sheets aren't left wrong`() {
+        val cell = "<sheetData><row r=\"5\"><c r=\"B5\"><v>1</v></c></row></sheetData>"
+        fun sum(range: String) = "<sheetData><row r=\"1\"><c r=\"A1\"><f>SUM($range!B5)</f></c></row></sheetData>"
+        files.add(put("q.xlsx", book("Jan" to cell, "Feb" to cell, "Mar" to cell, "Apr" to cell, "Sum" to sum("Jan:Mar"))))
+        has(refused("q.xlsx", """{"do":"insert_rows","sheet":"Feb","after":2}"""), "several sheets")
+        edit("q.xlsx", """{"do":"insert_rows","sheet":"Feb","after":7}""", """{"do":"insert_rows","sheet":"Apr","after":2}""")
+        has(part("q.xlsx", "xl/worksheets/s4.xml"), "SUM(Jan:Mar!B5)")
+    }
+
+    @Test fun `columns formulas go by name don't disappear`() {
+        has(refused("budget.xlsx", """{"do":"delete_columns","sheet":"People list","at":"C"}"""), "column \"Pay\"")
+        has(refused("budget.xlsx", """{"do":"set","sheet":"Summary","cell":"F9","value":"=ROWS(People)"}""", """{"do":"delete_rows","sheet":"People list","at":1,"to":3}"""), "name of the table People")
+        edit("budget.xlsx", """{"do":"delete_columns","sheet":"People list","at":"B"}""")
+        assertTrue(goesBy("SUM(People[[#This Row],[Pay]])", "People", "Pay") && goesBy("SUM(people[pay])", "People", "Pay") && goesBy("ROWS(People)", "People", null) && goesBy("[@Pay]*2", "People", "Pay") && goesBy("T[a'#b]", "T", "a#b"))
+        assertFalse(goesBy("SUM(Other[Pay])", "People", "Pay") || goesBy("\"People[Pay]\"", "People", "Pay") || goesBy("SUM(People[Name])", "People", "Pay"))
+    }
+
+    @Test fun `filters and controls follow their cells`() {
+        val more = listOf(
+            "xl/worksheets/_rels/s0.xml.rels" to "<Relationships><Relationship Id=\"c\" Type=\"x/ctrlProp\" Target=\"../ctrlProps/ctrlProp1.xml\"/><Relationship Id=\"v\" Type=\"x/vmlDrawing\" Target=\"../drawings/v.vml\"/></Relationships>",
+            "xl/ctrlProps/ctrlProp1.xml" to "<formControlPr fmlaLink=\"\$C\$5\" fmlaRange='&apos;S&apos;!\$C\$6:\$C\$8'/>", "xl/drawings/v.vml" to "<xml><x:FmlaLink>\$C\$5</x:FmlaLink></xml>",
+        )
+        files.add(put("f.xlsx", book("S" to "<sheetData/><autoFilter ref=\"A1:E9\"><filterColumn colId=\"1\"/><filterColumn colId=\"3\"/></autoFilter>", more = more)))
+        edit("f.xlsx", """{"do":"delete_columns","at":"B"}""", """{"do":"insert_rows","after":2}""")
+        has(part("f.xlsx", "xl/worksheets/s0.xml"), "<autoFilter ref=\"A1:D10\"><filterColumn colId=\"2\"/></autoFilter>")
+        has(part("f.xlsx", "xl/ctrlProps/ctrlProp1.xml"), "fmlaLink=\"\$B\$6\"", "fmlaRange=\"'S'!\$B\$7:\$B\$9\"")
+        has(part("f.xlsx", "xl/drawings/v.vml"), "<x:FmlaLink>\$B\$6<")
+    }
+
+    @Test fun `formulas are stored the way Excel needs them`() {
+        assertEquals("_xlfn.STDEV.S(B2:B9)+_xlfn.FORECAST.LINEAR(1,A1:A2,B1:B2)+SUM(A1)", storedFormula("stdev.s(B2:B9)+FORECAST.LINEAR(1,A1:A2,B1:B2)+SUM(A1)"))
+        assertNull(storedFormula("TAKE(A1:A9,2)"))
+        for (one in listOf("SUM(B2:B9)*2", "SUMPRODUCT((A2:A9=\"x\")*B2:B9)", "VLOOKUP(A1,B:C,2,FALSE)", "COUNTIF(A1:A9,\">5\")", "SUM(B2:B9)/COUNT(B2:B9)", "INDEX(B:B,MATCH(A1,A:A,0))", "[@Pay]*2", "T[[#This Row],[Pay]]*2", "SUM(LARGE(A1:A9,{1,2}))", "IF(SUM(A1:A9)>5,1,2)", "A1*'My sheet'!B2", "ROW(A1)")) assertEquals(one, Answers.ONE, answers(one))
+        for (from in listOf("SUM(B2:B9*C2:C9)", "MAX(IF(A2:A9=\"x\",B2:B9))", "SUM(LEN(A1:A9))", "SUM(1/COUNTIF(A2:A9,A2:A9))", "SUM(People[Pay]*People[Qty])", "SUM((B2:B9)*2)", "INDEX(C:C,MATCH(1,(A:A=\"x\")*(B:B=1),0))", "SUM('My sheet'!A1:A3*2)", "SUM(TRANSPOSE(A1:A3))", "SUMPRODUCT(IF(A1:A3>1,1,0))")) assertEquals(from, Answers.FROM_MANY, answers(from))
+        for (many in listOf("B2:B9*2", "IF(A2:A9=\"x\",1,0)", "A1:A9", "(A1:A9)", "LEN(A1:A9)", "TRANSPOSE(A1:B2)", "COUNTIF(A:A,B2:B9)", "People[Pay]")) assertEquals(many, Answers.MANY, answers(many))
+        edit("budget.xlsx", """{"do":"set","sheet":"Summary","cell":"F9","value":"=SUM(B1:B2*B1:B2)"}""")
+        has(part("budget.xlsx", "xl/worksheets/sheet2.xml"), "<f t=\"array\" ref=\"F9\">SUM(B1:B2*B1:B2)</f>")
+        has(refused("budget.xlsx", """{"do":"set","sheet":"Summary","cell":"F9","value":"=B1:B2*2"}"""), "fill several")
+    }
+
+    @Test fun `only number formats Excel knows`() {
+        for (good in listOf("0.000", "#,##0.00;[Red]-#,##0.00", "\"$\"#,##0.00", "yyyy\\-mm\\-dd hh:mm", "d mmm yyyy", "h:mm AM/PM", "[h]:mm:ss", "mm:ss.0", "0.00E+00", "# ?/?", "0 \"units\"", "General", "@", "[\$-C09]d/mm/yyyy", "[>=100]0;0.0", "0.0%", "_-* #,##0_-", ";;;", "[Magenta]0")) assertTrue(good, isNumberFormat(good))
+        for (bad in listOf("integer", "decimal", "accounting", "0 units", "\"open", "[what]0", "0\\", "0;0;0;0;0", "days", "yyyy0")) assertFalse(bad, isNumberFormat(bad))
+        has(refused("budget.xlsx", """{"do":"format","sheet":"Budget","cells":"C4:C5","number":"integer"}"""), "currency")
+    }
+
+    @Test fun `a table that went is gone for the edits after it, and null leaves cells alone`() {
+        edit("budget.xlsx", """{"do":"set","sheet":"People list","cell":"E1","value":""}""", """{"do":"delete_rows","sheet":"People list","at":1,"to":3}""", """{"do":"set","sheet":"People list","cell":"A1","value":"=1+1"}""", """{"do":"delete_rows","sheet":"People list","at":1}""")
+        assertFalse(parts("budget.xlsx").keys.any { "tables/" in it })
+        has(refused("budget.xlsx", """{"do":"set","sheet":"Budget","cell":"B4","value":null}"""), "leaves a cell as it is")
+    }
+
+    @Test fun `texts no cell has any more are out of the file`() {
+        val sheet = "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>2</v></c><c r=\"B2\" t=\"s\"><v>1</v></c></row></sheetData>"
+        files.add(put("t.xlsx", book("S" to sheet, "T" to "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>3</v></c></row></sheetData>", rels = "<Relationship Id=\"ss\" Type=\"x/sharedStrings\" Target=\"sharedStrings.xml\"/>",
+            more = listOf("xl/sharedStrings.xml" to "<sst>${listOf("secret one", "kept", "secret two", "other").joinToString("") { "<si><t>$it</t></si>" }}</sst>"))))
+        edit("t.xlsx", """{"do":"set","sheet":"S","cell":"A1","value":"new"}""", """{"do":"delete_rows","sheet":"S","at":2}""")
+        assertEquals("<sst><si><t/></si><si><t>kept</t></si><si><t/></si><si><t>other</t></si></sst>", part("t.xlsx", "xl/sharedStrings.xml").substringAfter("?>\n"))
+        assertEquals("[Sheet: S]\nA1: new | B1: kept\n\n[Sheet: T]\nA1: other", documentText("t.xlsx", files.bytes("t.xlsx")!!, null))
+    }
 
     @Test fun `a new row in a list moves what's below and every total takes it in`() {
         val said = edit("budget.xlsx", """{"do":"insert_rows","sheet":"Budget","after":7,"rows":[["Paint",3,"$20.00"],["Tape",2,5]]}""")
@@ -262,13 +414,28 @@ class EditToolsTest {
         edit("deck.pptx", """{"do":"rewrite","at":$brisbane,"text":"Mostly on the Gold Coast"}""", """{"do":"insert","after":$brisbane,"text":"And Cairns"}""", """{"do":"insert_row","after":$south,"cells":["West","30"]}""",
             """{"do":"add_slide","like":2,"after":3,"texts":["Next steps","Hire two people\nIn July\nOpen Cairns\nTell the board"]}""", """{"do":"add_slide","like":3,"texts":["More numbers"]}""", """{"do":"move_slide","slide":2,"after":3}""", """{"do":"replace","find":"Acme","with":"Apex","all":true}""")
         val text = documentText("d.pptx", files.bytes("deck.pptx")!!, null)!!
-        has(text, "[Slide 1]\nApex review", "[Slide 2]\nNumbers\nRegion\nSales\nNorth\n10\nSouth\n20\nWest\n30", "[Slide 3]\nResults\nSales up 12%\nMostly on the Gold Coast\nAnd Cairns\nCosts flat\n[Notes]\nSay thanks to Apex", "[Slide 4]\nMore numbers", "[Slide 5]\nNext steps\nHire two people\nIn July\nOpen Cairns\nTell the board")
+        has(text, "[Slide 1]\nApex review", "[Slide 2]\nNumbers\nRegion\nSales\nNorth\n10\nSouth\n20\nWest\n30", "[Slide 5]\nResults\nSales up 12%\nMostly on the Gold Coast\nAnd Cairns\nCosts flat\n[Notes]\nSay thanks to Apex", "[Slide 4]\nMore numbers", "[Slide 3]\nNext steps\nHire two people\nIn July\nOpen Cairns\nTell the board")
         val parts = parts("deck.pptx")
         assertEquals(2, parts.keys.count { Regex("ppt/charts/chart[^/]*\\.xml").matches(it) })
         assertEquals(2, Regex("C00000[^/]*/></a:solidFill></a:rPr><a:t>(Mostly on the Gold Coast|And Cairns)").findAll(parts.getValue("ppt/slides/slide2.xml").decodeToString()).count())
-        edit("deck.pptx", """{"do":"delete_slide","slide":3}""")
+        edit("deck.pptx", """{"do":"delete_slide","slide":5}""")
         assertFalse("Gold Coast" in documentText("d.pptx", files.bytes("deck.pptx")!!, null)!!)
         assertFalse("ppt/slides/slide2.xml" in parts("deck.pptx"))
+    }
+
+    @Test fun `slides that go take what only they had, and sections follow`() {
+        edit("deck.pptx", """{"do":"delete_slide","slide":3}""")
+        assertFalse(parts("deck.pptx").keys.any { "charts/" in it || "embeddings/" in it || "media/" in it })
+        assertTrue(parts("deck.pptx").keys.any { "slideLayouts/" in it })
+        fun slide(n: Int) = "ppt/slides/slide$n.xml" to "<p:sld><p:cSld><p:spTree/></p:cSld></p:sld>"
+        files.add(put("s.pptx", zip(
+            "[Content_Types].xml" to "<Types/>", "ppt/presentation.xml" to "<p:presentation><p:sldIdLst>${(1..4).joinToString("") { "<p:sldId id=\"${255 + it}\" r:id=\"r$it\"/>" }}</p:sldIdLst><p:extLst><p:ext><p14:sectionLst><p14:section name=\"A\"><p14:sldIdLst><p14:sldId id=\"256\"/><p14:sldId id=\"257\"/></p14:sldIdLst></p14:section><p14:section name=\"B\"><p14:sldIdLst><p14:sldId id=\"258\"/><p14:sldId id=\"259\"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>",
+            "ppt/_rels/presentation.xml.rels" to "<Relationships>${(1..4).joinToString("") { "<Relationship Id=\"r$it\" Type=\"x/slide\" Target=\"slides/slide$it.xml\"/>" }}</Relationships>", slide(1), slide(2), slide(3), slide(4),
+        )))
+        fun ids(tag: String) = Regex("<$tag:sldId [^>]*?id=\"(\\d+)\"").findAll(part("s.pptx", "ppt/presentation.xml")).map { it.groupValues[1].toInt() - 255 }.toList()
+        edit("s.pptx", """{"do":"move_slide","slide":4,"after":1}""", """{"do":"add_slide","like":3,"after":1}""", """{"do":"move_slide","slide":2,"after":0}""")
+        assertEquals(listOf(2, 1, 4, 5, 3), ids("p"))
+        assertEquals(ids("p"), ids("p14"))
     }
 
     // PDF
@@ -290,6 +457,63 @@ class EditToolsTest {
         assertEquals(listOf(1, 2, 3, 7, 5, 4), pageNumbers("1-3, 7, 5-4", 7))
     }
 
+    @Test fun `pages taken out are gone, with all that led to them`() {
+        fun made(words: List<String>) = PDDocument().use { file ->
+            val form = PDAcroForm(file).also { file.documentCatalog.acroForm = it; it.defaultResources = PDResources() }
+            val outline = PDDocumentOutline().also { file.documentCatalog.documentOutline = it }
+            words.forEach { word ->
+                val page = PDPage().also(file::addPage)
+                PDPageContentStream(file, page, PDPageContentStream.AppendMode.OVERWRITE, false).use { it.beginText(); it.setFont(PDType1Font(Standard14Fonts.FontName.HELVETICA), 12f); it.newLineAtOffset(50f, 500f); it.showText(word); it.endText() }
+                outline.addLast(PDOutlineItem().apply { title = "About $word"; destination = PDPageFitDestination().also { it.page = page } })
+                val field = PDTextField(form).apply { partialName = "field_$word"; cosObject.setString(COSName.V, "answer $word") }
+                field.widgets.single().let { it.rectangle = PDRectangle(50f, 400f, 100f, 20f); it.page = page; page.annotations.add(it) }
+                form.fields.add(field)
+            }
+            // The first page leads to the last.
+            file.getPage(0).annotations.add(PDAnnotationLink().apply { rectangle = PDRectangle(1f, 1f, 9f, 9f); destination = PDPageFitDestination().also { it.page = file.getPage(words.size - 1) } })
+            file.documentCatalog.cosObject.setItem(COSName.STRUCT_TREE_ROOT, COSDictionary().apply { setString(COSName.ALT, "spoken ${words.last()}"); setItem(COSName.PG, file.getPage(words.size - 1)) })
+            ByteArrayOutputStream().also { file.save(it, CompressParameters.NO_COMPRESSION) }.toByteArray()
+        }
+        /** All text in the file, however it's packed. */
+        fun all(bytes: ByteArray) = Loader.loadPDF(bytes).use { file ->
+            val streams = file.document.xrefTable.keys.toList().mapNotNull { file.document.getObjectFromPool(it).`object` as? COSStream }.joinToString("\n") { it.createInputStream().readBytes().toString(Charsets.ISO_8859_1) }
+            streams + ByteArrayOutputStream().also { file.save(it, CompressParameters.NO_COMPRESSION) }.toByteArray().toString(Charsets.ISO_8859_1)
+        }
+        files.add(put("a.pdf", made(listOf("open", "secret"))))
+        has(all(files.bytes("a.pdf")!!), "(secret)", "answer secret", "spoken secret", "About secret")
+        val cut = use("edit_pdf", """{"file_name":"a.pdf","pages":[{"pages":"1"}],"save_as":"cut"}""")
+        assertFalse(cut.text, cut.failed)
+        has(cut.text, "1 page", "gone from it for good")
+        all(cut.files.single().bytes).let { has(it, "(open)", "answer open", "About open"); assertFalse(it, "secret" in it) }
+        assertEquals(listOf("field_open"), PdfBox.fields(cut.files.single().bytes).map { it.name })
+
+        files.add(put("b.pdf", made(listOf("plain", "hidden"))))
+        val joined = use("edit_pdf", """{"file_name":"a.pdf","pages":[{"pages":"1"},{"file":"b.pdf","pages":"1"}],"save_as":"joined"}""")
+        assertFalse(joined.text, joined.failed)
+        all(joined.files.single().bytes).let { has(it, "(open)", "(plain)"); assertFalse(it, "secret" in it || "hidden" in it) }
+        assertEquals(2, PdfBox.count(joined.files.single().bytes))
+        // Within what's kept, links still lead somewhere.
+        val both = use("edit_pdf", """{"file_name":"a.pdf","pages":[{"pages":"all"},{"file":"b.pdf","pages":"all"}],"save_as":"both"}""").files.single().bytes
+        Loader.loadPDF(both).use { file -> assertEquals(1, file.pages.indexOf(((file.getPage(0).annotations.first { it is PDAnnotationLink } as PDAnnotationLink).destination as PDPageFitDestination).page)) }
+    }
+
+    @Test fun `boxes to tick take clear answers only`() {
+        assertEquals(listOf("Yes", "Yes", "Off", "Off", null), listOf("yes", "Checked", "no", "", "maybe").map { tickFor(it, listOf("Yes")) })
+        assertEquals(listOf("No", "Yes", "Off", null), listOf("no", "YES", "off", "true").map { tickFor(it, listOf("Yes", "No")) })
+        has(use("edit_pdf", """{"file_name":"form.pdf","fields":{"agree":"maybe"}}""").text, "yes or no")
+        assertEquals("yes", PdfBox.fields(use("edit_pdf", """{"file_name":"form.pdf","fields":{"agree":"ticked"}}""").files.single().bytes).first { it.name == "agree" }.value)
+    }
+
+    @Test fun `two files with one name are both joined`() {
+        val folder = Files.createTempDirectory("edit").toFile()
+        File(folder, "form.pdf").writeBytes(use("edit_pdf", """{"file_name":"form.pdf","pages":[{"pages":"3"}],"save_as":"x"}""").files.single().bytes)
+        tools = editTools(PdfBox, files, { put(it.name, it.bytes) }, Spots(listOf(Mount("Work", folder.path, "k", false, LocalFiles(folder), folder)), true))
+        val joined = use("edit_pdf", """{"path":"Work/form.pdf","pages":[{"pages":"all"},{"file":"form.pdf","pages":"1"},{"file":"Work/form.pdf","pages":"1"}],"save_as":"y"}""")
+        assertFalse(joined.text, joined.failed)
+        val text = PdfBox.text(joined.files.single().bytes, 9)
+        has(text[0], "page 3"); has(text[1], "Application form"); has(text[2], "page 3")
+    }
+
     // Folders
 
     @Test fun `a file in a folder is changed where it is, with the old one kept in the chat`() {
@@ -297,21 +521,33 @@ class EditToolsTest {
         val file = File(folder, "budget.xlsx").apply { writeBytes(files.bytes("budget.xlsx")!!) }
         val old = file.readBytes()
         fun mount(readOnly: Boolean) = Spots(listOf(Mount("Work", folder.path, "k", readOnly, LocalFiles(folder), folder)), true)
-        tools = editTools(PdfBox, files, mount(false))
+        tools = editTools(PdfBox, files, { put(it.name, it.bytes) }, mount(false))
         val tool = tools.first { it.name == "edit_spreadsheet" }
         val call = """{"path":"Work/budget.xlsx","edits":[{"do":"set","sheet":"Budget","cell":"B4","value":7}]}"""
         assertTrue(tool.asks && !tool.known(parse(call) as JsonObject) && tool.known(parse("""{"file_name":"budget.xlsx"}""") as JsonObject))
         assertEquals(folder.path, tool.about(parse(call) as JsonObject))
         val result = use("edit_spreadsheet", call)
         assertFalse(result.text, result.failed)
-        assertEquals("budget (before).xlsx", result.files.single().name)
-        assertTrue(result.files.single().bytes.contentEquals(old))
+        assertEquals("budget (before).xlsx", result.kept.single().name)
+        assertTrue(files.bytes("budget (before).xlsx")!!.contentEquals(old))
         has(documentText("b", file.readBytes(), null)!!, "B4: 7")
-        assertTrue(use("edit_spreadsheet", call).files.isEmpty())
+        assertTrue(use("edit_spreadsheet", call).kept.isEmpty())
+        // Another name asks for a copy, which changes nothing in the folder.
+        val now = file.readBytes()
+        val copy = call.dropLast(1) + ""","save_as":"Copy"}"""
+        assertTrue(tool.known(parse(copy) as JsonObject))
+        assertEquals("Copy.xlsx", use("edit_spreadsheet", copy).files.single().name)
+        assertTrue(file.readBytes().contentEquals(now))
+        // No room for the old one, no change.
+        tools = editTools(PdfBox, files, { throw java.io.IOException("full") }, mount(false))
+        val stuck = use("edit_spreadsheet", call)
+        assertTrue(stuck.failed && "Nothing was changed" in stuck.text && file.readBytes().contentEquals(now))
+        tools = editTools(PdfBox, files, { put(it.name, it.bytes) }, mount(false))
+        use("edit_spreadsheet", call)
         // Someone else saves it meanwhile.
         file.writeBytes(old)
         has(use("edit_spreadsheet", call).text, "changed since you opened it")
-        tools = editTools(PdfBox, files, mount(true))
+        tools = editTools(PdfBox, files, { put(it.name, it.bytes) }, mount(true))
         assertTrue(tools.first { it.name == "edit_spreadsheet" }.known(parse(call) as JsonObject))
         assertEquals("budget.xlsx", use("edit_spreadsheet", call).files.single().name)
         assertTrue(file.readBytes().contentEquals(old))
@@ -323,9 +559,9 @@ class EditToolsTest {
     }
 
     @Test fun `only there when there's something to change, and clear about old files`() {
-        assertTrue(editTools(PdfBox, ChatFiles(emptyList()) { null }, null).isEmpty())
+        assertTrue(editTools(PdfBox, ChatFiles(emptyList()) { null }, { error("") }, null).isEmpty())
         val one = ChatFiles(listOf(Attachment("1", "a.PPTX", "", 1, AttachmentKind.FILE))) { null }
-        assertEquals(listOf("open_document", "edit_document"), editTools(PdfBox, one, null).map { it.name })
+        assertEquals(listOf("open_document", "edit_document"), editTools(PdfBox, one, { error("") }, null).map { it.name })
         files.add(put("old.doc", byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0, 0, 0, 0, 0)))
         has(use("open_document", """{"file_name":"old.doc"}""").text, "before 2007")
         assertTrue(use("edit_document", """{"file_name":"form.pdf","edits":[{"do":"replace"}]}""").text.contains("Use edit_spreadsheet or edit_pdf"))

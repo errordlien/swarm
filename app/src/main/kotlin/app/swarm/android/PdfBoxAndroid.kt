@@ -6,13 +6,20 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import app.swarm.core.ChatException
+import app.swarm.core.MAX_FIELDS
 import app.swarm.core.PdfCanvas
 import app.swarm.core.PdfField
 import app.swarm.core.PdfFont
 import app.swarm.core.PdfPick
 import app.swarm.core.PdfTools
 import app.swarm.core.readPages
+import app.swarm.core.tickFor
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSBase
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSNull
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -24,6 +31,9 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDButton
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDChoice
@@ -32,6 +42,9 @@ import com.tom_roush.pdfbox.pdmodel.interactive.form.PDRadioButton
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.io.File
 
 /** PDFs on Android, with the Android edition of PDFBox. Core has the same for computers: keep the two alike. */
@@ -84,15 +97,20 @@ class PdfBoxAndroid(private val context: Context) : PdfTools {
     override fun count(bytes: ByteArray): Int = ready.let { PDDocument.load(bytes) }.use { it.numberOfPages }
 
     override fun fields(bytes: ByteArray): List<PdfField> = ready.let { PDDocument.load(bytes) }.use { file ->
-        file.documentCatalog.acroForm?.fieldTree?.asSequence()?.filter { it is PDTextField || it is PDButton && it !is PDPushButton || it is PDChoice }?.take(500)?.map { field ->
+        file.documentCatalog.acroForm?.fieldTree?.asSequence()?.filter { it is PDTextField || it is PDButton && it !is PDPushButton || it is PDChoice }?.take(MAX_FIELDS)?.map { field ->
             val options = when (field) {
-                is PDCheckBox -> listOf("yes", "no")
+                is PDCheckBox -> field.onValues.toList().let { if (it.size > 1) it + "off" else listOf("yes", "no") }
                 is PDRadioButton -> field.exportValues.ifEmpty { field.onValues.toList() }
                 is PDChoice -> field.options
                 else -> emptyList()
             }
-            PdfField(field.fullyQualifiedName, field.alternateFieldName.orEmpty(), if (field is PDCheckBox) (if (field.isChecked) "yes" else "no") else if (field is PDChoice) field.value.joinToString() else field.valueAsString.orEmpty(), options, field.isReadOnly)
+            PdfField(field.fullyQualifiedName, field.alternateFieldName.orEmpty(), if (field is PDCheckBox) state(field) else if (field is PDChoice) field.value.joinToString() else field.valueAsString.orEmpty(), options, field.isReadOnly)
         }?.toList().orEmpty()
+    }
+
+    private fun state(box: PDCheckBox): String {
+        val now = box.value.let { v -> v.toIntOrNull()?.let(box.exportValues::getOrNull) ?: v }
+        return if (box.onValues.size > 1) now.replace("Off", "off") else if (now == "Off" || now.isEmpty()) "no" else "yes"
     }
 
     override fun fill(bytes: ByteArray, values: Map<String, String>): ByteArray = change(bytes) { file ->
@@ -105,7 +123,7 @@ class PdfBoxAndroid(private val context: Context) : PdfTools {
             if (field.isReadOnly) throw ChatException("The field \"$name\" can't be changed.")
             try {
                 when (field) {
-                    is PDCheckBox -> if (value.trim().lowercase() in setOf("yes", "true", "on", "x", "1", field.onValue.lowercase())) field.check() else field.unCheck()
+                    is PDCheckBox -> field.setValue(tickFor(value, field.onValues.toList()) ?: throw ChatException("\"$value\" isn't an answer for \"$name\". Use ${if (field.onValues.size > 1) field.onValues.joinToString() + " or off" else "yes or no"}."))
                     else -> field.setValue(value)
                 }
             } catch (e: IllegalArgumentException) {
@@ -122,8 +140,11 @@ class PdfBoxAndroid(private val context: Context) : PdfTools {
             // Within one file, so its form and bookmarks stay.
             val all = (0 until file.numberOfPages).map(file::getPage)
             all.forEach { it.settle() }
+            val picked = pages.mapTo(HashSet()) { it.page }
+            val gone = all.filterIndexed { i, _ -> i !in picked }
             repeat(all.size) { file.removePage(0) }
             pages.forEach { pick -> file.addPage(all[pick.page].also { it.rotation = Math.floorMod(it.rotation + pick.turn, 360) }) }
+            if (gone.isNotEmpty()) forget(file, gone.map { it.cosObject })
             saved(file)
         }
         val open = mutableListOf<PDDocument>()
@@ -134,11 +155,87 @@ class PdfBoxAndroid(private val context: Context) : PdfTools {
                     val old = open[pick.file].getPage(pick.page)
                     new.importPage(old).also { it.resources = old.resources; it.rotation = Math.floorMod(old.rotation + pick.turn, 360) }
                 }
+                // Links and forms lead back to the files they came from, all of whose pages would come along.
+                val places = IdentityHashMap<COSBase, COSBase?>()
+                open.forEach { old -> for (page in old.pages) places[page.cosObject] = null }
+                pages.forEachIndexed { i, pick -> open[pick.file].getPage(pick.page).cosObject.let { if (places[it] == null) places[it] = new.getPage(i).cosObject } }
+                new.pages.forEach { page ->
+                    page.cosObject.removeItem(COSName.getPDFName("B"))
+                    boxes(page.cosObject).forEach { if (it.getNameAsString(COSName.SUBTYPE) == "Widget") it.removeItem(COSName.PARENT) }
+                }
+                repoint(new, places)
                 saved(new)
             }
         } finally {
             open.forEach { it.close() }
         }
+    }
+
+    /** What's on top of a page: links, notes and the boxes of a form. */
+    private fun boxes(page: COSDictionary): List<COSDictionary> = (page.getDictionaryObject(COSName.ANNOTS) as? COSArray).dictionaries()
+    private fun COSArray?.dictionaries(): List<COSDictionary> = if (this == null) emptyList() else (0 until size()).mapNotNull { getObject(it) as? COSDictionary }
+
+    /** Everything in [file] that names a page in [places] names what's there for it instead, or nothing. What nothing names isn't saved. */
+    private fun repoint(file: PDDocument, places: Map<COSBase, COSBase?>) {
+        val seen = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
+        val next = ArrayDeque<COSBase>().apply { add(file.document.trailer) }
+        fun visit(it: COSBase?) { if ((it is COSDictionary || it is COSArray) && seen.add(it)) next += it }
+        while (next.isNotEmpty()) when (val at = next.removeLast()) {
+            is COSDictionary -> for (key in at.keySet().toList()) at.getDictionaryObject(key).let { if (it != null && it in places) { val new = places[it]; if (new == null) at.removeItem(key) else at.setItem(key, new) } else visit(it) }
+            is COSArray -> for (i in 0 until at.size()) at.getObject(i).let { if (it != null && it in places) at.set(i, places[it] ?: COSNull.NULL) else visit(it) }
+        }
+    }
+
+    /** Leaves nothing of the pages that are [gone]: people take pages out so others won't see them. */
+    private fun forget(file: PDDocument, gone: List<COSDictionary>) {
+        val pages = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>()).also { it += gone }
+        val catalog = file.documentCatalog
+        // For screen readers: it says what's on every page, again.
+        catalog.cosObject.removeItem(COSName.STRUCT_TREE_ROOT)
+        catalog.cosObject.removeItem(COSName.getPDFName("MarkInfo"))
+        catalog.cosObject.removeItem(COSName.getPDFName("Threads"))
+
+        val outline = catalog.documentOutline
+        if (outline != null) {
+            val seen = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
+            fun copy(from: PDOutlineNode, deep: Int): List<PDOutlineItem> = buildList {
+                var item = from.firstChild
+                while (item != null && deep < 100 && seen.add(item.cosObject)) {
+                    val under = copy(item, deep + 1)
+                    val page = try { item.findDestinationPage(file)?.cosObject } catch (_: IOException) { null } catch (_: RuntimeException) { null }
+                    val lost = page != null && page in pages
+                    if (!lost || under.isNotEmpty()) add(PDOutlineItem().also { new ->
+                        (listOf("Title", "C", "F") + if (lost) emptyList() else listOf("Dest", "A")).forEach { key -> item!!.cosObject.getItem(COSName.getPDFName(key))?.let { new.cosObject.setItem(COSName.getPDFName(key), it) } }
+                        under.forEach(new::addLast)
+                    })
+                    item = item.nextSibling
+                }
+            }
+            val left = copy(outline, 0)
+            catalog.documentOutline = if (left.isEmpty()) null else PDDocumentOutline().also { new -> left.forEach(new::addLast) }
+        }
+
+        catalog.acroForm?.let { form ->
+            // The answers once more, in another shape.
+            if (form.hasXFA()) form.xfa = null
+            val widgets = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>()).also { all -> gone.forEach { all += boxes(it) } }
+            val seen = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
+            val lost = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
+            fun prune(all: COSArray, deep: Int) {
+                for (i in all.size() - 1 downTo 0) {
+                    val field = all.getObject(i) as? COSDictionary ?: continue
+                    if (!seen.add(field)) continue
+                    val kids = (field.getDictionaryObject(COSName.KIDS) as? COSArray)?.takeIf { it.size() > 0 }
+                    if (kids != null && deep < 100) prune(kids, deep + 1)
+                    val none = if (kids != null) kids.size() == 0 else field in widgets || field.getDictionaryObject(COSName.P).let { it != null && it in pages }
+                    if (none) { lost += field; all.remove(i) }
+                }
+            }
+            (form.cosObject.getDictionaryObject(COSName.FIELDS) as? COSArray)?.let { prune(it, 0) }
+            (form.cosObject.getDictionaryObject(COSName.getPDFName("CO")) as? COSArray)?.let { order -> for (i in order.size() - 1 downTo 0) if (order.getObject(i).let { it != null && it in lost }) order.remove(i) }
+        }
+        repoint(file, IdentityHashMap<COSBase, COSBase?>().also { all -> gone.forEach { page -> all[page] = null } })
+        gone.forEach { it.clear() }
     }
 
     override fun canvas(): PdfCanvas = ready.let { Canvas() }

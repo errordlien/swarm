@@ -2,6 +2,7 @@ package app.swarm.core
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -13,8 +14,9 @@ import java.util.concurrent.ConcurrentHashMap
  * Changes documents people already have, and keeps how they look. They're in
  * the chat, or in linked folders, where changing one asks first. Only there
  * when there's something for them to change, as they take a lot of explaining.
+ * [keep] stores a file for the chat.
  */
-internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<Tool> {
+internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Attachment, folders: Spots?): List<Tool> {
     fun chat(vararg endings: String) = files.list().any { it.name.substringAfterLast('.', "").lowercase() in endings }
     val words = folders != null || chat("docx", "docm", "dotx", "pptx", "pptm")
     val sheets = folders != null || chat("xlsx", "xlsm")
@@ -27,10 +29,11 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
 
     class Doc(val name: String, val key: String, val bytes: ByteArray, val spot: Spot? = null, val version: String? = null) {
         val mark = markOf(bytes)
-        /** Whether the file itself changes, and not a copy in the chat. */
-        val inPlace = spot != null && !spot.mount.readOnly
         val ending = name.substringAfterLast('.', "").lowercase()
     }
+
+    /** Whether the file itself would change, and not a copy in the chat. With another name it's a copy that was asked for. */
+    fun inPlace(spot: Spot?, args: JsonObject) = spot != null && !spot.mount.readOnly && args.text("save_as").isNullOrBlank()
 
     suspend fun find(args: JsonObject): Doc {
         val path = args.text("path")?.takeIf { it.isNotBlank() && folders != null }
@@ -61,13 +64,19 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
     /** Puts the changed file where it belongs, and says what was done. */
     suspend fun done(doc: Doc, args: JsonObject, bytes: ByteArray, said: String): ToolResult {
         val mime = MACROS[doc.ending] ?: documentKind(bytes)!!.mime
-        if (doc.inPlace) {
+        if (inPlace(doc.spot, args)) {
             val spot = doc.spot!!
+            // Nobody can undo this in Word, so they get what it was, and before it's gone.
+            val first = doc.key !in kept
+            val old = if (first) try {
+                withContext(Dispatchers.IO) { keep(MadeFile(doc.name.substringBeforeLast('.') + " (before)." + doc.ending, mime, doc.bytes)) }
+            } catch (e: IOException) {
+                throw ChatException("Nothing was changed, as the file as it is now couldn't be kept in the chat first: ${e.message ?: e::class.simpleName}", e)
+            } else null
             spot.mount.files.write(spot.path, bytes, doc.version)
             seen[doc.key] = markOf(bytes)
-            // Nobody can undo this in Word, so they get what it was.
-            val first = kept.add(doc.key)
-            return ToolResult("Changed ${spot.shown}.${if (first) " The person can get the file as it was before from the chat." else ""}\n$said", files = if (first) listOf(MadeFile(doc.name.substringBeforeLast('.') + " (before)." + doc.ending, mime, doc.bytes)) else emptyList())
+            kept += doc.key
+            return ToolResult("Changed ${spot.shown}.${if (first) " The person can get the file as it was before from the chat." else ""}\n$said", kept = listOfNotNull(old))
         }
         val name = args.text("save_as")?.takeIf { it.isNotBlank() }?.let { madeName(it, doc.ending) } ?: doc.name
         seen["\n${name.lowercase()}"] = markOf(bytes)
@@ -85,7 +94,7 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
         add("file_name" to "Name of a file in this chat")
         if (folders != null) add("path" to if (folders.named) "Instead of file_name, for a file in a linked folder: its path, starting with the folder's name" else "Instead of file_name, for a file in the working folder: its path")
     }
-    val saveAs = "save_as" to "Another name for the changed file. Optional."
+    val saveAs = "save_as" to "Another name for the changed file. Optional. A file in a folder then stays as it was, and the changed copy goes in the chat."
     fun strings(vararg fields: Pair<String, String>) = fields.joinToString(",\n") { (name, about) -> "${JsonPrimitive(name)}:{\"type\":\"string\",\"description\":${JsonPrimitive(about)}}" }
     fun tool(name: String, title: String, about: String, more: String, changes: Boolean, run: suspend (JsonObject) -> ToolResult): Tool {
         fun spot(args: JsonObject) = if (args.text("path").isNullOrBlank()) null else folders?.orNull(args.text("path"))
@@ -94,7 +103,7 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
             name, title, about, parse("{\"type\":\"object\",\"properties\":{$fields${if (more.isEmpty()) "" else ",\n$more"}},\"required\":[${if (folders == null) "\"file_name\"" else ""}]}") as JsonObject,
             asks = changes && folders != null, extra = true,
             // A copy in the chat changes nothing of theirs.
-            known = { args -> folders == null || args.text("path").isNullOrBlank() || spot(args)?.mount?.readOnly == true },
+            known = { args -> folders == null || args.text("path").isNullOrBlank() || spot(args).let { it != null && !inPlace(it, args) } },
             covers = { args -> spot(args)?.mount?.key.orEmpty() }, about = { args -> if (changes && folders?.named == true) spot(args)?.mount?.where else null },
         ) { args ->
             try { run(args) } catch (e: ChatException) { ToolResult(e.message!!, failed = true) } catch (e: IOException) { ToolResult("That didn't work: ${e.message ?: e::class.simpleName}", failed = true) }
@@ -119,7 +128,7 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
             }
             file.finish() to said + listOfNotNull(if (file.signed) "It was signed, and the signature no longer counts. Tell the person." else null)
         }
-        return done(doc, args, bytes, said.joinToString("\n")).also { if (kind != DocumentKind.SHEET) seen.remove(if (doc.inPlace) doc.key else "\n${it.files.first().name.lowercase()}") }
+        return done(doc, args, bytes, said.joinToString("\n")).also { if (kind != DocumentKind.SHEET) seen.remove(if (inPlace(doc.spot, args)) doc.key else "\n${it.files.first().name.lowercase()}") }
     }
 
     return listOfNotNull(
@@ -135,13 +144,13 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
                 when (kind) {
                     DocumentKind.WORD -> WordEdit(OfficePackage(doc.bytes)).show(from)
                     DocumentKind.SLIDES -> SlidesEdit(OfficePackage(doc.bytes)).show(from)
-                    DocumentKind.SHEET -> lines((if (from == 1) SheetsEdit(OfficePackage(doc.bytes)).about() + "\n\n" else ""), documentText(doc.name, doc.bytes, pdf)!!, from)
+                    DocumentKind.SHEET -> lines(SheetsEdit(OfficePackage(doc.bytes)).about() + "\n\n" + documentText(doc.name, doc.bytes, pdf)!!, from)
                     DocumentKind.PDF -> {
                         val fields = (pdf ?: throw ChatException("This device can't read PDFs.")).fields(doc.bytes)
-                        val form = if (fields.isEmpty()) "It has no form to fill in.\n\n" else fields.joinToString("\n", "Form fields:\n", "\n\n") { f ->
+                        val form = if (fields.isEmpty()) "It has no form to fill in.\n\n" else fields.joinToString("\n", "Form fields:\n", (if (fields.size >= MAX_FIELDS) "\n[Only the first $MAX_FIELDS are shown. Tell the person.]" else "") + "\n\n") { f ->
                             "- ${f.name}${if (f.about.isEmpty() || f.about == f.name) "" else " (${f.about.take(200)})"}: ${f.value.ifEmpty { "[empty]" }.take(300)}${if (f.options.isEmpty()) "" else ". One of: ${f.options.take(50).joinToString()}"}${if (f.locked) ". Can't be changed" else ""}"
                         }
-                        lines(if (from == 1) "${pdf.count(doc.bytes)} pages. $form" else "", documentText(doc.name, doc.bytes, pdf)!!, from)
+                        lines("${pdf.count(doc.bytes)} pages. $form" + documentText(doc.name, doc.bytes, pdf)!!, from)
                     }
                 }
             }
@@ -183,11 +192,17 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
             val fields = (args["fields"] as? JsonObject ?: args.text("fields")?.let(::parse) as? JsonObject)?.mapValues { (_, value) -> (value as? JsonPrimitive)?.contentOrNull.orEmpty() }.orEmpty()
             val picks = args.list("pages").filterIsInstance<JsonObject>()
             if (fields.isEmpty() && picks.isEmpty()) throw ChatException("There was nothing to change. Give fields or pages.")
+            // Two files can have one name, in the chat and in a folder.
             val others = LinkedHashMap<String, ByteArray>()
-            picks.mapNotNull { it.text("file") }.filter { !it.equals(doc.name, ignoreCase = true) && it.isNotBlank() }.distinct().forEach { name ->
-                val other = find(JsonObject(mapOf((if (folders != null && files.find(name) == null) "path" else "file_name") to JsonPrimitive(name))))
+            val at = HashMap<String, Int>()
+            picks.mapNotNull { it.text("file") }.filter { it.isNotBlank() }.distinct().forEach { name ->
+                val inChat = files.find(name) != null && (folders == null || name.none { it == '/' || it == '\\' })
+                if (!inChat && name.equals(doc.name, ignoreCase = true)) return@forEach
+                val other = find(JsonObject(mapOf((if (folders != null && !inChat) "path" else "file_name") to JsonPrimitive(name))))
+                if (other.key == doc.key) return@forEach
                 if (kind(other) != DocumentKind.PDF) throw ChatException("\"$name\" isn't a PDF.")
-                others[name] = other.bytes
+                others[other.key] = other.bytes
+                at[name] = others.keys.indexOf(other.key) + 1
             }
             if (doc.bytes.size + others.values.sumOf { it.size.toLong() } > 2 * MAX_DOCUMENT) throw ChatException("Those files are too big to join on this device.")
             val said = mutableListOf<String>()
@@ -198,15 +213,16 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
                     val all = listOf(now) + others.values
                     val counts = all.map(pdf!!::count)
                     val pages = picks.flatMap { pick ->
-                        val at = pick.text("file")?.let { others.keys.indexOf(it) + 1 } ?: 0
+                        val file = pick.text("file")?.let(at::get) ?: 0
                         val turn = pick.text("turn")?.toDoubleOrNull()?.toInt() ?: 0
                         if (turn % 90 != 0) throw ChatException("\"turn\" should be 90, 180 or 270.")
-                        pageNumbers(pick.text("pages").orEmpty(), counts[at]).map { PdfPick(at, it - 1, turn) }
+                        pageNumbers(pick.text("pages").orEmpty(), counts[file]).map { PdfPick(file, it - 1, turn) }
                     }
                     if (pages.size > 2_000) throw ChatException("That's too many pages.")
                     now = pdf.arrange(all, pages)
                     said += "It now has ${pages.size} ${if (pages.size == 1) "page" else "pages"}."
                     if (others.isNotEmpty() || pages.distinctBy { it.page }.size < pages.size) said += "Forms and bookmarks don't come along when pages are joined or repeated."
+                    else if (pages.size < counts[0]) said += "The pages left out are gone from it for good, with their form fields and bookmarks."
                 }
                 now
             }
@@ -215,10 +231,10 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, folders: Spots?): List<
     )
 }
 
-/** As much as fits of [text] from line [from], under [title]. */
-private fun lines(title: String, text: String, from: Int): String {
+/** As much as fits of [text] from line [from]. */
+private fun lines(text: String, from: Int): String {
     val all = text.lines()
-    val out = StringBuilder(title.take(WordsEdit.MAX_SHOWN / 2))
+    val out = StringBuilder()
     var at = from - 1
     while (at < all.size && (out.length + all[at].length < WordsEdit.MAX_SHOWN || at == from - 1)) out.append(all[at++].take(WordsEdit.MAX_SHOWN)).append('\n')
     if (at < all.size) out.append("[There's more. Open it again with from set to ${at + 1}.]")
@@ -262,6 +278,6 @@ private const val CELLS = """"do":{"type":"string","enum":["set","replace","inse
 "column":{"type":"string","description":"Letter of the column new rows start in. A unless you say."},"count":{"type":"integer"},
 "find":{"type":"string"},"with":{"type":"string"},"all":{"type":"boolean"},
 "number":{"type":"string","description":"How to show numbers: date, time, currency, percent, number, whole, text, or a code of Excel's like 0.000"}"""
-private const val PAGES = """"fields":{"type":"object","description":"Answers by field name, from open_document. For a box to tick, yes or no.","additionalProperties":{"type":"string"}},
+private const val PAGES = """"fields":{"type":"object","description":"Answers by field name, from open_document, one of its choices where it has some. For a box to tick, yes or no.","additionalProperties":{"type":"string"}},
 "pages":{"type":"array","description":"Which pages the result has, in order. Leave out to keep them all.","items":{"type":"object","properties":{
 "file":{"type":"string","description":"Another PDF to take them from. Optional."},"pages":{"type":"string","description":"Like 1-3, 7 or all"},"turn":{"type":"integer","description":"90, 180 or 270 degrees clockwise. Optional."}}}}"""
