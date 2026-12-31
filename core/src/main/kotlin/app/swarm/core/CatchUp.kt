@@ -1,6 +1,5 @@
 package app.swarm.core
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -71,10 +70,9 @@ internal class CatchUp(
                     }
                 }
             }
-        } catch (_: ChatException) {
-            // Offline or out of credit, most likely. Nobody asked for this, so it isn't worth telling them.
-        } catch (_: CancellationException) {
+        } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
+            // Offline or out of credit, most likely. Nobody asked for this, so it isn't worth telling them.
         }
         if (!whole) {
             later[chat.id] = at + RETRY_MS
@@ -113,8 +111,15 @@ internal class CatchUp(
         fun Conversation.unread(files: Boolean = false, since: Long = 0): Unread? {
             if (isWatch || busy) return null
             val path = path()
-            val end = path.indexOfLast { it.role == Role.ASSISTANT && it.model != null }
+            // One that failed may never have got the chat.
+            val end = path.indexOfLast { it.role == Role.ASSISTANT && it.model != null && (it.state == MessageState.DONE || it.text.isNotBlank()) }
             if (end < 0) return null
+            val model = path[end].model!!
+            // Only the newest part of these goes along each time, so the last model may not have seen what another one answered.
+            val unseen = if (!isCoordinator) emptySet() else path.take(end + 1).foldRight(emptySet<String>() to true) { m, (ids, same) ->
+                val now = if (m.role == Role.ASSISTANT) m.model?.providerId == model.providerId && m.model.device == model.device else same
+                (if (now) ids else ids + m.id) to now
+            }.first
             val lines = StringBuilder()
             var outside = files
             var typed = 0
@@ -122,7 +127,7 @@ internal class CatchUp(
             var upTo = 0L
             for (message in path.take(end + 1)) {
                 if (message.attachments.isNotEmpty() || message.fromTeam || message.steps.any { step -> step.calls.any { it.name !in MEMORY_TOOLS } }) outside = true
-                if (message.createdAt <= maxOf(learnedAt, since)) continue
+                if (message.createdAt <= maxOf(learnedAt, since) || message.id in unseen) continue
                 val line = when {
                     message.role == Role.USER -> if (message.fromTeam) "" else shorten(message.text.trim(), MAX_TYPED)
                     outside -> ""
@@ -135,7 +140,7 @@ internal class CatchUp(
                 }
                 upTo = maxOf(upTo, message.createdAt)
             }
-            return if (typed < LEAST && !more) null else Unread(lines.toString().trim(), path[end].model!!, upTo)
+            return if (typed < LEAST && !more) null else Unread(lines.toString().trim(), model, upTo)
         }
 
         private fun question(unread: Unread, notes: List<Note>): String {
