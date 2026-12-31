@@ -283,6 +283,40 @@ class DeviceTrustTest {
         phone.stop(); pc.stop()
     }
 
+    @Test fun `a sleeping phone is woken, and asked again once it knows this device`() = runBlocking {
+        ready()
+        val nectar = Other(signIn("Nectar"))
+        nectar.setUp()
+        nectar.sync()
+        val pushes = AtomicInteger()
+        val gateway = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/_matrix/push/v1/notify") { call ->
+                if ("\"nectar_wake\":\"verify\"" in call.requestBody.readBytes().decodeToString()) pushes.incrementAndGet()
+                val answer = "{\"rejected\":[]}".toByteArray()
+                call.sendResponseHeaders(200, answer.size.toLong())
+                call.responseBody.use { it.write(answer) }
+            }
+            start()
+        }
+        val pusher = """{"kind":"http","app_id":"app.nectar.android.fcm","pushkey":"phone","app_display_name":"Nectar","device_display_name":"Phone","lang":"en","data":{"url":"http://127.0.0.1:${gateway.address.port}/_matrix/push/v1/notify","default_payload":{"nectar_account":"main"}}}"""
+        matrix.post(nectar.account, pusher, "pushers", "set")
+        val pc = Swarm("pc")
+        pc.signIn()
+        pc.until("locked") { it.sync.lock == SettingsLock.LOCKED && it.trust.available }
+        pc.app.checkDevice()
+        pc.until("notified") { it.trust.check?.phoneNotified == true }
+        val first = pc.state.trust.check!!.id
+        // Hears of the PC and what it asked all at once.
+        nectar.sync()
+        pc.until("asked again") { it.trust.check?.let { c -> c.id != first && c.step == DeviceCheck.Step.WAITING } == true }
+        val answering = scope.async { nectar.answer({ pc.emoji().also { pc.app.confirmCheck() } }) }
+        answering.await()
+        nectar.syncUntil("pc is verified") { pc.state.trust.verified }
+        assertEquals(2, pushes.get())
+        pc.stop()
+        gateway.stop(0)
+    }
+
     @Test fun `without a recovery key, emoji are enough`() = runBlocking {
         ready()
         val nectar = Other(signIn("Nectar"))
