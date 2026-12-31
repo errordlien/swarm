@@ -187,6 +187,11 @@ class ScreensTest {
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         val state = runBlocking { swarm.state.first { it.loaded } }
         draw("pick-model-wide", 1000, 700, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}) {} } }
+        val lumo = Provider("lumo", "Lumo", "https://lumo.example/v1")
+        val pixel = Device("1".repeat(64), "Pixel 10 Pro XL", "", listOf(Offer("lumo", "Lumo", listOf("apertus-15", "lumo-lite", "lumo-max"))))
+        val both = state.copy(settings = state.settings.copy(providers = listOf(lumo), models = mapOf("lumo" to pixel.offers[0].models), devices = listOf(pixel, pc)), reached = mapOf(pixel.id to false))
+        draw("pick-shared-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(both, swarm, ModelRef("lumo", "lumo-lite"), {}) {} } }
+        draw("pick-elsewhere-wide", 1000, 700, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(both, swarm, ModelRef("lumo", "lumo-lite", pixel.id), {}) {} } }
         draw("pick-model-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}) {} } }
         draw("add-tools-wide", 1000, 700, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ServerPicker(state, swarm, DesktopPlatform()) {} } }
         draw("add-tools-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ServerPicker(state, swarm, DesktopPlatform()) {} } }

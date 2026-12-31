@@ -197,8 +197,9 @@ In Settings, **Link a device** shows a code to scan with your phone's camera.
 After that, each device can use the models set up on the other, `localhost`
 ones included, in either direction.
 
-- Pick a model "on" another device and the whole job runs there, with that
-  device's keys and tools. Only the reply comes back. Keys never leave.
+- The model list shows each model once. **Runs on** above it picks the device, and
+  the whole job runs there, with that device's keys and tools. Only the reply
+  comes back. Keys never leave.
 - If the connection drops, the other device carries on and the reply is
   collected later.
 - To let the AI work on your PC from your phone, add a folder on the PC under

@@ -64,6 +64,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -118,7 +119,6 @@ import app.swarm.core.Device
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
-import app.swarm.core.Offer
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -129,8 +129,10 @@ import app.swarm.core.fromTeam
 import app.swarm.core.fromWatch
 import app.swarm.core.isChannel
 import app.swarm.core.isCoordinator
-import app.swarm.core.isWatch
 import app.swarm.core.isThread
+import app.swarm.core.isWatch
+import app.swarm.core.modelGroups
+import app.swarm.core.placeFor
 import app.swarm.core.spot
 import app.swarm.core.thread
 import java.time.LocalTime
@@ -643,38 +645,59 @@ private fun Choice(name: String, about: String) = Column(Modifier.widthIn(max = 
     Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** Every model once, with where to run it as a choice of its own. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, onPick: (ModelRef) -> Unit, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { swarm.refreshDevices() }
-    Popup(if (state.settings.devices.isEmpty()) "Pick a model" else "Pick a model and device", onClose, scrolls = false) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall
+    val groups = remember(state.settings) { state.modelGroups }
+    val devices = state.settings.devices.filter { it.offers.isNotEmpty() }
+    var wanted by remember { mutableStateOf(picked?.device) }
+    val chosen = picked?.let { ref -> groups.firstOrNull { it.has(ref) } }
+    fun name(device: String?) = if (device == null) "this device" else devices.firstOrNull { it.id == device }?.name ?: "a device that isn't linked"
+    Popup("Pick a model", onClose, scrolls = false) {
         SearchBox(query, { query = it }, "Search models", Icons.Outlined.Search, Modifier.fillMaxWidth())
+        if (devices.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Runs on", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.labelMedium, color = quiet)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (listOf<Device?>(null) + devices).forEach { device ->
+                    val id = device?.id
+                    val asleep = state.reached[id] == false
+                    FilterChip(wanted == id, {
+                        wanted = id
+                        // The model that's on goes along, if it's there too.
+                        if (picked != null && picked.device != id && chosen != null && id in chosen.places(picked.model)) chosen.on(id, picked.model)?.let(onPick)
+                    }, { Text((device?.name ?: "This device") + if (asleep) ", not answering" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) }, enabled = !asleep || wanted == id)
+                }
+            }
+            if (state.reached[wanted] == false) Text("Open Swarm on ${name(wanted)}, or pick another device.", Modifier.padding(start = 2.dp), style = small, color = MaterialTheme.colorScheme.error)
+            else if (picked != null && picked.device != wanted) Text("${picked.model} isn't on ${name(wanted)}. It stays on ${name(picked.device)} until you pick another model.", Modifier.padding(start = 2.dp), style = small, color = quiet)
+        }
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-            val here = state.settings.providers.map { Offer(it.id, it.name, state.settings.models[it.id].orEmpty()) }
-            val places = listOf<Device?>(null) + state.settings.devices
-            places.forEach { device ->
-                (device?.offers ?: here).forEach { offer ->
-                    val typed = query.trim()
-                    val models = offer.models.filter { it.contains(typed, ignoreCase = true) }
-                    item(key = "${device?.id}/${offer.providerId}") {
-                        Text(
-                            offer.name + if (device == null) "" else " on ${device.name}" + if (state.reached[device.id] == false) " (not answering)" else "",
-                            Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    // Some providers don't list everything they serve.
-                    val rows = if (typed.isNotEmpty() && offer.models.none { it.equals(typed, ignoreCase = true) }) models + typed else models
-                    items(rows, key = { "${device?.id}/${offer.providerId}/$it" }) { model ->
-                        val ref = ModelRef(offer.providerId, model, device?.id)
-                        val on = ref == picked
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                .selectable(on, role = ButtonRole.RadioButton) { onPick(ref); onClose() }.heightIn(min = 46.dp).padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(if (model in offer.models) model else "Use \"$model\"", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                            if (on) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            val typed = query.trim()
+            groups.forEachIndexed { i, group ->
+                val models = group.models.filter { it.contains(typed, ignoreCase = true) }
+                // Some providers don't list everything they serve.
+                val rows = if (typed.isNotEmpty() && group.models.none { it.equals(typed, ignoreCase = true) }) models + typed else models
+                item(key = "group $i") { Text(group.name, Modifier.padding(start = 12.dp, top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = quiet) }
+                items(rows, key = { "$i/$it" }) { model ->
+                    val listed = model in group.models
+                    val place = state.placeFor(if (listed) group.places(model) else group.devices, wanted)
+                    val on = picked != null && group.has(picked) && picked.model == model
+                    val asleep = state.reached[place] == false
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            .selectable(on, enabled = !asleep, role = ButtonRole.RadioButton) { group.on(place, model)?.let(onPick); onClose() }.heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (listed) model else "Use \"$model\"", style = MaterialTheme.typography.titleSmall, color = if (asleep) quiet else MaterialTheme.colorScheme.onSurface)
+                            if (place != wanted) Text("Runs on ${name(place)}" + if (asleep) ", which isn't answering" else "", style = small, color = quiet)
                         }
+                        if (on) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
