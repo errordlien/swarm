@@ -1,6 +1,10 @@
 package app.swarm.core
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -31,10 +35,37 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
         return if (who.isEmpty()) TOOLS else TOOLS.map { it.copy(description = "${it.description} Account: $who.") }
     }
 
-    override suspend fun call(access: String?, tool: String, args: JsonObject): ToolResult {
+    override fun offer(tools: List<ServerTool>, mailboxes: List<String>): List<ServerTool> = if (mailboxes.isEmpty()) tools else tools.map { tool ->
+        if (tool.name !in MAIL_TOOLS) tool
+        else tool.copy(description = "${tool.description} Can also read these shared mailboxes, one at a time: ${mailboxes.joinToString()}.", schema = withMailbox(tool.schema, mailboxes))
+    }
+
+    override suspend fun check(access: String?, mailboxes: List<String>) = mailboxes.forEach { box ->
+        try {
+            get(access, url("users", box, "mailFolders", "inbox") { addQueryParameter("\$select", "id") })
+        } catch (e: Refused) {
+            if (e.code != 403 && e.code != 404) throw e
+            throw ChatException("Microsoft didn't let Swarm read $box. Check the address, and that you can open that mailbox in Outlook with this account. Your workplace's admin may also need to approve Swarm for shared mailboxes.", e)
+        }
+    }
+
+    override suspend fun call(access: String?, tool: String, args: JsonObject, mailboxes: List<String>): ToolResult {
+        val asked = args.optional("mailbox")?.takeIf { tool in MAIL_TOOLS }
+        // Only ones the person named, whatever else their account could open.
+        val box = asked?.let { a -> mailboxes.firstOrNull { it.equals(a, ignoreCase = true) } ?: throw ChatException(if (mailboxes.isEmpty()) "No shared mailboxes are set up. The person can add them to Microsoft 365 in Settings." else "The mailbox has to be one of ${mailboxes.joinToString()}. Leave it out for the person's own mail. They can add others to Microsoft 365 in Settings.") }
+        return try {
+            call(access, tool, args, box)
+        } catch (e: Refused) {
+            if (box == null || e.code != 403) throw e
+            throw ChatException("Microsoft refused to open $box. The person may need to choose \"Sign in again\" for Microsoft 365 in Settings, or may not have access to that mailbox any more.", e)
+        }
+    }
+
+    private suspend fun call(access: String?, tool: String, args: JsonObject, box: String?): ToolResult {
+        val owner = if (box == null) arrayOf("me") else arrayOf("users", box)
         fun count() = (args.text("count")?.toDoubleOrNull()?.toInt() ?: 20).coerceIn(1, 50).toString()
         return when (tool) {
-            "search_mail" -> mail(get(access, url("me", "messages") {
+            "search_mail" -> mail(box, get(access, url(*owner, "messages") {
                 addQueryParameter("\$search", "\"${args.need("query").replace("\\", "\\\\").replace("\"", "\\\"")}\"")
                 addQueryParameter("\$select", MAIL_FIELDS)
                 addQueryParameter("\$top", count())
@@ -45,16 +76,16 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
                 val unread = args.text("unread_only") == "true"
                 // Outlook refuses to sort by a date the filter doesn't start with.
                 val filter = listOfNotNull(if (before != null) "receivedDateTime lt $before" else if (unread) "receivedDateTime ge 1990-01-01T00:00:00Z" else null, "isRead eq false".takeIf { unread })
-                mail(get(access, url("me", "mailFolders", folder, "messages") {
+                mail(box, get(access, url(*owner, "mailFolders", folder, "messages") {
                     if (filter.isNotEmpty()) addQueryParameter("\$filter", filter.joinToString(" and "))
                     addQueryParameter("\$orderby", "receivedDateTime desc")
                     addQueryParameter("\$select", MAIL_FIELDS)
                     addQueryParameter("\$top", count())
                 }))
             }
-            "read_mail" -> readMail(access, id(args.need("id")), args)
+            "read_mail" -> readMail(access, owner, id(args.need("id")), args)
             "read_mail_attachment" -> {
-                val at = arrayOf("me", "messages", id(args.need("mail_id")), "attachments", id(args.need("attachment_id")))
+                val at = arrayOf(*owner, "messages", id(args.need("mail_id")), "attachments", id(args.need("attachment_id")))
                 val about = get(access, url(*at) { addQueryParameter("\$select", "name,contentType,size") })
                 if (about.text("@odata.type") == LINK) throw ChatException("That's a link to a file kept online. If it's in the person's OneDrive, search_files finds it.")
                 read(access, url(*at, "\$value"), about.text("name").orEmpty(), about.text("size"), args)
@@ -90,18 +121,18 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
 
     // Mail
 
-    private fun mail(answer: JsonObject): ToolResult = list(answer, "No mail found.") { m ->
+    private fun mail(box: String?, answer: JsonObject): ToolResult = list(answer, "No mail found.") { m ->
         listOfNotNull(
             "${m.text("subject")?.ifBlank { null } ?: "(no subject)"}${if (m.text("isRead") == "false") " [unread]" else ""}${if (m.text("hasAttachments") == "true") " [attachments]" else ""}",
             "From: ${person(m.obj("from"))}", "To: ${people(m, "toRecipients")}".takeIf { it != "To: " }, "Received: ${local(m.text("receivedDateTime"))}",
-            m.text("bodyPreview")?.replace(SPACES, " ")?.trim()?.ifEmpty { null }, "id: ${m.text("id")}",
+            m.text("bodyPreview")?.replace(SPACES, " ")?.trim()?.ifEmpty { null }, "id: ${m.text("id")}", box?.let { "mailbox: $it" },
         ).joinToString("\n")
     }
 
-    private suspend fun readMail(access: String?, id: String, args: JsonObject): ToolResult {
-        val m = get(access, url("me", "messages", id) { addQueryParameter("\$select", "subject,from,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments") }, "outlook.body-content-type=\"text\"")
+    private suspend fun readMail(access: String?, owner: Array<String>, id: String, args: JsonObject): ToolResult {
+        val m = get(access, url(*owner, "messages", id) { addQueryParameter("\$select", "subject,from,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments") }, "outlook.body-content-type=\"text\"")
         // Pictures inside the text don't count as attachments there.
-        val attached = if (m.text("hasAttachments") != "true") emptyList() else get(access, url("me", "messages", id, "attachments") { addQueryParameter("\$select", "id,name,contentType,size,isInline") }).all("value").filter { it.text("isInline") != "true" }
+        val attached = if (m.text("hasAttachments") != "true") emptyList() else get(access, url(*owner, "messages", id, "attachments") { addQueryParameter("\$select", "id,name,contentType,size,isInline") }).all("value").filter { it.text("isInline") != "true" }
         val body = m.obj("body")?.let { b -> b.text("content").orEmpty().let { if (b.text("contentType").equals("html", ignoreCase = true)) htmlToText(it) else it } }.orEmpty()
         return piece(buildString {
             appendLine("Subject: ${m.text("subject").orEmpty()}")
@@ -201,11 +232,13 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
         return http.fetch(ask.build(), WHO) { if (it.isSuccessful) parse(it.source(MAX_ANSWER).readUtf8()) as? JsonObject ?: throw ChatException("Microsoft's answer didn't make sense.") else throw refused(it) }
     }
 
+    private class Refused(val code: Int, message: String) : ChatException(message)
+
     private fun refused(response: Response): ChatException {
         if (response.code == 401) return SignInNeeded(null)
         val error = (parse(response.source(MAX_ANSWER).readUtf8()) as? JsonObject)?.obj("error")
         val said = error?.text("message")?.take(300)?.let { " It said: $it" }.orEmpty()
-        return ChatException(when (response.code) {
+        return Refused(response.code, when (response.code) {
             403 -> "Microsoft refused access. The account may not have this service, or a workplace admin may need to allow it.$said"
             404 -> "Microsoft couldn't find that.$said"
             429, 503 -> "Microsoft is asking Swarm to slow down. Try again in ${response.header("Retry-After")?.toIntOrNull()?.let { "$it seconds" } ?: "a minute"}."
@@ -223,6 +256,19 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
         const val URL = "https://graph.microsoft.com/v1.0"
         /** Reading only. Asking for less means less for a workplace to approve, and less to lose. */
         val SCOPES = listOf("User.Read", "Mail.Read", "Calendars.Read", "Files.Read")
+        /** Asked for only when there are shared mailboxes, as personal accounts can't have it. */
+        const val SHARED_MAIL = "Mail.Read.Shared"
+        fun scopes(mailboxes: List<String>) = (if (mailboxes.isEmpty()) SCOPES else SCOPES + SHARED_MAIL).map { "https://graph.microsoft.com/$it" }
+
+        private val MAIL_TOOLS = setOf("search_mail", "list_mail", "read_mail", "read_mail_attachment")
+        private fun withMailbox(schema: JsonObject, mailboxes: List<String>): JsonObject {
+            val mailbox = buildJsonObject {
+                put("type", "string")
+                put("description", "A shared mailbox. Leave out for the person's own mail. An id only works with the mailbox it came from.")
+                put("enum", JsonArray(mailboxes.map(::JsonPrimitive)))
+            }
+            return JsonObject(schema + ("properties" to JsonObject(schema.obj("properties").orEmpty() + ("mailbox" to mailbox))))
+        }
         private const val LINK = "#microsoft.graph.referenceAttachment"
         private const val WHO = "Microsoft"
         private const val MAIL_FIELDS = "id,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,bodyPreview"
@@ -250,4 +296,15 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
             ServerTool("read_file", "Read a file", "Returns the text of a OneDrive file: text, PDF, Word, Excel or PowerPoint.", schema(Triple("id", "string", "The file's id, from search_files or list_files"), START)),
         )
     }
+}
+
+private val MAILBOX = Regex("[a-z0-9][a-z0-9._+'-]{0,127}@[a-z0-9][a-z0-9.-]{0,253}\\.[a-z]{2,63}")
+private const val MAX_MAILBOXES = 20
+
+/** The shared mailboxes in what someone typed, tidied. Throws at one that isn't an address. */
+fun mailboxes(typed: String): List<String> {
+    val all = typed.lowercase().split(Regex("[\\s,;]+")).filter { it.isNotEmpty() }.distinct()
+    all.firstOrNull { !MAILBOX.matches(it) }?.let { throw ChatException("\"${visible(it).take(100)}\" isn't an email address.") }
+    if (all.size > MAX_MAILBOXES) throw ChatException("That's more than $MAX_MAILBOXES shared mailboxes.")
+    return all
 }

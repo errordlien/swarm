@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -424,6 +425,7 @@ internal class SettingsSync(
                 secrets[t.id]?.let { put("key", it) }
                 t.preset?.let { put("preset", it) }
                 t.client?.let { c -> putJsonObject("client") { put("id", c.id); c.tenant?.let { put("tenant", it) } } }
+                if (t.mailboxes.isNotEmpty()) put("mailboxes", JsonArray(t.mailboxes.map(::JsonPrimitive)))
             })
         }
     }
@@ -506,6 +508,9 @@ internal class SettingsSync(
         return Read(value?.takeIf { it != JsonNull })
     }
 
+    /** Whether [name] may have been read by a Swarm from before shared mailboxes, which left them out. */
+    private fun mayHaveMailboxes(name: String) = name.startsWith(SERVER) && mutable.value.settings.servers.any { SERVER + it.id == name && it.url == Microsoft365.URL && it.mailboxes.isEmpty() }
+
     /** Joins what the server has into the copy, uses what's new, and gives the result. Null if the person signed out. */
     @Synchronized private fun takeIn(user: String, stored: Map<String, JsonObject>): Map<String, JsonObject>? {
         notice()
@@ -515,8 +520,11 @@ internal class SettingsSync(
         val news = LinkedHashMap<String, JsonElement?>()
         val marks = HashMap<String, String>()
         for ((type, section) in joined) for ((name, entry) in HiveSection.entries(section)) {
-            if (!isKnown(type, name) || (isSealed(name) && key == null) || before.seen[name]?.entry == mark(entry)) continue
+            if (!isKnown(type, name) || (isSealed(name) && key == null)) continue
+            val known = before.seen[name]?.entry == mark(entry)
+            if (known && !mayHaveMailboxes(name)) continue
             val read = read(entry, user, type, name, key) ?: continue
+            if (known && ((read.value as? JsonObject)?.get("mailboxes") as? JsonArray).isNullOrEmpty()) continue
             marks[name] = mark(entry)
             if (!isOnlyHere(mutable.value.settings, name)) news[name] = read.value
         }
@@ -574,7 +582,8 @@ internal class SettingsSync(
                 }
                 else -> {
                     val client = (value["client"] as? JsonObject)?.let { c -> c.text("id")?.let { OwnClient(it, c.text("tenant")) } }
-                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client).named()
+                    val boxes = try { mailboxes((value["mailboxes"] as? JsonArray).orEmpty().joinToString(" ") { (it as? JsonPrimitive)?.content.orEmpty() }) } catch (_: ChatException) { emptyList() }
+                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client, mailboxes = boxes).named()
                     if (new.name.isEmpty() || normaliseServerUrl(new.url) != new.url || isThisDevice(new.url)) false else {
                         val key = value.text("key")
                         // Except here, where the two may be a work and a personal account.

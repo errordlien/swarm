@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -102,9 +103,9 @@ class SettingsSyncTest {
         override fun write(text: String) { this.text = text }
     }
 
-    private inner class Device(private val name: String) {
+    private inner class Device(private val name: String, start: Settings? = null) {
         val secrets = Secrets()
-        val store = ChatStore(folder.newFolder(name))
+        val store = ChatStore(folder.newFolder(name)).also { if (start != null) it.saveSettings(start) }
         val swarm = open()
         fun open() = SwarmController(store, secrets, scope, client = ChatClient(http), usualName = name, second = 20)
         val settings get() = swarm.state.value.settings
@@ -337,6 +338,58 @@ class SettingsSyncTest {
         phone.signIn(); phone.unlock()
         eventually("four is stored") { phone.settings.hive?.seen?.get("instructions")?.print == fingerprint(JsonPrimitive("Four.")) }
         assertEquals("Four.", phone.settings.instructions)
+    }
+
+    @Test fun `shared mailboxes follow the person`() = runBlocking {
+        recoverable()
+        val office = ToolServer(id = "office", name = "Work", url = Microsoft365.URL, preset = "microsoft-graph", mailboxes = listOf("support@x.org", "sales@x.org"))
+        val pc = Device("pc", Settings(servers = listOf(office)))
+        pc.signIn()
+        pc.unlock()
+        eventually("the entry is stored") { entry("server/office") != null }
+        assertFalse(stored.values.any { "support@x.org" in it.toString() })
+        val phone = Device("phone")
+        phone.signIn()
+        phone.unlock()
+        phone.until("has the mailboxes") { s -> s.settings.servers.singleOrNull()?.mailboxes == office.mailboxes }
+
+        // An older Swarm read the entry without them. After an update, they come in, and aren't taken away from the others.
+        val name = "server/office"
+        eventually("the phone has saved it") { phone.store.loadSettings().let { it.hive?.seen?.containsKey(name) == true && it.servers == phone.settings.servers } }
+        val without = JsonObject(mapOf("name" to JsonPrimitive("Work"), "url" to JsonPrimitive(office.url), "asks" to JsonPrimitive(true), "on" to JsonPrimitive(true), "preset" to JsonPrimitive(office.preset)))
+        val saved = phone.store.loadSettings()
+        val hive = saved.hive!!
+        assertFalse(hive.seen.getValue(name).print == fingerprint(without))
+        val before = entry(name)
+        phone.store.saveSettings(saved.copy(servers = listOf(office.copy(mailboxes = emptyList())), hive = hive.copy(seen = hive.seen + (name to hive.seen.getValue(name).copy(print = fingerprint(without))))))
+        val updated = phone.open()
+        assertNotNull(withTimeoutOrNull(10_000) { updated.state.first { it.settings.servers.singleOrNull()?.mailboxes == office.mailboxes } })
+        assertEquals(before, entry(name))
+    }
+
+    @Test fun `a removed mailbox stays removed`() = runBlocking {
+        recoverable()
+        val office = ToolServer(id = "office", name = "Work", url = Microsoft365.URL, preset = "microsoft-graph", mailboxes = listOf("support@x.org"))
+        val pc = Device("pc", Settings(servers = listOf(office)))
+        pc.signIn(); pc.unlock()
+        eventually("stored") { entry("server/office") != null }
+        val phone = Device("phone")
+        phone.signIn(); phone.unlock()
+        phone.until("has it") { s -> s.settings.servers.singleOrNull()?.mailboxes == office.mailboxes }
+        eventually("saved") { phone.store.loadSettings().let { it.hive?.seen?.containsKey("server/office") == true && it.servers == phone.settings.servers } }
+        // Removed, and closed before that was sent: only the file knows.
+        val saved = phone.store.loadSettings()
+        phone.store.saveSettings(saved.copy(servers = saved.servers.map { it.copy(mailboxes = emptyList()) }))
+        val before = entry("server/office")
+        val again = phone.open()
+        val came = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val watch = scope.launch { again.state.collect { s -> s.settings.servers.singleOrNull()?.let { came += it.mailboxes } } }
+        eventually("sent") { entry("server/office") != before }
+        pc.until("goes on the pc") { s -> s.settings.servers.singleOrNull()?.mailboxes?.isEmpty() == true }
+        kotlinx.coroutines.delay(1500)
+        watch.cancel()
+        assertTrue(came.toString(), came.isNotEmpty() && came.all { it.isEmpty() })
+        assertTrue(pc.settings.servers.single().mailboxes.isEmpty())
     }
 
     @Test fun `waits when the server can't be trusted to answer`() = runBlocking {

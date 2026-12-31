@@ -18,7 +18,7 @@ internal class TerraformRegistry(http: OkHttpClient, private val base: HttpUrl =
         return TOOLS
     }
 
-    override suspend fun call(access: String?, tool: String, args: JsonObject): ToolResult = when (tool) {
+    override suspend fun call(access: String?, tool: String, args: JsonObject, mailboxes: List<String>): ToolResult = when (tool) {
         "search_modules" -> {
             val answer = get(url("v1", "modules", "search") {
                 addQueryParameter("q", args.need("query"))

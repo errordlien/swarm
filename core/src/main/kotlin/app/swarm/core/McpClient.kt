@@ -35,6 +35,8 @@ data class ToolServer(
     val preset: String? = null,
     /** For services that only let in apps they know. */
     val client: OwnClient? = null,
+    /** Only for Microsoft 365: shared mailboxes the person named, as [mailboxes] tidies them. No others can be read. */
+    val mailboxes: List<String> = emptyList(),
 )
 
 /** How to talk to one server, once that's been worked out. */
