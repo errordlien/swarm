@@ -138,8 +138,8 @@ class SettingsSyncTest {
         store("m.secret_storage.key." + storage.text("keyId"), storage / "keyDescription")
     }
 
-    private suspend fun eventually(what: String, test: () -> Boolean) {
-        withTimeoutOrNull(10_000) { while (!test()) kotlinx.coroutines.delay(20) } ?: throw AssertionError(what)
+    private suspend fun eventually(what: String, within: Long = 10_000, test: () -> Boolean) {
+        withTimeoutOrNull(within) { while (!test()) kotlinx.coroutines.delay(20) } ?: throw AssertionError(what)
     }
 
     private fun entry(name: String, type: String = SettingsSync.SWARM) = stored["ada $type"]?.let(HiveSection::entries)?.get(name)
@@ -342,11 +342,11 @@ class SettingsSyncTest {
         // Slow, so once it finds something to write, it waits at least 3 seconds and up to 15.
         val phone = Device("phone", links = true, second = 3_000)
         phone.signIn(); phone.unlock()
-        eventually("listed") { stored["ada ${SettingsSync.SWARM}"] != null && phone.settings.known.size == 1 }
+        eventually("listed", within = 40_000) { stored["ada ${SettingsSync.SWARM}"] != null && phone.settings.known.size == 1 }
         // The server loses what's there, so it wants to write it again.
         val before = reads.get()
         store(SettingsSync.SWARM, HiveSection.EMPTY)
-        eventually("noticed") { reads.get() > before }
+        eventually("noticed", within = 40_000) { reads.get() > before }
         kotlinx.coroutines.delay(300)
         assertEquals(HiveSection.EMPTY, stored["ada ${SettingsSync.SWARM}"])
         phone.swarm.signOutOfMatrix()

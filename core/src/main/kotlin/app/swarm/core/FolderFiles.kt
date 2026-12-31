@@ -61,7 +61,7 @@ internal fun pathParts(typed: String): List<String> {
 }
 
 private const val MAX_READ = 5L * 1024 * 1024
-private const val MAX_DOCUMENT = 20L * 1024 * 1024
+internal const val MAX_DOCUMENT = 20L * 1024 * 1024
 private val DOCUMENTS = setOf("pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm")
 private const val MAX_SHOWN = 60_000L
 private const val MAX_SEARCH = 1024L * 1024
@@ -119,20 +119,29 @@ class Mount(
     val folder: File? = null,
 )
 
-/**
- * Tools for the files in [mounts]. When they're [named], paths start with the
- * folder's name. Without, there's one, and paths are inside it.
- */
-internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools? = null): List<Tool> {
-    class Spot(val mount: Mount, val path: String, val shown: String)
-    fun spot(typed: String): Spot {
+/** Somewhere in a linked folder. [shown] is how the model writes it. */
+internal class Spot(val mount: Mount, val path: String, val shown: String)
+
+/** Finds where a path is in [mounts]. When they're [named], it starts with the folder's name. */
+internal class Spots(val mounts: List<Mount>, val named: Boolean) {
+    fun of(typed: String): Spot {
         if (!named) return Spot(mounts.single(), typed, typed)
         val parts = pathParts(typed)
         val mount = mounts.firstOrNull { it.name.equals(parts.firstOrNull(), ignoreCase = true) }
             ?: throw ChatException("\"$typed\" doesn't start with a linked folder. They are: ${mounts.joinToString { it.name }}.")
         return Spot(mount, parts.drop(1).joinToString("/"), (listOf(mount.name) + parts.drop(1)).joinToString("/"))
     }
-    fun spotOrNull(args: JsonObject) = args.text("path")?.let { try { spot(it) } catch (_: ChatException) { null } }
+    fun orNull(typed: String?) = typed?.let { try { of(it) } catch (_: ChatException) { null } }
+}
+
+/**
+ * Tools for the files in [mounts]. When they're [named], paths start with the
+ * folder's name. Without, there's one, and paths are inside it.
+ */
+internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools? = null): List<Tool> {
+    val spots = Spots(mounts, named)
+    fun spot(typed: String) = spots.of(typed)
+    fun spotOrNull(args: JsonObject) = spots.orNull(args.text("path"))
     fun JsonObject.need(name: String) = text(name) ?: throw ChatException("\"$name\" is missing.")
     // What each file was when the model last saw it, so it can't undo someone else's work without knowing.
     val seen = ConcurrentHashMap<Pair<String, String>, String>()
@@ -187,10 +196,10 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         val text = args.need("text").ifEmpty { throw ChatException("There was nothing to look for.") }
         val typed = args.text("path") ?: if (named) "" else "."
         val everywhere = named && pathParts(typed).isEmpty()
-        val spots = if (everywhere) mounts.map { Spot(it, "", it.name) } else listOf(spot(typed))
+        val wanted = if (everywhere) mounts.map { Spot(it, "", it.name) } else listOf(spot(typed))
         val lines = mutableListOf<String>()
         val notes = mutableListOf<String>()
-        for (spot in spots) {
+        for (spot in wanted) {
             val hits = try { spot.mount.files.search(spot.path, text) } catch (e: ChatException) {
                 // One that's away doesn't hide what the others have, but it has to be said.
                 if (!everywhere) throw e
@@ -250,7 +259,7 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         tool("list_folder", "List a folder", "Lists the files and folders in a folder.", schema(Triple(some, "string", listed)), false, run = ::list),
         tool("read_file", "Read a file", "Reads a text file, up to 2000 lines at a time, or the words in a Word, Excel, PowerPoint or PDF file.", schema(path, Triple("start_line?", "integer", "First line to read, from 1")), false, run = ::read),
         tool("search_files", "Search files", "Finds lines containing some text, in every text file under a folder. Not case sensitive.", schema(Triple("text", "string", "Text to look for"), Triple(some, "string", "Folder to search. Leave out for everything.")), false, run = ::search),
-        tool("write_file", "Write a file", "Creates a text file, or replaces everything in it.", schema(path, Triple("content", "string", "The whole new content")), true, ::now, ::write),
+        tool("write_file", "Write a file", "Creates a text file, or replaces everything in it. Not for Word, Excel, PowerPoint or PDF files.", schema(path, Triple("content", "string", "The whole new content")), true, ::now, ::write),
         tool("edit_file", "Change a file", "Replaces one piece of a text file. The old text must match exactly and appear only once.", schema(path, Triple("old_text", "string", "Text to replace"), Triple("new_text", "string", "Text to put there")), true, run = ::edit),
     )
     return if (mounts.all { it.readOnly }) all.filter { !it.asks } else all

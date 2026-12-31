@@ -152,6 +152,18 @@ class SwarmControllerTest {
         assertTrue(documentText("list.xlsx", again.file(reply.files.single().id)!!, null)!!.contains("A1: Eggs"))
     }
 
+    @Test fun `changes an attached document without asking, and the first one stays`() = runBlocking {
+        val file = swarm.attach("contract.docx", null, javaClass.getResourceAsStream("/edit/contract.docx")!!.readBytes())
+        server.enqueue(calls("edit_document" to """{"file_name":"contract.docx","edits":[{"do":"replace","find":"30 June 2026","with":"31 July 2026"}]}"""))
+        server.enqueue(sse("done"))
+        swarm.send("Move the start", listOf(file))
+        val reply = swarm.settled().open!!.path().last()
+        assertEquals(CallState.DONE, reply.steps.single().calls.single().state)
+        suspend fun words(id: String) = documentText("a", swarm.file(id)!!, null)!!
+        assertTrue("starts on 31 July 2026" in words(reply.files.single().id) && "starts on 30 June 2026" in words(file.id))
+        assertTrue("\"name\":\"edit_document\"" in server.takeRequest().body!!.utf8())
+    }
+
     @Test fun `stops while asking`() = runBlocking {
         swarm.workIn(folder.newFolder("work").path)
         server.enqueue(calls("run_command" to "{\"command\":\"echo hi\"}"))

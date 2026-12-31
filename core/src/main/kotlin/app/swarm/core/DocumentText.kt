@@ -14,9 +14,34 @@ interface PdfTools {
     fun text(bytes: ByteArray, pages: Int): List<String>
     /** The first [pages] pages as JPEG pictures. */
     fun pictures(bytes: ByteArray, pages: Int): List<ByteArray>
+    /** What a form in it asks for, if it is one. */
+    fun fields(bytes: ByteArray): List<PdfField>
+    /** The same file with its form filled in, by the names of the fields. */
+    fun fill(bytes: ByteArray, values: Map<String, String>): ByteArray
+    fun count(bytes: ByteArray): Int
+    /** A PDF of these pages of [files], in this order. */
+    fun arrange(files: List<ByteArray>, pages: List<PdfPick>): ByteArray
     /** Somewhere to draw a new PDF. */
     fun canvas(): PdfCanvas
 }
+
+/** One thing to fill in. [options] are what it can be set to, if not anything. */
+class PdfField(val name: String, val about: String, val value: String, val options: List<String>, val locked: Boolean)
+
+/** The most fields a form is read for. */
+const val MAX_FIELDS = 2_000
+
+/** What to set a box with these [states] to for [answer], "Off" to leave it empty, or null if it's not clear. A box can have several states when a few share one name. */
+fun tickFor(answer: String, states: List<String>): String? {
+    val said = answer.trim().lowercase()
+    val named = states.firstOrNull { it == answer.trim() } ?: states.firstOrNull { it.equals(said, ignoreCase = true) }
+    if (states.size > 1 && named != null) return named
+    if (said in setOf("no", "n", "false", "off", "0", "", "none", "unchecked", "unticked", "not checked", "not ticked")) return "Off"
+    return if (states.size == 1 && said in setOf("yes", "y", "true", "on", "x", "1", "checked", "ticked", "check", "tick", "selected")) states[0] else named
+}
+
+/** Page [page] of file number [file], both from 0, turned clockwise by [turn] degrees. */
+data class PdfPick(val file: Int, val page: Int, val turn: Int = 0)
 
 /** Reads pages from 1 to [count] until there's more text than would be used. Many pages can share the same enormous one. */
 fun readPages(count: Int, read: (Int) -> String): List<String> {
@@ -63,7 +88,7 @@ fun documentKind(bytes: ByteArray): DocumentKind? {
  * on. Skipping a file unpacks it too, so all of it counts: a small zip can hold an
  * enormous amount.
  */
-private fun unzip(bytes: ByteArray, wanted: (String) -> Boolean, each: (String, ByteArray?) -> Boolean) = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+internal fun unzip(bytes: ByteArray, wanted: (String) -> Boolean, each: (String, ByteArray?) -> Boolean) = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
     var room = MAX_UNPACKED
     var skipping = MAX_SKIPPED
     val buffer = ByteArray(16 * 1024)
@@ -177,15 +202,9 @@ private class Parts(bytes: ByteArray) {
         read("$folder/_rels/${of.substringAfterLast('/')}.rels") {
             if (it is Xml.Open && it.name == "Relationship" && it.attributes["TargetMode"] != "External") {
                 val target = it.attributes["Target"].orEmpty()
-                put(it.attributes["Id"].orEmpty(), if (target.startsWith("/")) target.drop(1) else tidy("$folder/$target"))
+                put(it.attributes["Id"].orEmpty(), if (target.startsWith("/")) target.drop(1) else tidyPath("$folder/$target"))
             }
         }
-    }
-
-    private fun tidy(path: String): String {
-        val out = ArrayDeque<String>()
-        path.split('/').forEach { if (it == "..") out.removeLastOrNull() else if (it != ".") out.addLast(it) }
-        return out.joinToString("/")
     }
 
     // Word
@@ -356,25 +375,6 @@ private class Parts(bytes: ByteArray) {
         return found
     }
 
-    /** Null if a number format isn't a date's, or whether it has the time. */
-    private fun dated(format: String): Boolean? {
-        val code = StringBuilder()
-        var at = 0
-        // What's in quotes or brackets is shown as it is, or is a colour.
-        var until: Char? = null
-        while (at < minOf(format.length, MAX_FORMAT)) {
-            val c = format[at++]
-            when {
-                until != null -> if (c == until) until = null
-                c == '"' -> until = '"'
-                c == '[' -> until = ']'
-                c == '\\' -> at++
-                else -> code.append(c.lowercaseChar())
-            }
-        }
-        return if (code.any { it in "yd" }) 'h' in code else null
-    }
-
     private fun date(raw: String, time: Boolean, from1904: Boolean): String? {
         val days = raw.toDoubleOrNull()?.takeIf { it > 0 && it < 2_958_466 } ?: return null
         // Excel believes 1900 was a leap year.
@@ -426,6 +426,25 @@ private class Parts(bytes: ByteArray) {
         }
         return out.toString().trim()
     }
+}
+
+/** Null if a number format isn't a date's, or whether it has the time. */
+internal fun dated(format: String): Boolean? {
+    val code = StringBuilder()
+    var at = 0
+    // What's in quotes or brackets is shown as it is, or is a colour.
+    var until: Char? = null
+    while (at < minOf(format.length, MAX_FORMAT)) {
+        val c = format[at++]
+        when {
+            until != null -> if (c == until) until = null
+            c == '"' -> until = '"'
+            c == '[' -> until = ']'
+            c == '\\' -> at++
+            else -> code.append(c.lowercaseChar())
+        }
+    }
+    return if (code.any { it in "yd" }) 'h' in code else null
 }
 
 /** What a model gets of a document: its words, or for a scan, pictures of its first pages. */

@@ -52,6 +52,8 @@ internal data class Work(
     val team: Team? = null,
     /** Folders linked to the chat's project. */
     val folders: List<Mount> = emptyList(),
+    /** The project's own files, for tools to use by name. */
+    val shelf: List<Attachment> = emptyList(),
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -130,7 +132,7 @@ internal class Engine(
         }
         try {
             checkpoint()
-            val files = ChatFiles(history.flatMap { it.files }, store::readFile)
+            val files = ChatFiles(work.shelf + history.flatMap { it.files }, store::readFile)
             val all = toolsFor(work, files)
             var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
@@ -247,7 +249,7 @@ internal class Engine(
             ToolResult((e as? ChatException)?.message ?: "It went wrong: ${e.message ?: e::class.simpleName}", failed = true)
         }
         val made = try {
-            withContext(Dispatchers.IO) { result.files.map { keep(it) } }
+            withContext(Dispatchers.IO) { result.kept + result.files.map { keep(it) } }
         } catch (e: IOException) {
             return done(ToolResult((e as? ChatException)?.message ?: "It was made, but couldn't be saved on this device: ${e.message}", failed = true))
         }
@@ -281,6 +283,7 @@ internal class Engine(
         if (settings.webPages) tools += webPageTool(web, pages)
         if (offers?.code == true) tools += server!!.codeTool(files) else if (settings.localCode) local?.let { tools += it.tool(files) }
         tools += makeTools(pdf, files)
+        tools += editTools(pdf, files, ::keep, if (work.folders.isNotEmpty()) Spots(places(work), true) else open?.let { Spots(listOf(Mount("", "", "", readOnly = false, LocalFiles(it), it)), false) })
         (if (picksImages) settings.pictureModel() else settings.imageModel)?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
         work.team?.let { tools += teamTools(work.blank.id, it) }

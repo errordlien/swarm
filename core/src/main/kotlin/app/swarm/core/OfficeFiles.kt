@@ -151,18 +151,20 @@ internal fun wordFile(blocks: List<Block>, title: String, picture: (String) -> B
 internal class Sheet(val name: String, val rows: List<List<Any?>>, val formats: List<String>, val header: Boolean)
 
 /** Formulas that reach outside the workbook. A page or file the model read could be what's behind one. */
-private val REACHING = Regex("\\b(WEBSERVICE|IMAGE|RTD|CALL|EXEC|REGISTER(\\.ID)?|HYPERLINK|IMPORT[A-Z]*|STOCKHISTORY|SQL\\.REQUEST)\\s*\\(|\\||://|\\\\\\\\", RegexOption.IGNORE_CASE)
+internal val REACHING = Regex("\\b(WEBSERVICE|IMAGE|RTD|CALL|EXEC|REGISTER(\\.ID)?|HYPERLINK|IMPORT[A-Z]*|STOCKHISTORY|SQL\\.REQUEST)\\s*\\(|\\||://|\\\\\\\\", RegexOption.IGNORE_CASE)
+
+/** Ways to show a number, by names a model can use. */
+internal val NUMBER_LOOKS = listOf("" to "General", "date" to "yyyy\\-mm\\-dd", "time" to "yyyy\\-mm\\-dd hh:mm", "currency" to "\"$\"#,##0.00", "percent" to "0.0%", "number" to "#,##0.00", "whole" to "#,##0", "text" to "@")
 
 internal fun column(index: Int): String = (if (index >= 26) column(index / 26 - 1) else "") + ('A' + index % 26)
 
 internal fun sheetFile(sheets: List<Sheet>, title: String): ByteArray {
     val file = Package()
-    val formats = listOf("" to "General", "date" to "yyyy\\-mm\\-dd", "time" to "yyyy\\-mm\\-dd hh:mm", "currency" to "\"$\"#,##0.00", "percent" to "0.0%", "number" to "#,##0.00", "whole" to "#,##0", "text" to "@")
+    val formats = NUMBER_LOOKS
     fun style(format: String, header: Boolean) = formats.indexOfFirst { it.first == format }.coerceAtLeast(0) + if (header) formats.size else 0
     val used = HashSet<String>()
     val names = sheets.mapIndexed { i, sheet ->
-        val base = sheet.name.replace(Regex("[\\\\/?*\\[\\]:]"), " ").trim().trim('\'').take(31).ifEmpty { "Sheet ${i + 1}" }
-        generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base.take(27)} $it" }.first { used.add(it.lowercase()) }
+        sheetName(sheet.name, "Sheet ${i + 1}", used)
     }
     sheets.forEachIndexed { n, sheet ->
         val columns = sheet.rows.maxOfOrNull { it.size } ?: 0
@@ -208,8 +210,14 @@ internal fun sheetFile(sheets: List<Sheet>, title: String): ByteArray {
     return file.finish("xl/workbook.xml", title)
 }
 
+/** A name Excel allows, that isn't one of those [used] in small letters. Adds it to them. */
+internal fun sheetName(wanted: String, otherwise: String, used: MutableSet<String>): String {
+    val base = wanted.replace(Regex("[\\\\/?*\\[\\]:]"), " ").trim().trim('\'').take(31).ifEmpty { otherwise }
+    return generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base.take(27)} $it" }.first { used.add(it.lowercase()) }
+}
+
 /** Excel's number for a date like 2026-12-30 or 2026-12-30 14:05, or null if that isn't one. */
-private fun serial(text: String): Double? = runCatching {
+internal fun serial(text: String): Double? = runCatching {
     val start = LocalDate.of(1899, 12, 30)
     if (text.length == 10) ChronoUnit.DAYS.between(start, LocalDate.parse(text)).toDouble()
     else ChronoUnit.SECONDS.between(start.atStartOfDay(), LocalDateTime.parse(text.replace(' ', 'T'))) / 86_400.0
