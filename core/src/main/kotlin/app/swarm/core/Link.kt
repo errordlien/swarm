@@ -58,6 +58,8 @@ data class Device(
     val server: Boolean = false,
     /** Its Swarm is new enough for Main to read the other channels there. */
     val channels: Boolean = false,
+    /** It keeps its chats in the same account on the person's server as this one does, or would. */
+    val chatsInAccount: Boolean = false,
     /** Linked by itself, through the person's Matrix account. It goes when it's gone from there. */
     val auto: Boolean = false,
     /** It may work in folders here. One that linked by itself may not until the person says so. */
@@ -103,7 +105,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */

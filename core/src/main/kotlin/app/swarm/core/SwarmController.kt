@@ -101,6 +101,9 @@ data class SwarmState(
     /** Deleting something here deletes it on other devices as well. */
     val synced: Boolean get() = settings.devices.any { it.chats } || settings.hive?.chats == true
 
+    /** Whether chats are the same here and on [device] through the person's server, so it makes no difference if the two swap them as well. */
+    fun sharesThroughServer(device: Device): Boolean = device.chatsInAccount && serverChats.state == ServerChatsState.ON
+
     /** A chat from the server can name a device that isn't linked, like this one before a reinstall. The same provider here does as well. */
     private fun reachable(ref: ModelRef) = if (ref.device != null && settings.devices.none { it.id == ref.device } && settings.providers.any { it.id == ref.providerId }) ref.copy(device = null) else ref
 
@@ -244,7 +247,7 @@ class SwarmController(
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
@@ -1404,6 +1407,9 @@ class SwarmController(
         saveSettings()
     }
 
+    /** Tells one account's chat storage from another's. */
+    private fun storage(): String? = account.session()?.let { (who, key) -> SettingsKey.name("chats", who.userId, key.id) }
+
     private inner class Links {
         private val ready = Mutex()
         private var link: Link? = null
@@ -1609,7 +1615,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage()))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -1647,7 +1653,7 @@ class SwarmController(
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage()) }
                 sendStops()
                 sync(id)
             }

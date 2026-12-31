@@ -77,8 +77,10 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
                 }
                 IconButton({ unlinking = device }) { if (device.id in listed) Icon(Icons.Outlined.VisibilityOff, "Hide ${device.name}") else Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SwitchRow("Same chats, projects and memory on both", device.chats) { swarm.syncChats(device.id, it) }
+            if (!state.sharesThroughServer(device)) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SwitchRow("Same chats, projects and memory on both", device.chats) { swarm.syncChats(device.id, it) }
+            }
             if (platform.isDesktop || state.settings.held.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SwitchRow("Can use this device's folders", device.folderAccess, if (device.folderAccess) null else "Off until you allow it, because it linked by itself.".takeIf { device.auto }) { swarm.allowFolders(device.id, it) }

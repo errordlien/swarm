@@ -246,6 +246,8 @@ ones included, in either direction.
 - Chats are kept the same on linked devices, whenever both have Swarm open. If
   you add to one on both while they're apart, both versions are kept. Deleting a
   chat deletes it on all of them. You can turn this off for each device.
+  Two devices that both [keep chats on your server](#chats-on-your-own-server) don't
+  show that switch, because their chats are the same either way.
 
 The connection is end-to-end encrypted ([iroh](https://www.iroh.computer)). It
 goes directly between devices when it can. Otherwise it passes through iroh's
