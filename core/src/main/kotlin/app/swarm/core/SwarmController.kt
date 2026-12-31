@@ -193,7 +193,7 @@ class SwarmController(
     /** Which folders this device can hold for projects. None unless it's set. */
     private val places: FolderPlaces? = null,
     /** Shorter in tests. */
-    second: Long = 1_000,
+    private val second: Long = 1_000,
     /** More tools, for the chat with this id. */
     tools: (String) -> List<Tool> = { emptyList() },
     /** What was allowed for good in a chat, where that should outlast this run. */
@@ -213,6 +213,8 @@ class SwarmController(
     private val runsWatches: Boolean = false,
     /** Set where there's no screen to follow them on. */
     private val watchKeeper: WatchKeeper? = null,
+    /** Whether finished chats are read here for notes that were missed. */
+    private val catchesUp: Boolean = false,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -290,6 +292,7 @@ class SwarmController(
                 scope.launch { watchNews(chats.associateBy { it.id }) }
                 scope.launch { watchRequests() }
                 if (runsWatches) scope.launch { startWatches() }
+                if (catchesUp) scope.launch { catchUp() }
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
             }
         }
@@ -467,9 +470,9 @@ class SwarmController(
         keys.keys.filter { it.startsWith(CloudAccount.PREFIX) && it.substringBefore('#') !in accounts }
     } + keys.keys.filter { (it.endsWith(LinkedFolders.PASSWORD) || it.endsWith(LinkedFolders.PRIVATE_KEY)) && it.substringBefore('#') !in live }
 
-    /** What the model is told ahead of the chat. */
-    private suspend fun instructions(general: String, project: Project?): String {
-        val remembered = state.value.settings.takeIf { it.memory }?.let { state.value.notes.forModel() }.orEmpty()
+    /** What the model is told ahead of a chat [about] this. */
+    private suspend fun instructions(general: String, project: Project?, about: String): String {
+        val remembered = state.value.settings.takeIf { it.memory }?.let { state.value.notes.forModel(about) }.orEmpty()
         if (project == null) return listOf(general.trim(), ARTIFACT_HINT, remembered).filter { it.isNotEmpty() }.joinToString("\n\n")
         return withContext(Dispatchers.IO) {
             buildList {
@@ -880,7 +883,7 @@ class SwarmController(
             ?: throw ChatException("This needs a model that's set up here. The one that's picked runs on another device.")
         val question = Message(parentId = null, role = Role.USER, text = text, createdAt = now())
         val blank = Message(parentId = question.id, role = Role.ASSISTANT, text = "", model = model, createdAt = now() + 1, state = MessageState.STREAMING)
-        val told = listOf(instructions(s.settings.instructions, null), aside).joinToString("\n\n")
+        val told = listOf(instructions(s.settings.instructions, null, text), aside).joinToString("\n\n")
         var last = blank
         engine.reply(Work(grants, null, blank, provider, keys[provider.id], model, listOf(question), told, alone = alone), checkpoint = {}) { last = it; onChange(it) }
         return last
@@ -939,7 +942,7 @@ class SwarmController(
                 throw ChatException("${it.name} needs the newest Swarm to work for a coordinator. Update it, open it, then try again.")
             }
             val part = team?.forModel() ?: if (state.value.onTeam(started)) THREAD_HINT else ""
-            listOf(instructions(settings.instructions, project), part, turn?.aside.orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n")
+            listOf(instructions(settings.instructions, project, history.filter { it.role == Role.USER }.takeLast(3).joinToString("\n") { it.text.take(4_000) }), part, turn?.aside.orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n")
         } catch (e: Exception) {
             if (stopped(e)) throw e
             show(started.id, reply.copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Couldn't read this project's files: ${e.message}"))
@@ -1228,12 +1231,12 @@ class SwarmController(
 
     private fun SwarmState.notesById() = if (settings.memory) notes.associate { it.id to it.text } else null
 
-    private fun Settings.noting(changes: List<NoteChange>) = copy(notes = changes.fold(notes) { notes, (id, text) ->
+    private fun Settings.noting(changes: List<NoteChange>) = copy(notes = changes.fold(notes) { notes, (id, text, core, from) ->
         val old = notes.firstOrNull { it.id == id }
         val at = maxOf(now(), (old?.changedAt ?: 0) + 1)
         when {
             old?.deleted == true || (old == null && (text == null || notes.any { !it.deleted && it.text == text })) -> notes
-            else -> notes - setOfNotNull(old) + Note(id, text.orEmpty(), at, deleted = text == null)
+            else -> notes - setOfNotNull(old) + Note(id, text.orEmpty(), at, deleted = text == null, core = text != null && (core ?: old?.core ?: false), from = if (text == null) null else from ?: old?.from)
         }
     })
 
@@ -1244,12 +1247,12 @@ class SwarmController(
     }
 
     /** Adds a note, or changes the one with this [id]. */
-    fun saveNote(text: String, id: String? = null) {
+    fun saveNote(text: String, id: String? = null, core: Boolean? = null) {
         val clean = text.trim().take(MAX_NOTE).ifEmpty { return }
         // Deleted while it was being changed: keep what was typed.
         val here = id?.takeIf { state.value.notes.any { note -> note.id == it } }
         if (here == null && state.value.notes.size >= MAX_NOTES) { alert("Memory is full. Delete something first."); return }
-        note(listOf(NoteChange(here ?: newId().take(8), clean)))
+        note(listOf(NoteChange(here ?: newId().take(8), clean, core)))
     }
 
     /** Adds several at once, as many as there's room for. */
@@ -1265,6 +1268,33 @@ class SwarmController(
     fun useMemory(on: Boolean) {
         account.whole { mutable.update { it.copy(settings = it.settings.copy(memory = on)) } }
         saveSettings()
+    }
+
+    /** Lets this device read finished chats for notes that were missed. */
+    fun learn(on: Boolean) { mutable.update { it.copy(settings = it.settings.copy(learn = on)) }; saveSettings() }
+
+    fun setLearnLimit(tokens: Long) { mutable.update { it.copy(settings = it.settings.copy(learnLimit = tokens.coerceIn(MIN_LEARN, 100_000_000))) }; saveSettings() }
+
+    private suspend fun catchUp() {
+        val reader = CatchUp(client, { state.value }, keys::get, now)
+        while (!closing) {
+            // It can be switched on another device too, so this goes by what it finds.
+            state.value.settings.run { if (!memory) Long.MAX_VALUE else if (learnFrom == Long.MAX_VALUE) now() else learnFrom }.let { from ->
+                if (from != state.value.settings.learnFrom) { mutable.update { it.copy(settings = it.settings.copy(learnFrom = from)) }; saveSettings() }
+            }
+            val more = reader.next { chatId, read ->
+                mutable.update { s ->
+                    // Counted even if it came to nothing. What it found is dropped if the person changed their mind meanwhile.
+                    val spent = s.settings.copy(learnSpent = s.settings.learnedOn(read.day) + read.tokens, learnSpentOn = read.day)
+                    val chat = s.chats[chatId]?.takeIf { s.settings.memory && s.settings.learn && read.upTo != null } ?: return@update s.copy(settings = spent)
+                    val changes = read.found.changes(s.notes, chatId, read.upTo!!)
+                    s.copy(settings = spent.noting(changes), chats = s.chats + (chatId to chat.copy(learnedAt = maxOf(chat.learnedAt, read.upTo))))
+                }
+                saveSettings()
+                if (read.upTo != null) { keep(chatId); links.changed() }
+            }
+            delay(if (more) 5 * second else 60 * second)
+        }
     }
 
     private fun start(chatId: String, reply: Message, write: suspend () -> Unit) {

@@ -187,7 +187,7 @@ internal class ChatSync(
                 // The same message only differs if something went wrong, or an older Swarm dropped the files its tools made. Any choice will do, if both make it.
                 .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxWith(compareBy({ m: Message -> m.files.size }, { m -> json.encodeToString(m) })) } }
             val placed = if (a.projectAt != b.projectAt) maxOf(a, b, compareBy { it.projectAt }) else newest
-            return newest.copy(projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt))
+            return newest.copy(projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt))
         }
     }
 }

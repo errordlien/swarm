@@ -152,6 +152,8 @@ data class Conversation(
     val changedAt: Long = 0,
     /** When the person last renamed it. */
     val titledAt: Long = 0,
+    /** How far it has been read for things to remember. See [CatchUp]. */
+    val learnedAt: Long = 0,
 ) {
     val changed: Long get() = maxOf(changedAt, updatedAt)
     /** A reply is still arriving. */
@@ -378,6 +380,14 @@ data class Settings(
     /** Let models use and add to [notes]. */
     val memory: Boolean = true,
     val notes: List<Note> = emptyList(),
+    /** Read finished chats for notes that were missed. Not synced: the server could turn it on, and it spends tokens. */
+    val learn: Boolean = true,
+    /** Tokens that may take here in a day, what it has used, and on which day. */
+    val learnLimit: Long = 100_000,
+    val learnSpent: Long = 0,
+    val learnSpentOn: String = "",
+    /** What was said before this is left alone, as memory was off. [Long.MAX_VALUE] while it still is. */
+    val learnFrom: Long = 0,
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
     /** How this device reaches the linked folders it holds, by [ProjectFolder.id]. */

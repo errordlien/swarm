@@ -135,7 +135,7 @@ internal class Engine(
             var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
             val research = history.lastOrNull { it.role == Role.USER }?.research == true
-            val own = more(work.chatId).mapTo((WATCH_TOOLS + REMEMBER + FORGET + SUGGEST_CHANNEL + CREATE_CHANNEL).toHashSet()) { it.name }
+            val own = more(work.chatId).mapTo((WATCH_TOOLS + MEMORY_TOOLS + SUGGEST_CHANNEL + CREATE_CHANNEL).toHashSet()) { it.name }
             // What comes with Swarm isn't something the person set up, so don't fuss about it.
             val wanted = research || all.any { !it.extra && it.name !in own }
             val noTools = if (work.team?.alone == false) NO_TEAM else NO_TOOLS
@@ -286,7 +286,7 @@ internal class Engine(
         work.team?.let { tools += teamTools(work.blank.id, it) }
         tools += more(work.chatId)
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
-        val names = tools.mapTo((TEAM_TOOLS + REMEMBER + FORGET).toHashSet()) { it.name }
+        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS).toHashSet()) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
             // Taken now, so a key typed in later can't go to an address it wasn't meant for.
             val key = key(server.id)
