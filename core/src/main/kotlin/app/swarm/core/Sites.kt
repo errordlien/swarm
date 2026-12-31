@@ -1,5 +1,6 @@
 package app.swarm.core
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -21,7 +22,7 @@ internal object Sites {
 
     /** The sites a call names, sorted, so the same ones always read the same. Null if some of it isn't a site. */
     fun of(arguments: JsonObject): List<String>? {
-        val typed = arguments["sites"].let { if (it is JsonPrimitive) listOf(it) else arguments.list("sites") }
+        val typed = arguments["sites"].let { if (it is JsonPrimitive && parse(it.content) !is JsonArray) it.content.split(Regex("[,\\s]+")).map(::JsonPrimitive) else arguments.list("sites") }
         val names = typed.flatMap { one ->
             // As models tend to write them.
             val name = (one as? JsonPrimitive)?.content?.trim()?.lowercase()?.removePrefix("https://")?.removeSuffix("/") ?: return null

@@ -180,16 +180,18 @@ internal fun boxTool(files: ChatFiles, workshop: Workshop?, offers: Offers, run:
 )
 
 /** What the sandbox answers with. */
-internal fun ranFrom(answer: JsonObject): Ran {
+internal fun ranFrom(answer: JsonObject): Ran = try {
     fun files(name: String) = answer.list(name).filterIsInstance<JsonObject>().mapNotNull { file ->
         val typed = file.text("name") ?: return@mapNotNull null
         try { typed to Base64.getDecoder().decode(file.text("data").orEmpty()) } catch (_: IllegalArgumentException) { null }
     }
     fun names(name: String) = answer.list(name).mapNotNull { (it as? JsonPrimitive)?.content }
-    return Ran(
+    Ran(
         answer.text("output").orEmpty(), answer.text("exitCode")?.toIntOrNull() ?: 0, answer.text("timedOut") == "true", files("files"), names("leftOut"),
         files("looks"), names("notShown"), answer.text("fresh") == "true", answer.text("kept") == "true", names("already"), names("refused"),
     )
+} catch (e: OutOfMemoryError) {
+    throw ChatException("What the code made is too big for this device.", e)
 }
 
 /** For running code wherever [run] does that. [about] says what's there. */

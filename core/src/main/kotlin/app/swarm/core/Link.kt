@@ -97,6 +97,8 @@ internal sealed interface Ask {
     @Serializable data class File(val id: String) : Ask
     /** Run this code in the sandbox there. As many files come next as there are [names]. */
     @Serializable data class Code(val language: String, val code: String, val seconds: Int, val names: List<String>, val look: List<String>, val sites: List<String>, val session: String?) : Ask
+    /** Whether an [Code] would get anywhere now. */
+    @Serializable data object Ready : Ask
     /** Something with the files in a linked folder. A [size] means that much content comes next. [passOn]: ask the device that holds it, if this one doesn't. */
     @Serializable data class Folder(
         val id: String, val what: FolderAsk, val path: String, val text: String = "", val limit: Long = 0,

@@ -29,11 +29,12 @@ import kotlin.concurrent.thread
  * that may reach some sites gets a network of its own, on which there's only a
  * gate that lets it through to those.
  */
-class DockerCode(private val folder: File, private val image: String = IMAGE, private val program: String = usualDocker()) {
+class DockerCode(private val folder: File, private val image: String = IMAGE, private val program: String? = null) {
     private val turn = Mutex()
     private val getting = Mutex()
     private val kept = File(folder, "kept")
-    @Volatile private var tidied = false
+    private var cleared = false
+    private var tidied = false
 
     /** Which image this is about, to notice when a new Swarm brings another. */
     internal val version: String get() = image
@@ -41,10 +42,10 @@ class DockerCode(private val folder: File, private val image: String = IMAGE, pr
     /** Downloads the image, and tries whether code in it really is closed off. Throws a ChatException with what's wrong. The one that was [tried] before goes. */
     internal suspend fun prepare(tried: String?, say: (String) -> Unit) = getting.withLock {
         val engine = try { docker(20, "version", "--format", "{{.Server.Os}}") } catch (e: IOException) {
-            throw ChatException("Docker isn't on this PC. Install Docker Desktop, start it, and try again.", e)
+            throw ChatException("Docker isn't on this PC. Install Docker Desktop and start it.", e)
         }
-        if (engine.exit != 0) throw ChatException("Docker isn't running. Start Docker Desktop and try again.")
-        if (engine.text.trim() != "linux") throw ChatException("Docker is set to Windows containers. Switch it to Linux containers from its icon in the taskbar, and try again.")
+        if (engine.exit != 0) throw ChatException("Docker isn't running. Start Docker Desktop.")
+        if (engine.text.trim() != "linux") throw ChatException("Docker is set to Windows containers. Switch it to Linux containers from its icon in the taskbar.")
         if (docker(20, "image", "inspect", "--format", "ok", image).exit != 0) {
             say("Downloading the sandbox. It's about 1 GB, so this can take a while.")
             val pulled = docker(3 * 60 * 60, "pull", "--quiet", image)
@@ -53,11 +54,20 @@ class DockerCode(private val folder: File, private val image: String = IMAGE, pr
         say("Trying it out.")
         val check = ranFrom(run(CodeJob("python", CHECK, 120, emptyMap(), sites = listOf("pypi.org")), null))
         if (check.output.trim() != "reached []" || check.refused != listOf("example.com")) {
-            throw ChatException("The sandbox runs, but something isn't the way it should be, so it stays off: ${visible(check.output).trim().take(300)}")
+            throw UnsafeException("The sandbox runs, but something isn't the way it should be, so it stays off: ${visible(check.output).trim().take(300)}")
         }
         // Docker keeps it if something else still uses it.
         if (tried != null && tried != image) docker(60, "image", "rm", tried)
     }
+
+    /** Code in it could get at something it shouldn't. */
+    internal class UnsafeException(message: String) : ChatException(message)
+
+    /** Removes what a Swarm that wasn't closed properly left behind. */
+    internal suspend fun start() { if (folder.exists()) turn.withLock { try { tidy() } catch (_: IOException) { } } }
+
+    /** Deletes the folders kept for more runs, or only those that nobody used for a while. */
+    internal fun forget(all: Boolean) = kept.listFiles().orEmpty().filter { all || System.currentTimeMillis() - it.lastModified() > KEEP_MS }.forEach { it.delete() }
 
     /** Whether it can run something now. */
     internal suspend fun ready(): Boolean = try { docker(10, "image", "inspect", "--format", "ok", image).exit == 0 } catch (_: IOException) { false }
@@ -83,7 +93,7 @@ class DockerCode(private val folder: File, private val image: String = IMAGE, pr
             val ran = docker(
                 job.seconds + 60L, "run", "--name", box, *net.toTypedArray(), *CLOSED, "--log-driver", "none",
                 "--tmpfs", "/work:rw,nosuid,nodev,${if (online) "exec,size=3072" else "noexec,size=512"}m,mode=1777", "--memory", "${room}g", "--memory-swap", "${room}g", "--pids-limit", "128",
-                "--cpu-period", "100000", "--cpu-quota", "200000", "--mount", "type=bind,src=${given.absolutePath},dst=/in,readonly", image,
+                "--cpu-period", "100000", "--cpu-quota", "200000", "--volume", "${given.absolutePath}:/in:ro", image,
             )
             val answer = parse(ran.text) as? JsonObject ?: throw ChatException(
                 if (ran.exit == 137) "The code used more than the $room GB of memory there is, which its files count towards."
@@ -127,6 +137,8 @@ class DockerCode(private val folder: File, private val image: String = IMAGE, pr
             put("look", JsonArray(job.look.map(::JsonPrimitive)))
         }.toString())
         File(dir, "code").writeText(job.code)
+        // Windows would take them for the same file.
+        if (job.files.keys.distinctBy { it.lowercase() }.size < job.files.size) throw ChatException("Two of those files have the same name apart from capitals. Use them in separate runs, and rename one in between.")
         job.files.forEach { (name, bytes) ->
             if (!NAME.matches(name) || name.startsWith(".")) throw ChatException("\"$name\" can't be a file's name in the sandbox. Rename it first.")
             File(files, name).writeBytes(bytes)
@@ -143,18 +155,19 @@ class DockerCode(private val folder: File, private val image: String = IMAGE, pr
         val next = File(kept, old.name + ".next")
         next.writeBytes(try { Base64.getDecoder().decode(packed) } catch (e: IllegalArgumentException) { throw ChatException("The sandbox gave an odd answer.", e) })
         Files.move(next.toPath(), old.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        kept.listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > KEEP_MS }.forEach { it.delete() }
     }
 
     /** Removes what's left from a time Swarm didn't close properly. */
     private suspend fun tidy() {
+        if (!cleared) withContext(Dispatchers.IO) { folder.deleteRecursively(); folder.mkdirs() }
+        cleared = true
         if (tidied) return
-        tidied = true
-        withContext(Dispatchers.IO) { folder.deleteRecursively(); folder.mkdirs() }
         val boxes = docker(20, "ps", "--all", "--quiet", "--filter", "label=$LABEL").words()
         if (boxes.isNotEmpty()) docker(60, "rm", "--force", *boxes.toTypedArray())
         val networks = docker(20, "network", "ls", "--quiet", "--filter", "label=$LABEL").words()
         if (networks.isNotEmpty()) docker(60, "network", "rm", *networks.toTypedArray())
+        // With Docker itself not running, there's another try later.
+        tidied = docker(20, "version", "--format", "{{.Server.Os}}").exit == 0
     }
 
     private class Said(val exit: Int, val text: String, val errors: String) {
@@ -163,7 +176,7 @@ class DockerCode(private val folder: File, private val image: String = IMAGE, pr
     }
 
     private suspend fun docker(seconds: Long, vararg arguments: String): Said {
-        val process = withContext(Dispatchers.IO) { ProcessBuilder(listOf(program) + arguments).start() }
+        val process = withContext(Dispatchers.IO) { ProcessBuilder(listOf(program ?: usualDocker()) + arguments).start() }
         try {
             process.outputStream.close()
             val out = ByteArrayOutputStream()

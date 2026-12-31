@@ -18,6 +18,7 @@ import mockwebserver3.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -52,8 +53,14 @@ class DockerCodeTest {
         assertEquals("kept\n", ranFrom(box.run(CodeJob("bash", "cat note", 30, emptyMap()), session)).output)
         val shell = ranFrom(box.run(CodeJob("powershell", "[bool](Get-Command Get-MadeUp -ErrorAction SilentlyContinue)", 60, emptyMap()), null))
         assertEquals("False\n", shell.output)
+        assertThrows(ChatException::class.java) { runBlocking { box.run(CodeJob("bash", "ls", 30, mapOf("A.txt" to ByteArray(1), "a.txt" to ByteArray(1))), null) } }
+        // Terraform's providers are programs that it downloads.
+        assertEquals("ran\n", ranFrom(box.run(CodeJob("bash", "cp /bin/true x; ./x && echo ran; rm x", 30, emptyMap(), sites = listOf("pypi.org")), null)).output)
         assertEquals("", left())
         assertEquals(listOf("kept"), dir.list()!!.toList())
+        assertEquals(1, File(dir, "kept").list()!!.size)
+        box.forget(all = true)
+        assertEquals(0, File(dir, "kept").list()!!.size)
 
         // Stopped half way, nothing stays behind.
         val job = launch(Dispatchers.Default) { box.run(CodeJob("bash", "sleep 60", 100, emptyMap(), sites = listOf("pypi.org")), null) }
@@ -73,7 +80,7 @@ class DockerCodeTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     if (request.url.encodedPath == "/v1/models") return MockResponse(body = """{"data":[{"id":"m"}]}""")
                     asks += request.body!!.utf8()
-                    val delta = if (asks.size > 1) """{"content":"done"},"finish_reason":"stop"""" else
+                    val delta = if (asks.size == 3) """{"tool_calls":[{"index":0,"id":"c","function":{"name":"run_code","arguments":"{\"language\":\"bash\",\"code\":\"sleep 90\",\"seconds\":100}"}}]},"finish_reason":"tool_calls"""" else if (asks.size > 1) """{"content":"done"},"finish_reason":"stop"""" else
                         """{"tool_calls":[{"index":0,"id":"c","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"import urllib.request as u\\nprint(u.urlopen('https://pypi.org/simple/pip/').status)\\nu.urlopen('https://example.com')\",\"sites\":[\"pypi.org\"]}"}}]},"finish_reason":"tool_calls""""
                     return MockResponse(body = "data: {\"choices\":[{\"delta\":$delta}]}\n\ndata: [DONE]\n\n")
                 }
@@ -100,6 +107,12 @@ class DockerCodeTest {
             val result = phone.until { !it.replying && it.open != null }.open!!.path().last().steps.single().calls.single()
             assertTrue(result.result, "200" in result.result!! && "wasn't allowed: example.com" in result.result!!)
             assertEquals("", left())
+
+            // Stopped here, it stops there.
+            assertTrue(phone.send("And something slow"))
+            withTimeout(30_000) { while (left().isEmpty()) delay(100) }
+            phone.stop()
+            withTimeout(30_000) { while (left().isNotEmpty()) delay(200) }
 
             // Off there means off here.
             pc.useDocker(false)

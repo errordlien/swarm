@@ -1,5 +1,6 @@
 package app.swarm.core
 
+import computer.iroh.IrohException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -301,6 +302,7 @@ class SwarmController(
                 if (keepsChats) serverChats.start()
                 // A new Swarm can come with a new sandbox.
                 if (docker != null && settings.dockerCode && settings.dockerTried != docker.version) useDocker(true)
+                if (docker != null) scope.launch { docker.start(); while (true) { delay(10 * 60_000); docker.forget(all = false) } }
                 // So the screen knows before the first message.
                 scope.launch { state.map { it.settings.hive?.userId }.distinctUntilChanged().collect { serverTools.offers() } }
                 // Even with no devices left, so it ends rather than waiting for good.
@@ -1789,24 +1791,34 @@ class SwarmController(
             wire.told().also { if (it is Told.No) throw ChatException(it.reason) }
         }
 
+        /** Whether that computer can run code now. */
+        suspend fun runsCode(id: String): Boolean = try { withTimeoutOrNull(8_000) { ask(id, Ask.Ready) } == Told.Ok } catch (_: ChatException) { false }
+
         /** Runs code in the sandbox of a linked computer. */
         suspend fun code(id: String, job: CodeJob, session: String?): JsonObject {
             val device = device(id) ?: throw ChatException("That device isn't linked any more.")
             return try {
                 link().call(id, device.ticket) { wire ->
                     wire.send(Ask.Code(job.language, job.code, job.seconds, job.files.keys.toList(), job.look, job.sites, session))
-                    job.files.values.forEach { wire.send(it) }
-                    wire.end()
-                    var answer: JsonObject? = null
-                    while (answer == null) when (val told = withTimeoutOrNull(60_000) { wire.told() }) {
-                        Told.Ok -> Unit
-                        Told.Ran -> answer = parse(wire.read(MAX_RAN).decodeToString()) as? JsonObject ?: throw ChatException("That device gave an odd answer.")
-                        is Told.No -> throw ChatException(told.reason)
-                        null -> throw UnreachableException()
-                        else -> throw ChatException("That device gave an odd answer.")
+                    try {
+                        // It may have said no already, and not be listening.
+                        try { job.files.values.forEach { wire.send(it) } } catch (_: IrohException) { }
+                        var answer: JsonObject? = null
+                        while (answer == null) when (val told = withTimeoutOrNull(60_000) { wire.told() }) {
+                            Told.Ok -> Unit
+                            Told.Ran -> answer = parse(wire.read(MAX_RAN).decodeToString()) as? JsonObject ?: throw ChatException("That device gave an odd answer.")
+                            is Told.No -> throw ChatException(told.reason)
+                            null -> throw UnreachableException()
+                            else -> throw ChatException("That device gave an odd answer.")
+                        }
+                        answer
+                    } finally {
+                        // Which stops the code there, if it's still running.
+                        withContext(NonCancellable) { runCatching { wire.close() } }
                     }
-                    answer
                 }
+            } catch (e: OutOfMemoryError) {
+                throw ChatException("What the code made is too big for this device.", e)
             } catch (e: UnreachableException) {
                 mutable.update { it.copy(reached = it.reached + (id to false)) }
                 throw ChatException("Can't reach ${device.name}, which runs code for this device. Is Swarm open there?", e)
@@ -2293,7 +2305,7 @@ class SwarmController(
     private suspend fun nearBox(): NearBox? {
         val all = Offers(code = true, office = true, powershell = true, internet = true)
         ownBox()?.takeIf { it.ready() }?.let { return NearBox(all, it::run) }
-        val there = state.value.run { settings.devices.firstOrNull { it.sandbox && reached[it.id] == true } } ?: return null
+        val there = state.value.run { settings.devices.firstOrNull { it.sandbox && reached[it.id] == true && links.runsCode(it.id) } } ?: return null
         return NearBox(all) { job, session -> links.code(there.id, job, session) }
     }
 
@@ -2304,18 +2316,29 @@ class SwarmController(
     fun useDocker(on: Boolean) {
         val docker = docker ?: return
         preparing?.cancel()
-        mutable.update { it.copy(settings = it.settings.copy(dockerCode = on), dockerNote = null, dockerBusy = on) }
+        // Not used while it's tried out again. The name of an older one stays, to remove that.
+        mutable.update { it.copy(settings = it.settings.copy(dockerCode = on, dockerTried = it.settings.dockerTried.takeIf { tried -> tried != docker.version }), dockerNote = null, dockerBusy = on) }
         saveSettings()
-        if (!on) return links.refresh()
+        if (!on) {
+            scope.launch(Dispatchers.IO) { host.stopCode(); docker.forget(all = true) }
+            return links.refresh()
+        }
         preparing = scope.launch {
             val me = coroutineContext[Job]
             fun mine(change: (SwarmState) -> SwarmState) = mutable.update { if (me?.isActive == true) change(it) else it }
-            try {
-                docker.prepare(state.value.settings.dockerTried) { note -> mine { it.copy(dockerNote = note) } }
-                mine { it.copy(settings = it.settings.copy(dockerTried = docker.version), dockerNote = null, dockerBusy = false) }
-            } catch (e: ChatException) {
-                // Left on where it worked before and only Docker is off now.
-                mine { it.copy(settings = it.settings.copy(dockerCode = it.settings.dockerTried != null), dockerNote = e.message, dockerBusy = false) }
+            while (true) {
+                try {
+                    docker.prepare(state.value.settings.dockerTried) { note -> mine { it.copy(dockerNote = note) } }
+                    mine { it.copy(settings = it.settings.copy(dockerTried = docker.version), dockerNote = null, dockerBusy = false) }
+                    break
+                } catch (e: DockerCode.UnsafeException) {
+                    mine { it.copy(settings = it.settings.copy(dockerCode = false), dockerNote = e.message, dockerBusy = false) }
+                    break
+                } catch (e: ChatException) {
+                    // Often Docker just hasn't started yet.
+                    mine { it.copy(dockerNote = "${e.message} Swarm tries again every two minutes.", dockerBusy = false) }
+                    delay(2 * 60_000)
+                }
             }
             saveSettings()
             links.refresh()
@@ -2333,7 +2356,9 @@ class SwarmController(
         running.forEach { it.cancelAndJoin() }
         chats.forEach { save(it) }
         writeSettings()
+        preparing?.cancelAndJoin()
         host.stop()
+        docker?.forget(all = true)
         // Anything queued before this has had its turn once the last write is done.
         unsaved.toList().forEach { save(it) }
         links.stop()

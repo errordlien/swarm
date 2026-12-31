@@ -154,6 +154,8 @@ class ServerToolsTest {
         assertTrue(tool.asks && "powershell" in tool.schema.toString() && "300 with sites" in tool.schema.toString())
         val plain = args("code" to "x", "language" to "pwsh")
         assertTrue(tool.known(plain) && tool.about(plain) == null)
+        // Lists written as text, as some models do.
+        for (typed in listOf("[\"terraform\"]", "terraform", "registry.terraform.io, releases.hashicorp.com")) assertEquals(listOf("registry.terraform.io", "releases.hashicorp.com"), Sites.of(args("sites" to typed)))
         val online = args("code" to "x", "language" to "pwsh", "sites" to listOf("terraform", "https://Management.Azure.com/", "registry.terraform.io"))
         assertFalse(tool.known(online))
         assertEquals("management.azure.com registry.terraform.io releases.hashicorp.com", tool.covers(online))
