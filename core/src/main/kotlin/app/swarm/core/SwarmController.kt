@@ -130,6 +130,16 @@ data class SwarmState(
     }
     /** A project's threads, newest first. */
     fun threads(projectId: String): List<Conversation> = chats.values.filter { it.projectId == projectId && it.isThread }.sortedByDescending { it.createdAt }
+    /** Whether [ref] runs on somebody's own hardware, which usually does one thing at a time. A device that doesn't say counts as that. */
+    fun atHome(ref: ModelRef): Boolean = if (ref.device == null) settings.providers.firstOrNull { it.id == ref.providerId }?.home == true
+        else settings.devices.firstOrNull { it.id == ref.device }?.offers?.firstOrNull { it.providerId == ref.providerId }?.home != false
+    /** Whether [thread] can start, beside the ones that are working. */
+    internal fun hasRoom(thread: Conversation): Boolean {
+        val working = chats.values.filter { it.isThread && it.busy }
+        if (working.size >= settings.threadsAtOnce) return false
+        val model = usable(thread.model)
+        return !settings.threadsAuto || model == null || !atHome(model) || working.none { usable(it.model)?.let { m -> m.device == model.device && m.providerId == model.providerId } == true }
+    }
     /** Part of a project that still exists, as its coordinator or a thread. */
     fun onTeam(chat: Conversation): Boolean = (chat.isThread || chat.isCoordinator) && project(chat.projectId) != null
     fun coordinator(projectId: String): Conversation? = chats[coordinatorOf(projectId)]?.takeIf { it.projectId == projectId }
@@ -522,12 +532,18 @@ class SwarmController(
         mutable.update { it.copy(projectId = projectId, openId = null, draftModel = null, draftFolder = null, meeting = true) }
     }
 
-    /** What a project's threads may run on, and how many of them, on this device. */
-    fun setThreads(projectId: String, models: List<ModelRef>, atOnce: Int) {
+    /** What a project's threads may run on, going by this device. */
+    fun setThreadModels(projectId: String, models: List<ModelRef>) {
         mutable.update { s ->
             val all = if (models.isEmpty()) s.settings.threadModels - projectId else s.settings.threadModels + (projectId to models.distinct())
-            s.copy(settings = s.settings.copy(threadModels = all, threadsAtOnce = atOnce.coerceIn(1, MOST_THREADS)))
+            s.copy(settings = s.settings.copy(threadModels = all))
         }
+        saveSettings()
+    }
+
+    /** How many threads work at once on this device, in all projects: never more than [most], and fewer where [auto] finds that's as fast. */
+    fun limitThreads(auto: Boolean, most: Int) {
+        mutable.update { it.copy(settings = it.settings.copy(threadsAuto = auto, threadsAtOnce = most.coerceIn(1, MOST_THREADS))) }
         saveSettings()
         pump()
     }
@@ -660,9 +676,8 @@ class SwarmController(
             val s = state.value
             val lost = s.settings.mail.map { it.to }.filter { to -> s.chats[to]?.let(s::onTeam) != true }.toSet()
             if (lost.isNotEmpty()) dropMail(lost)
-            val room = s.chats.values.count { it.isThread && it.busy } < s.settings.threadsAtOnce
             val next = s.settings.mail.map { it.to }.distinct().mapNotNull(s.chats::get).firstOrNull { chat ->
-                s.onTeam(chat) && !chat.busy && if (chat.isThread) room else !s.waitsForPerson(chat)
+                s.onTeam(chat) && !chat.busy && if (chat.isThread) s.hasRoom(chat) else !s.waitsForPerson(chat)
             } ?: break
             if (!deliver(next, s.mailFor(next.id), s.usable(next.model), null, quiet = true)) break
         }
@@ -1739,7 +1754,7 @@ class SwarmController(
         const val SIGN_IN = "#sign-in"
         private const val STRANGER = "That device doesn't know this one. Link them again."
         const val COORDINATOR = "Coordinator"
-        const val MOST_THREADS = 8
+        const val MOST_THREADS = 20
         /** Threads a coordinator is told about. */
         private const val MAX_LISTED = 40
         private const val SAVE_MS = 3_000L

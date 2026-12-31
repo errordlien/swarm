@@ -52,6 +52,9 @@ fun isExposed(baseUrl: String): Boolean {
     return !url.isHttps && !isLocalHost(url.host)
 }
 
+/** It runs on this device or its network, and not in the cloud. */
+val Provider.home: Boolean get() = baseUrl.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true
+
 data class ProviderPreset(val name: String, val baseUrl: String, val needsKey: Boolean, val hint: String)
 
 val providerPresets = listOf(

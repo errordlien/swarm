@@ -379,8 +379,10 @@ data class Settings(
     val mail: List<Mail> = emptyList(),
     /** Replies that a coordinator is waiting for, with the thread each is in. */
     val awaited: Map<String, String> = emptyMap(),
-    /** How many threads may work at once on this device. The others wait their turn. */
-    val threadsAtOnce: Int = 3,
+    /** The most threads that may work at once on this device. The others wait their turn. */
+    val threadsAtOnce: Int = 8,
+    /** Run fewer than that where more wouldn't be faster: a server at home does one thing at a time. */
+    val threadsAuto: Boolean = true,
     /** What each project's threads may run on, going by this device. The first is the usual one. None means whatever the coordinator runs on. */
     val threadModels: Map<String, List<ModelRef>> = emptyMap(),
     /** "light" or "dark", or null to go by the device. */

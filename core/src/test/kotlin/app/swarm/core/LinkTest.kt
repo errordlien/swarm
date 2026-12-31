@@ -63,7 +63,7 @@ class LinkTest {
         assertTrue(phone.swarm.offered(code(pc)))
         phone.swarm.acceptInvitation()
         val device = phone.until { it.settings.devices.isNotEmpty() }.settings.devices.single()
-        assertEquals("pc" to listOf(Offer("p", "Ollama", listOf("m1"))), device.name to device.offers)
+        assertEquals("pc" to listOf(Offer("p", "Ollama", listOf("m1"), home = true)), device.name to device.offers)
         pc.until { it.settings.devices.singleOrNull()?.name == "phone" }
         phone.swarm.pickModel(ModelRef("p", "m1", device.id))
         assertEquals(device.id, phone.swarm.state.value.device?.id)

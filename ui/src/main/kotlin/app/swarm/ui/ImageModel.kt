@@ -2,18 +2,15 @@ package app.swarm.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ModelRef
 import app.swarm.core.SwarmController
@@ -56,37 +54,29 @@ private fun ImageModelDialog(state: SwarmState, swarm: SwarmController, some: Bo
     val lists by produceState(emptyMap<String, List<String>>(), state.settings.providers) {
         state.settings.providers.forEach { provider -> value = value + (provider.id to swarm.pictureModels(provider)) }
     }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Pick an image model") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SearchBox(typed, { typed = it }, "Search, or type a model's name", Icons.Outlined.Search, Modifier.fillMaxWidth())
-                LazyColumn(Modifier.heightIn(max = 420.dp).fillMaxWidth()) {
-                    val wanted = typed.trim()
-                    state.settings.providers.forEach { provider ->
-                        val all = lists[provider.id]
-                        val models = all.orEmpty().filter { it.contains(wanted, ignoreCase = true) }
-                        item(key = provider.id) {
-                            Text(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            if (all == null) Text("Looking…", style = MaterialTheme.typography.bodyMedium)
-                            else if (all.isEmpty() && wanted.isEmpty()) Text("No image models that Swarm knows by name. If it has one, type its name above.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        val rows = if (wanted.isNotEmpty() && all.orEmpty().none { it.equals(wanted, ignoreCase = true) }) models + wanted else models
-                        items(rows, key = { "${provider.id}/$it" }) { model ->
-                            val ref = ModelRef(provider.id, model)
-                            Text(
-                                if (model in all.orEmpty()) model else "Use \"$model\"",
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .background(if (ref == state.settings.imageModel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .clickable { swarm.pickImageModel(ref); onClose() }.padding(12.dp),
-                            )
-                        }
-                    }
+    Popup("Pick an image model", onClose, other = if (some) "Turn off" else null, onOther = { swarm.pickImageModel(null); onClose() }, danger = true, scrolls = false) {
+        SearchBox(typed, { typed = it }, "Search, or type a model's name", Icons.Outlined.Search, Modifier.fillMaxWidth())
+        LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+            val wanted = typed.trim()
+            state.settings.providers.forEach { provider ->
+                val all = lists[provider.id]
+                val models = all.orEmpty().filter { it.contains(wanted, ignoreCase = true) }
+                item(key = provider.id) {
+                    Text(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (all == null) Text("Looking…", style = MaterialTheme.typography.bodyMedium)
+                    else if (all.isEmpty() && wanted.isEmpty()) Text("No image models that Swarm knows by name. If it has one, type its name above.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val rows = if (wanted.isNotEmpty() && all.orEmpty().none { it.equals(wanted, ignoreCase = true) }) models + wanted else models
+                items(rows, key = { "${provider.id}/$it" }) { model ->
+                    val ref = ModelRef(provider.id, model)
+                    Text(
+                        if (model in all.orEmpty()) model else "Use \"$model\"",
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .background(if (ref == state.settings.imageModel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            .clickable { swarm.pickImageModel(ref); onClose() }.padding(12.dp),
+                    )
                 }
             }
-        },
-        confirmButton = { TextButton(onClose) { Text("Close") } },
-        dismissButton = { if (some) TextButton({ swarm.pickImageModel(null); onClose() }) { Text("Turn off") } },
-    )
+        }
+    }
 }

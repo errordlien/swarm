@@ -1,8 +1,14 @@
 package app.swarm.core
 
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.toList
@@ -15,6 +21,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -23,8 +30,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import java.util.Base64
-import java.util.concurrent.TimeUnit
 
 /** The address may be fine for chatting, but it doesn't list its models. */
 class NoModelListException : ChatException("Something answered, but it didn't list any models. If the address is right, save it anyway and type a model's name when you pick one.")
@@ -83,7 +88,7 @@ class ChatClient(
         val request = request("${provider.baseUrl}/chat/completions", key)
             .header("Accept", "text/event-stream")
             .post(body).build()
-        return exchange(request, withTools = tools.isNotEmpty(), read = ::readReply)
+        return exchange(request, withTools = tools.isNotEmpty(), patient = true, read = ::readReply)
     }
 
     /** The models that make pictures, where the provider has a list of them. */
@@ -207,21 +212,35 @@ class ChatClient(
     }
 
     /** Runs a call off the main thread. Stopping the collector drops the connection straight away. */
-    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, withTools: Boolean = false, failed: (String?) -> ChatException? = { null }, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
-        val call = http.newCall(request)
+    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, withTools: Boolean = false, patient: Boolean = false, failed: (String?) -> ChatException? = { null }, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
+        val current = AtomicReference<Call>()
         launch(Dispatchers.IO) {
             try {
-                call.execute().use { response ->
-                    if (missing != null && response.code in setOf(404, 405, 501)) throw missing()
-                    if (!response.isSuccessful) throw failure(response, withTools, failed)
-                    read(response) { trySendBlocking(it) }
+                var waits = 0
+                while (true) {
+                    val call = http.newCall(request).also(current::set)
+                    // Stopped just before this one was there to cancel.
+                    ensureActive()
+                    val pause = call.execute().use { response ->
+                        if (missing != null && response.code in setOf(404, 405, 501)) throw missing()
+                        // Several threads at once can be too fast for a provider. It says how long to wait, unless it's out of credit.
+                        val wait = if (patient && response.code == 429 && waits < MAX_WAITS) response.header("Retry-After")?.trim()?.toIntOrNull()?.takeIf { it in 0..MAX_WAIT_SECONDS } else null
+                        if (wait == null) {
+                            if (!response.isSuccessful) throw failure(response, withTools, failed)
+                            read(response) { trySendBlocking(it) }
+                        }
+                        wait
+                    } ?: break
+                    waits++
+                    // Not all at the same moment again.
+                    delay(pause * 1000L + Random.nextLong(500))
                 }
                 close()
             } catch (e: Exception) {
                 close(explain(e, "The provider"))
             }
         }
-        awaitClose { call.cancel() }
+        awaitClose { current.get()?.cancel() }
     }
 
     private fun failure(response: Response, withTools: Boolean, own: (String?) -> ChatException?): ChatException {
@@ -245,6 +264,9 @@ class ChatClient(
 
     private companion object {
         const val MAX_ERROR_BYTES = 64L * 1024
+        /** How often, and how long, to wait for a provider that wants things slower. */
+        const val MAX_WAITS = 4
+        const val MAX_WAIT_SECONDS = 60
         const val MAX_ANSWER = 64L * 1024 * 1024
         val SHAPE = Regex("\\bsize\\b|aspect.?ratio|resolution|dimension", RegexOption.IGNORE_CASE)
         val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)

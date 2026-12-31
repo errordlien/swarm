@@ -127,7 +127,8 @@ class TeamTest {
     }
 
     @Test fun `runs only so many at once`() = runBlocking {
-        swarm.setThreads(project.id, listOf(ModelRef(provider.value.id, "m2")), 2)
+        swarm.setThreadModels(project.id, listOf(ModelRef(provider.value.id, "m2")))
+        swarm.limitThreads(auto = false, most = 2)
         script["Go"] = { uses(*(1..5).map { start("T$it", "Work $it") }.toTypedArray()) }
         val running = AtomicInteger()
         val peak = AtomicInteger()
@@ -139,6 +140,41 @@ class TeamTest {
         assertTrue(threads().all { it.path().last().state == MessageState.DONE && it.model?.model == "m2" })
         assertEquals(2, peak.get())
         assertEquals("m1", lead().model?.model)
+    }
+
+    @Test fun `takes turns on a server at home by itself`() = runBlocking {
+        assertTrue(swarm.state.value.settings.threadsAuto)
+        script["Go"] = { uses(*(1..3).map { start("T$it", "Work $it") }.toTypedArray()) }
+        val running = AtomicInteger()
+        val peak = AtomicInteger()
+        (1..3).forEach { n -> script["Work $n"] = { peak.accumulateAndGet(running.incrementAndGet(), ::maxOf); Thread.sleep(100); running.decrementAndGet(); says("done $n") } }
+        swarm.send("Go")
+        until { s -> s.threads(project.id).size == 3 }
+        quiet()
+        assertTrue(threads().all { it.path().last().state == MessageState.DONE })
+        assertEquals(1, peak.get())
+    }
+
+    @Test fun `finds room for a thread`() {
+        val home = Provider("home", "Home PC", "http://192.168.1.20:11434/v1")
+        val cloud = Provider("cloud", "Cloud", "https://api.example.com/v1")
+        val pc = Device("d", "PC", "", listOf(Offer("a", "Ollama", listOf("m"), home = true), Offer("b", "Cloud", listOf("m"), home = false), Offer("c", "Old", listOf("m"))))
+        fun thread(n: Int, model: ModelRef, busy: Boolean) = Conversation("thread-$n", "T", 1, 1, if (busy) listOf(Message("m$n", null, Role.ASSISTANT, "", createdAt = 1, state = MessageState.STREAMING)) else emptyList(), "m$n", model, projectId = "p")
+        fun room(model: ModelRef, vararg busy: ModelRef, auto: Boolean = true, most: Int = 4) = thread(0, model, false).let { new ->
+            SwarmState(chats = busy.mapIndexed { i, it -> thread(i + 1, it, true) }.associateBy { it.id }, settings = Settings(listOf(home, cloud), devices = listOf(pc), threadsAuto = auto, threadsAtOnce = most)).hasRoom(new)
+        }
+        val (atHome, inCloud) = ModelRef("home", "m") to ModelRef("cloud", "m")
+        assertTrue(room(atHome))
+        assertFalse(room(atHome, atHome))
+        // Two different places don't wait for each other.
+        assertTrue(room(inCloud, atHome) && room(atHome, inCloud) && room(ModelRef("a", "m", "d"), atHome))
+        assertTrue(room(inCloud, inCloud, inCloud, inCloud))
+        assertFalse(room(inCloud, inCloud, inCloud, inCloud, inCloud))
+        assertFalse(room(ModelRef("a", "m", "d"), ModelRef("a", "m", "d")) || room(ModelRef("c", "m", "d"), ModelRef("c", "m", "d")))
+        assertTrue(room(ModelRef("b", "m", "d"), ModelRef("b", "m", "d")))
+        // Told to, it uses all there is.
+        assertTrue(room(atHome, atHome, auto = false))
+        assertFalse(room(atHome, atHome, auto = false, most = 1))
     }
 
     @Test fun `has the person approve what a thread does`() = runBlocking {
@@ -241,7 +277,7 @@ class TeamTest {
     }
 
     @Test fun `stops everything, and keeps what was still to be done`() = runBlocking {
-        swarm.setThreads(project.id, emptyList(), 1)
+        swarm.limitThreads(auto = false, most = 1)
         val hold = CountDownLatch(1)
         script["Begin"] = { uses(start("One", "First job"), start("Two", "Second job")) }
         script["First job"] = { hold.await(10, TimeUnit.SECONDS); says("done") }

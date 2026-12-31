@@ -102,6 +102,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role as ButtonRole
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -138,7 +140,7 @@ private val ReadingWidth = 768.dp
 data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false, val review: Boolean = false)
 
 @Composable
-fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: (SettingsPage?) -> Unit) {
+fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: (SettingsPage?) -> Unit, onProject: (String) -> Unit) {
     val place = state.openId.orEmpty()
     val draft = drafts[place] ?: Draft()
     val chat = state.open
@@ -164,7 +166,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Header(chat, state, swarm, onMenu)
+                    Header(chat, state, swarm, onMenu, onProject)
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = if (centred) Alignment.BottomCenter else Alignment.Center) {
                         when {
                             chat != null -> Messages(chat, state, swarm, platform, ::show)
@@ -197,17 +199,17 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
 }
 
 @Composable
-private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmController, onMenu: (() -> Unit)?) {
+private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmController, onMenu: (() -> Unit)?, onProject: (String) -> Unit) {
     val project = if (chat == null) state.project else state.project(chat.projectId)
     val thread = chat != null && chat.isThread && project != null
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
-        if (project != null) Box(Modifier.padding(start = 8.dp)) { ProjectIcon(project, 30.dp) }
+        if (project != null) Box(Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Open the project") { onProject(project.id) }.semantics { contentDescription = "Open ${project.name}" }) { ProjectIcon(project, 32.dp) }
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
             val title = chat?.title ?: if (state.meeting) SwarmController.COORDINATOR else if (project != null) "New chat" else ""
             if (title.isNotEmpty()) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-            if (project != null) Text(if (thread) "${project.name}, back to the coordinator" else project.name, if (thread) Modifier.clickable { swarm.openCoordinator(project.id) } else Modifier, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (thread) MaterialTheme.colorScheme.primary else quiet)
+            if (project != null) Text(if (thread) "${project.name}, back to the coordinator" else project.name, Modifier.clickable { if (thread) swarm.openCoordinator(project.id) else onProject(project.id) }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (thread) MaterialTheme.colorScheme.primary else quiet)
         }
     }
 }
@@ -473,7 +475,7 @@ private fun Files(files: List<Attachment>, swarm: SwarmController, platform: Pla
 }
 
 @Composable
-private fun Composer(
+internal fun Composer(
     draft: Draft,
     state: SwarmState,
     swarm: SwarmController,
@@ -481,6 +483,7 @@ private fun Composer(
     starts: Int,
     onSettings: () -> Unit,
     onChange: ((Draft) -> Draft) -> Unit,
+    hint: String = "Ask anything",
     onSend: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -533,7 +536,7 @@ private fun Composer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { field ->
                 Box {
-                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.open == null) "Ask anything" else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.open == null) hint else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     field()
                 }
             },
@@ -618,44 +621,37 @@ private fun Choice(name: String, about: String) = Column(Modifier.widthIn(max = 
 fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, onPick: (ModelRef) -> Unit, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { swarm.refreshDevices() }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(if (state.settings.devices.isEmpty()) "Pick a model" else "Pick a model and device") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SearchBox(query, { query = it }, "Search models", Icons.Outlined.Search, Modifier.fillMaxWidth())
-                LazyColumn(Modifier.heightIn(max = 420.dp).fillMaxWidth()) {
-                    val here = state.settings.providers.map { Offer(it.id, it.name, state.settings.models[it.id].orEmpty()) }
-                    val places = listOf<Device?>(null) + state.settings.devices
-                    places.forEach { device ->
-                        (device?.offers ?: here).forEach { offer ->
-                            val typed = query.trim()
-                            val models = offer.models.filter { it.contains(typed, ignoreCase = true) }
-                            item(key = "${device?.id}/${offer.providerId}") {
-                                Text(
-                                    offer.name + if (device == null) "" else " on ${device.name}" + if (state.reached[device.id] == false) " (not answering)" else "",
-                                    Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            // Some providers don't list everything they serve.
-                            val rows = if (typed.isNotEmpty() && offer.models.none { it.equals(typed, ignoreCase = true) }) models + typed else models
-                            items(rows, key = { "${device?.id}/${offer.providerId}/$it" }) { model ->
-                                val ref = ModelRef(offer.providerId, model, device?.id)
-                                val on = ref == picked
-                                Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                        .selectable(on, role = ButtonRole.RadioButton) { onPick(ref); onClose() }.heightIn(min = 46.dp).padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(if (model in offer.models) model else "Use \"$model\"", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                    if (on) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
+    Popup(if (state.settings.devices.isEmpty()) "Pick a model" else "Pick a model and device", onClose, scrolls = false) {
+        SearchBox(query, { query = it }, "Search models", Icons.Outlined.Search, Modifier.fillMaxWidth())
+        LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+            val here = state.settings.providers.map { Offer(it.id, it.name, state.settings.models[it.id].orEmpty()) }
+            val places = listOf<Device?>(null) + state.settings.devices
+            places.forEach { device ->
+                (device?.offers ?: here).forEach { offer ->
+                    val typed = query.trim()
+                    val models = offer.models.filter { it.contains(typed, ignoreCase = true) }
+                    item(key = "${device?.id}/${offer.providerId}") {
+                        Text(
+                            offer.name + if (device == null) "" else " on ${device.name}" + if (state.reached[device.id] == false) " (not answering)" else "",
+                            Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // Some providers don't list everything they serve.
+                    val rows = if (typed.isNotEmpty() && offer.models.none { it.equals(typed, ignoreCase = true) }) models + typed else models
+                    items(rows, key = { "${device?.id}/${offer.providerId}/$it" }) { model ->
+                        val ref = ModelRef(offer.providerId, model, device?.id)
+                        val on = ref == picked
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                .selectable(on, role = ButtonRole.RadioButton) { onPick(ref); onClose() }.heightIn(min = 46.dp).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (model in offer.models) model else "Use \"$model\"", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            if (on) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClose) { Text("Close") } },
-    )
+        }
+    }
 }

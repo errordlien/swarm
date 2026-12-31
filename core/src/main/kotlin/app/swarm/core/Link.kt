@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Models another device can run, by the provider they're set up under there. */
 @Serializable
-data class Offer(val providerId: String, val name: String, val models: List<String>)
+data class Offer(val providerId: String, val name: String, val models: List<String>, /** It runs on that device or its network. Null from an older Swarm, which doesn't say. */ val home: Boolean? = null)
 
 /** Another of the person's devices. */
 @Serializable

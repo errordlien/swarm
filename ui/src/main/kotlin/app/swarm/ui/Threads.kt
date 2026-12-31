@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,12 +39,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Conversation
-import app.swarm.core.ModelRef
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
 
-private val ThreadState.words: String
+internal val ThreadState.words: String
     get() = when (this) {
         ThreadState.QUEUED -> "Waiting its turn"
         ThreadState.WORKING -> "Working"
@@ -146,28 +144,43 @@ fun MeetCoordinator() {
     }
 }
 
-/** In a project's dialog: what its threads run on, and how many work at once. */
-@OptIn(ExperimentalLayoutApi::class)
+/** How many threads work at once. It's the same for every project on this device. */
 @Composable
-fun ThreadSettings(state: SwarmState, swarm: SwarmController, models: List<ModelRef>, atOnce: Int, onChange: (List<ModelRef>, Int) -> Unit) {
-    var picking by remember { mutableStateOf(false) }
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    Text("Threads", style = MaterialTheme.typography.titleSmall)
-    Text(
-        if (models.isEmpty()) "The coordinator's threads run on the same model as it does. Add one here to use another, on this or a linked device."
-        else "Threads run on the first of these, unless the coordinator picks another for the job.",
-        color = quiet, style = MaterialTheme.typography.bodySmall,
-    )
-    models.forEach { ref ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(ref.model + ref.device?.let { id -> " on " + (state.settings.devices.firstOrNull { it.id == id }?.name ?: "a device that isn't linked") }.orEmpty(), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton({ onChange(models - ref, atOnce) }) { Icon(Icons.Outlined.Close, "Remove ${ref.model}") }
+fun ThreadLimit(state: SwarmState, swarm: SwarmController) {
+    val settings = state.settings
+    Panel {
+        SwitchRow("Automatic", settings.threadsAuto, "Runs as many threads as your models can keep up with. Models on your own hardware take one at a time, and cloud models run side by side.") { swarm.limitThreads(it, settings.threadsAtOnce) }
+        Line()
+        Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Maximum at once", style = MaterialTheme.typography.titleSmall)
+                Text(if (settings.threadsAuto) "Never more than this, in all projects on this device." else "Always up to this many, in all projects on this device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Stepper(settings.threadsAtOnce, 1..SwarmController.MOST_THREADS, "threads") { swarm.limitThreads(settings.threadsAuto, it) }
         }
     }
-    TextButton({ picking = true }) { Text("Add a model") }
-    Text("How many work at once, in all projects on this device. Many home servers do one thing at a time, so there 1 is often as fast.", color = quiet, style = MaterialTheme.typography.bodySmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        (1..SwarmController.MOST_THREADS).filter { it <= 5 || it == SwarmController.MOST_THREADS }.forEach { n -> FilterChip(n == atOnce, { onChange(models, n) }, { Text("$n") }) }
+}
+
+/** What a project's threads run on. */
+@Composable
+fun ThreadModels(projectId: String, state: SwarmState, swarm: SwarmController) {
+    var picking by remember { mutableStateOf(false) }
+    val models = state.settings.threadModels[projectId].orEmpty()
+    Panel {
+        if (models.isEmpty()) Text("Threads run on the same model as the coordinator. Add one to use another, on this or a linked device.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        models.forEachIndexed { i, ref ->
+            if (i > 0) Line()
+            Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text(ref.model, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    val place = if (ref.device == null) state.settings.providers.firstOrNull { it.id == ref.providerId }?.name else state.settings.devices.firstOrNull { it.id == ref.device }?.name
+                    Text((place ?: "Not available here") + if (i == 0) ", used unless the coordinator picks another" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton({ swarm.setThreadModels(projectId, models - ref) }) { Icon(Icons.Outlined.Close, "Remove ${ref.model}", Modifier.size(18.dp)) }
+            }
+        }
+        Line()
+        TextButton({ picking = true }, Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) { Text("Add a model") }
     }
-    if (picking) ModelPicker(state, swarm, null, { onChange((models + it).distinct(), atOnce) }) { picking = false }
+    if (picking) ModelPicker(state, swarm, null, { swarm.setThreadModels(projectId, models + it) }) { picking = false }
 }
