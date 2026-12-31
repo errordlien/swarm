@@ -32,6 +32,8 @@ internal class Host(
     private val watches: Boolean,
     /** Whether this is an assistant on a server. */
     private val server: Boolean,
+    /** See [Told.Hi.chatsIn]. */
+    private val chatsIn: () -> String?,
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
@@ -42,7 +44,7 @@ internal class Host(
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn())
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {

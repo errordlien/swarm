@@ -82,7 +82,7 @@ enum class SettingsPage(val title: String, val about: String, val icon: ImageVec
     MODELS("Models", "Where your models run. API keys are encrypted on this device and only sent to their own provider.", Icons.Outlined.AutoAwesome),
     TOOLS("Tools", "What models can do besides talk, if they support it.", Icons.Outlined.Build),
     PERSONAL("Instructions and memory", "What every chat knows from the start.", Icons.Outlined.Psychology),
-    DEVICES("Devices", "Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Chats are kept the same on both. Swarm has to be open on both for that.", Icons.Outlined.Devices),
+    DEVICES("Devices", "Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Swarm has to be open on both.", Icons.Outlined.Devices),
     ACCOUNT("Account and sync", "Keep your settings the same everywhere you use Swarm, through your Matrix account.", Icons.Outlined.Sync),
     LOOK("Appearance", "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", Icons.Outlined.Palette),
 }

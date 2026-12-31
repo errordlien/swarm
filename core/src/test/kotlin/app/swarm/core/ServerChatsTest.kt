@@ -1,5 +1,6 @@
 package app.swarm.core
 
+import computer.iroh.presetMinimal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -140,7 +141,7 @@ class ServerChatsTest {
         private var opened: SwarmController? = null
         val swarm get() = opened ?: open().also { opened = it }
         private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
-        private fun open() = SwarmController(store, secrets, scope, now = clock::incrementAndGet, second = second)
+        private fun open() = SwarmController(store, secrets, scope, now = clock::incrementAndGet, second = second, network = Network(::presetMinimal, relayed = false))
         val state get() = swarm.state.value
 
         fun stop() = scope.cancel()
@@ -224,6 +225,25 @@ class ServerChatsTest {
         val still = at.get()
         delay(400)
         assertEquals(still, at.get())
+    }
+
+    @Test fun `linked devices know when the server already keeps their chats the same`() = runBlocking {
+        val pc = Device("pc"); val phone = Device("phone")
+        pc.signIn(); phone.signIn()
+        pc.on()
+        for (device in listOf(pc, phone)) device.swarm.linkByItself(true)
+        fun SwarmState.same() = settings.devices.singleOrNull()?.let(::sharesThroughServer)
+        pc.until("linked") { it.reached.containsValue(true) && it.same() == false }
+        // Only the PC keeps them there, so the phone still depends on the two swapping them.
+        phone.until("linked") { it.settings.devices.singleOrNull()?.chatsInAccount == true && it.same() == false }
+        phone.on()
+        phone.until("no difference") { it.same() == true }
+        pc.swarm.refreshDevices()
+        pc.until("no difference") { it.same() == true }
+        pc.swarm.keepChatsOnServer(false)
+        pc.until("a difference again") { it.same() == false }
+        phone.swarm.refreshDevices()
+        phone.until("a difference again") { it.same() == false }
     }
 
     @Test fun `two devices join what both wrote, and deletions follow`() = runBlocking {
