@@ -6,12 +6,17 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -34,17 +39,21 @@ internal class Host(
     private val server: Boolean,
     /** See [Told.Hi.chatsIn]. */
     private val chatsIn: () -> String?,
+    /** The sandbox here, if there is one and it's on. */
+    private val box: () -> DockerCode?,
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
     private class Running(val device: String, val folder: String?, /** Whether it can use any folder here. */ val inFolders: Boolean, val now: MutableStateFlow<Message>, val job: Job)
+    /** Runs of code for other devices. */
+    private val coding: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private val running = ConcurrentHashMap<String, Running>()
     /** Replies told to stop, in case that got here before the reply itself. */
     private val stopped: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn())
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -59,9 +68,28 @@ internal class Host(
                 wire.send(Told.Ok)
                 wire.send(bytes)
             }
+            is Ask.Code -> code(ask, wire)
+            is Ask.Ready -> wire.send(if (box()?.ready() == true) Told.Ok else Told.No(NO_BOX))
             is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File -> Unit
             is Ask.Folder -> if (trusted(device)) folders.serve(ask, wire) else wire.send(Told.No(NO_FOLDERS))
         }
+    }
+
+    /** Stops if the device that asked is gone, as then saying so fails. */
+    private suspend fun code(ask: Ask.Code, wire: Wire) = coroutineScope {
+        val sites = Sites.of(JsonObject(mapOf("sites" to JsonArray(ask.sites.map(::JsonPrimitive)))))
+        val box = box() ?: return@coroutineScope wire.send(Told.No(NO_BOX))
+        if (sites == null || ask.names.size > MAX_SENT_FILES || ask.names.distinct().size < ask.names.size) return@coroutineScope wire.send(Told.No("That isn't something the sandbox can run."))
+        val me = coroutineContext.job
+        coding += me
+        me.invokeOnCompletion { coding -= me }
+        val saying = launch { while (true) { delay(10_000); wire.send(Told.Ok) } }
+        var room = MAX_SENT.toInt()
+        val files = ask.names.associateWith { wire.read(room).also { bytes -> room -= bytes.size } }
+        val answer = box.run(CodeJob(ask.language, ask.code, ask.seconds.coerceIn(1, if (sites.isEmpty()) 300 else 900), files, ask.look, sites), ask.session)
+        saying.cancelAndJoin()
+        wire.send(Told.Ran)
+        wire.send(answer.toString().encodeToByteArray())
     }
 
     private fun mine(device: String, messageId: String) = running[messageId]?.takeIf { it.device == device }
@@ -143,11 +171,16 @@ internal class Host(
     fun dropFolder(folder: String) = running.values.filter { it.folder == folder }.forEach { it.job.cancel() }
 
     /** Stops everything, running commands included, before the app closes. */
-    suspend fun stop() = running.values.map { it.job }.forEach { it.cancelAndJoin() }
+    suspend fun stop() { stopCode(); running.values.map { it.job }.forEach { it.cancelAndJoin() } }
+
+    /** Ends the code that runs here for other devices. */
+    suspend fun stopCode() = coding.toList().forEach { it.cancelAndJoin() }
 
     private companion object {
         val GONE = Told.No("The other device no longer has this reply. Swarm may have restarted there.")
         const val NO_FOLDERS = "That device doesn't let this one use its folders yet. Turn that on there, in Settings under Devices."
+        const val NO_BOX = "That computer can't run code for other devices now."
+        const val MAX_SENT_FILES = 20
         const val PACE_MS = 100L
         const val KEEP_MS = 6 * 60 * 60 * 1000L
         const val LONGEST_MS = 24 * 60 * 60 * 1000L

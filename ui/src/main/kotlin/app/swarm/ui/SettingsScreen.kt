@@ -243,9 +243,19 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
                 "Use your Honeycomb to $offers", state.settings.serverTools,
                 listOfNotNull(
                     "Code, and the files it works on, are sent there without the encryption your saved chats have, and deleted ${if (state.offers.office) "within two hours of the last use" else "afterwards"}.".takeIf { state.offers.code },
+                    "Code reaches the internet only when you allow it, and only the sites you're shown.".takeIf { state.offers.code && state.offers.internet },
                     "Searches go through it to several search engines.".takeIf { state.offers.search },
                 ).joinToString(" "),
                 swarm::useServerTools,
+            )
+        }
+        if (swarm.runsDocker) {
+            HorizontalDivider(color = line)
+            SwitchRow(
+                "Run code in Docker on this PC", state.settings.dockerCode,
+                state.dockerNote ?: ("For when your Honeycomb can't, here and on your linked devices. It's the same sandbox, with PowerShell, Terraform and LibreOffice. It can't see your files or your network, and reaches the internet only when you allow it. " +
+                    "Needs Docker Desktop, and downloads about 1 GB."),
+                swarm::useDocker,
             )
         }
         if (swarm.runsCode && !(state.offers.code && state.settings.serverTools)) {

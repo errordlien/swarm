@@ -143,6 +143,37 @@ class ServerToolsTest {
         }
     }
 
+    @Test fun `code reaches only the sites the person agreed to`() = runBlocking {
+        val files = ChatFiles(emptyList()) { null }
+        val closed = tools.codeTool(files)
+        assertFalse(closed.asks || "sites" in closed.schema.toString() || "powershell" in closed.schema.toString())
+        assertTrue(closed.run(args("code" to "x", "language" to "bash", "sites" to listOf("terraform"))).failed)
+        answers["/api/info"] = MockResponse(body = """{"name":"honeycomb","sandbox":1,"office":1,"powershell":1,"internet":1}""")
+        val offers = tools.offers(fresh = true)
+        val tool = tools.codeTool(files, null, offers)
+        assertTrue(tool.asks && "powershell" in tool.schema.toString() && "300 with sites" in tool.schema.toString())
+        val plain = args("code" to "x", "language" to "pwsh")
+        assertTrue(tool.known(plain) && tool.about(plain) == null)
+        // Lists written as text, as some models do.
+        for (typed in listOf("[\"terraform\"]", "terraform", "registry.terraform.io, releases.hashicorp.com")) assertEquals(listOf("registry.terraform.io", "releases.hashicorp.com"), Sites.of(args("sites" to typed)))
+        val online = args("code" to "x", "language" to "pwsh", "sites" to listOf("terraform", "https://Management.Azure.com/", "registry.terraform.io"))
+        assertFalse(tool.known(online))
+        assertEquals("management.azure.com registry.terraform.io releases.hashicorp.com", tool.covers(online))
+        assertTrue(tool.about(online)!!, "management.azure.com, registry.terraform.io, releases.hashicorp.com." in tool.about(online)!!)
+        answers["/api/sandbox/run"] = MockResponse(body = """{"exitCode":0,"output":"ok","files":[],"refused":["evil.example\u202e"]}""")
+        val result = tool.run(online)
+        assertTrue(result.text, "wasn't allowed: evil.example⟨U+202E⟩" in result.text)
+        val job = parse(last().body!!.utf8()) as JsonObject
+        assertEquals(listOf("powershell", "300"), listOf(job.text("language"), job.text("seconds")))
+        assertEquals("[\"management.azure.com\",\"registry.terraform.io\",\"releases.hashicorp.com\"]", job["sites"].toString())
+        // Nobody is asked about something that can't be.
+        for (bad in listOf("*", "*.example.com", "192.168.1.1", "nas", "https://a.example/x", "a.example:22", "a.example b.example")) {
+            val odd = args("code" to "x", "language" to "bash", "sites" to listOf(bad))
+            assertTrue(bad, tool.known(odd) && tool.about(odd) == null && tool.run(odd).failed)
+        }
+        assertTrue(asked.none { it.url.encodedPath.endsWith("/run") })
+    }
+
     private val png = byteArrayOf(-119) + "PNG\r\n more".encodeToByteArray()
     private val picture = Base64.getEncoder().encodeToString(png)
 

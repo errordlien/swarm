@@ -62,6 +62,8 @@ data class Device(
     val chatsInAccount: Boolean = false,
     /** Linked by itself, through the person's Matrix account. It goes when it's gone from there. */
     val auto: Boolean = false,
+    /** It can run code in a sandbox for the others. */
+    val sandbox: Boolean = false,
     /** It may work in folders here. One that linked by itself may not until the person says so. */
     val folderAccess: Boolean = true,
 )
@@ -79,7 +81,7 @@ data class DeviceChoice(val chats: Boolean, val folderAccess: Boolean, val auto:
 internal sealed interface Ask {
     /** Link up, with the secret from the other device's code. */
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
-    @Serializable data class Hello(val name: String, val ticket: String) : Ask
+    @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
     @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList()) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
@@ -93,6 +95,10 @@ internal sealed interface Ask {
     @Serializable data class Made(val messageId: String, val id: String) : Ask
     /** A file attached to a chat both have. */
     @Serializable data class File(val id: String) : Ask
+    /** Run this code in the sandbox there. As many files come next as there are [names]. */
+    @Serializable data class Code(val language: String, val code: String, val seconds: Int, val names: List<String>, val look: List<String>, val sites: List<String>, val session: String?) : Ask
+    /** Whether an [Code] would get anywhere now. */
+    @Serializable data object Ready : Ask
     /** Something with the files in a linked folder. A [size] means that much content comes next. [passOn]: ask the device that holds it, if this one doesn't. */
     @Serializable data class Folder(
         val id: String, val what: FolderAsk, val path: String, val text: String = "", val limit: Long = 0,
@@ -105,7 +111,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */
@@ -116,6 +122,8 @@ internal sealed interface Told {
     @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val sameProjects: Boolean = true, val notes: List<Note> = emptyList(), val sameNotes: Boolean = true) : Told
     /** What came of an [Ask.Folder]. A [size] means a file's content comes next. */
     @Serializable data class Folder(val entries: List<FolderEntry> = emptyList(), val version: String? = null, val size: Int? = null, val hits: List<String> = emptyList(), val more: Boolean = false) : Told
+    /** What came of an [Ask.Code] comes next. Until then it says [Ok] now and again. */
+    @Serializable data object Ran : Told
     @Serializable data object Ok : Told
     /** Asking again won't help. */
     @Serializable data class No(val reason: String) : Told

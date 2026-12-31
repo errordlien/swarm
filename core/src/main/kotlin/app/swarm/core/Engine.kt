@@ -82,7 +82,11 @@ internal class Engine(
     private val local: LocalCode? = null,
     /** Whether an image model may be used that nobody picked, because it's the only one. */
     private val picksImages: Boolean = true,
+    /** The sandbox to use when the server's can't be. */
+    private val near: suspend () -> NearBox? = { null },
 ) {
+    /** Replies for which [near] went wrong, so it's asked again whether that's still there. */
+    private val doubted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
     private val gitHub = GitHub(web)
@@ -220,7 +224,7 @@ internal class Engine(
                     checkpoint()
                 }
                 // The server may be gone, and then this device's own tools take over.
-                if (tools.isNotEmpty() && calls.any { it.name == ServerTools.CODE } && server?.wentWrong() == true) {
+                if (tools.isNotEmpty() && calls.any { it.name == ServerTools.CODE } && (doubted.remove(work.blank.id) or (server?.wentWrong() == true))) {
                     all = toolsFor(work, files)
                     tools = all
                 }
@@ -304,8 +308,11 @@ internal class Engine(
         if (settings.webPages) tools += webPageTool(web, pages)
         val spots = if (work.folders.isNotEmpty()) Spots(places(work), true) else open?.let { Spots(listOf(Mount("", "", "", readOnly = false, LocalFiles(it), it)), false) }
         // Documents are worked on there the way Claude does. This device's own tools are for when it's away.
-        val workshop = if (offers?.code == true && offers.office) Workshop(sessionOf(work.chatId), spots, fetched.getOrPut(work.chatId) { ConcurrentHashMap() }) else null
-        if (offers?.code == true) tools += server!!.codeTool(files, workshop) else if (settings.localCode) local?.let { tools += it.tool(files) }
+        val box = if (offers?.code == true) null else near()
+        val workshop = if (box?.offers?.office == true || (offers?.code == true && offers.office)) Workshop(sessionOf(work.chatId), spots, fetched.getOrPut(work.chatId) { ConcurrentHashMap() }) else null
+        if (offers?.code == true) tools += server!!.codeTool(files, workshop, offers) else if (box != null) tools += boxTool(files, workshop, box.offers) {
+            try { ranFrom(box.run(it, workshop?.session)) } catch (e: ChatException) { doubted += work.blank.id; throw e }
+        } else if (settings.localCode) local?.let { tools += it.tool(files) }
         if (workshop == null) {
             tools += makeTools(pdf, files)
             tools += editTools(pdf, files, ::keep, spots)
