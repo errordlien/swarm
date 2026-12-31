@@ -56,6 +56,8 @@ data class Device(
     val watches: Boolean = false,
     /** An assistant on a server, which can be locked after a restart. */
     val server: Boolean = false,
+    /** Its Swarm is new enough for Main to read the other channels there. */
+    val channels: Boolean = false,
 )
 
 /** What one device asks another. Each goes on its own stream. */
@@ -89,7 +91,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */

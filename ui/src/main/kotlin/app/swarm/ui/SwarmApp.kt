@@ -32,7 +32,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuOpen
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Hub
@@ -40,6 +39,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Topic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Conversation
+import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Project
 import app.swarm.core.ProjectGroup
 import app.swarm.core.SwarmController
@@ -281,8 +282,17 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
                 item(key = "channels") {
                     PlaceRow(Screen.CHANNELS.title, screen == Screen.CHANNELS, { onScreen(Screen.CHANNELS) }, end = { IconButton({ addingChannel = true }, Modifier.size(38.dp)) { Icon(Icons.Outlined.Add, "New channel", Modifier.size(18.dp), tint = quiet) } }) { Icon(Screen.CHANNELS.icon, null, Modifier.size(20.dp), tint = quiet) }
                 }
-                items(state.channels, key = { "channel ${it.id}" }) { channel ->
-                    PlaceRow(channel.name, state.open?.let { it.projectId == channel.id && it.id == openId } == true, { swarm.openChannel(channel.id); onScreen(Screen.CHAT) }, inside = true, end = { Box(Modifier.padding(end = 10.dp)) { ChannelMark(channel, state) } }) { ProjectIcon(channel, 22.dp) }
+                // The others sit under Main. Closed, only those with something going on show.
+                val under = state.channels.drop(1)
+                val closed = MAIN_CHANNEL.id in state.settings.foldedGroups
+                items(state.channels.filter { it.id == MAIN_CHANNEL.id || !closed || it.id == state.open?.projectId || state.stirs(it) }, key = { "channel ${it.id}" }) { channel ->
+                    val main = channel.id == MAIN_CHANNEL.id
+                    PlaceRow(channel.name, state.open?.let { it.projectId == channel.id && it.id == openId } == true, { swarm.openChannel(channel.id); onScreen(Screen.CHAT) }, inside = true, under = !main, end = {
+                        Box(Modifier.padding(end = if (main && under.isNotEmpty()) 0.dp else 10.dp)) { ChannelMark(channel, state) }
+                        if (main && under.isNotEmpty()) IconButton({ swarm.foldGroup(MAIN_CHANNEL.id, !closed) }, Modifier.size(36.dp)) {
+                            Icon(if (closed) Icons.Outlined.ChevronRight else Icons.Outlined.KeyboardArrowDown, if (closed) "Show the channels under Main" else "Hide the channels under Main", Modifier.size(18.dp), tint = quiet)
+                        }
+                    }) { ProjectIcon(channel, 22.dp) }
                 }
                 item(key = "projects") {
                     PlaceRow("Projects", screen == Screen.PROJECTS && shown == null, { onScreen(Screen.PROJECTS) }, end = { IconButton({ adding = true }, Modifier.size(38.dp)) { Icon(Icons.Outlined.Add, "New project", Modifier.size(18.dp), tint = quiet) } }) { Icon(Screen.PROJECTS.icon, null, Modifier.size(20.dp), tint = quiet) }
@@ -382,9 +392,9 @@ private fun Heading(text: String) = Box(Modifier.fillMaxWidth().padding(start = 
 
 /** Somewhere to go from the sidebar. [inside] is for what belongs to the project above it. */
 @Composable
-private fun PlaceRow(title: String, selected: Boolean, onClick: () -> Unit, inside: Boolean = false, end: @Composable () -> Unit = {}, mark: @Composable () -> Unit) {
+private fun PlaceRow(title: String, selected: Boolean, onClick: () -> Unit, inside: Boolean = false, under: Boolean = false, end: @Composable () -> Unit = {}, mark: @Composable () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(start = if (inside) 26.dp else 0.dp).clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+        Modifier.fillMaxWidth().then(if (under) Modifier.branch(48.dp) else Modifier).padding(start = if (under) 56.dp else if (inside) 26.dp else 0.dp).clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick).heightIn(min = if (inside) 36.dp else 42.dp).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

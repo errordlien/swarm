@@ -135,10 +135,10 @@ internal class Engine(
             var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
             val research = history.lastOrNull { it.role == Role.USER }?.research == true
-            val own = more(work.chatId).mapTo((WATCH_TOOLS + REMEMBER + FORGET).toHashSet()) { it.name }
+            val own = more(work.chatId).mapTo((WATCH_TOOLS + REMEMBER + FORGET + SUGGEST_CHANNEL + CREATE_CHANNEL).toHashSet()) { it.name }
             // What comes with Swarm isn't something the person set up, so don't fuss about it.
             val wanted = research || all.any { !it.extra && it.name !in own }
-            val noTools = if (work.team != null) NO_TEAM else NO_TOOLS
+            val noTools = if (work.team?.alone == false) NO_TEAM else NO_TOOLS
             if (tools.isEmpty() && wanted) notice = noTools
             while (true) {
                 val soFar = synchronized(lock) { steps.toList() }
@@ -396,7 +396,7 @@ internal class Engine(
                     AttachmentKind.FILE -> Unit
                 }
             }
-            if (message.fromTeam) text.append(if (message.fromWatch) NOT_THE_PERSON_EITHER else NOT_THE_PERSON).append('\n')
+            if (message.fromTeam) text.append(if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else NOT_THE_PERSON).append('\n')
             text.append(message.text)
         }
         endTurn()

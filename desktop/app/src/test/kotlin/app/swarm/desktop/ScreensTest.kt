@@ -27,6 +27,7 @@ import app.swarm.core.FolderPlaces
 import app.swarm.core.HeldFolder
 import app.swarm.core.LocalFiles
 import app.swarm.core.Mail
+import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
@@ -252,9 +253,9 @@ class ScreensTest {
         val price = watch("w2", "Headphones under \$450", Plan(start, Repeat.MINUTES, 60), WatchRun(now - 600_000, WatchRun.Outcome.NOTHING, endedAt = now))
         val bins = watch("w3", "Bin night", Plan(start, Repeat.WEEKLY, days = setOf(java.time.DayOfWeek.TUESDAY)), WatchRun(now - 90_000_000, WatchRun.Outcome.FAILED, "The model didn't answer.", endedAt = now), paused = true)
         val home = Project("channel-home", "Home", "Keep the house running: bills, bins, repairs and shopping.", icon = "home", color = "teal", watches = listOf(price, bins, brief))
-        val quiet = Project("channel-work", "Work", icon = "work", color = "blue")
+        val quiet = Project("channel-0a0b0c0d", "Work", icon = "work", color = "blue")
         val thread = Conversation("thread-abcdefabcdef", "Compare three plumbers", now, now, listOf(Message("a", null, Role.USER, "Compare them.", createdAt = now), Message("b", "a", Role.ASSISTANT, "Done.", model = model, createdAt = now)), "b", model, projectId = home.id)
-        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model)), projects = listOf(home, quiet, Project("garden", "Garden", icon = "🌱", color = "green")), watchSpent = 182_400, watchSpentOn = java.time.LocalDate.now().toString()))
+        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model)), projects = listOf(MAIN_CHANNEL, home, quiet, Project("garden", "Garden", icon = "🌱", color = "green")), watchSpent = 182_400, watchSpentOn = java.time.LocalDate.now().toString()))
         store.saveChat(thread)
         val report = "Morning brief\n**Needs you today**\n\n- The plumber wants a yes by 2 pm\n- Rates notice is due Friday, \$612.40\n\nNothing else came in overnight."
         store.saveChat(Conversation(
@@ -266,6 +267,23 @@ class ScreensTest {
                 Message("d", "c-watch-team", Role.USER, "Tell the plumber yes", createdAt = now - 60_000),
             ),
         ))
+        val asks = """{"name":"Car","purpose":"Selling the Mazda: ads, buyers and paperwork.","emoji":"🚗","notes":"Asking 9,000 dollars. Roadworthy is booked for Tuesday.","why":"This will take a few weeks, with buyers to keep track of."}"""
+        store.saveChat(Conversation(
+            MAIN_CHANNEL.coordinatorId, "Main", now, now, projectId = MAIN_CHANNEL.id, model = model, leafId = "d",
+            messages = listOf(
+                Message("a", null, Role.USER, "Does anything clash with the plumber on Tuesday?", createdAt = now - 90_000),
+                Message("b", "a", Role.ASSISTANT, "Yes. In **Work**, the rollout meeting is Tuesday at 2 pm, and in **Home** the plumber comes between 1 and 3 pm.", steps = listOf(Step("", "", listOf(
+                    ToolCall("1", "search_channels", "Search the channels", """{"words":"tuesday"}""", CallState.DONE, result = "## Home (channel-home)\n[4] x\n\n## Work (channel-0a0b0c0d)\n[2] y"),
+                ))), model = model, createdAt = now - 80_000),
+                Message("c", "b", Role.USER, "I also need to sell the car. The roadworthy is that day too.", createdAt = now - 70_000),
+                Message("d", "c", Role.ASSISTANT, "Then Tuesday is full. I'd move the roadworthy to Wednesday.", steps = listOf(Step("", "", listOf(
+                    ToolCall("1", "suggest_channel", "Suggest a channel", asks, CallState.DONE, result = "The card is on screen, for channel-0123abcd."),
+                    ToolCall("2", "create_channel", "Create a channel", """{"name":"Work","purpose":"The rollout"}""", CallState.DONE, result = "Made Work, as channel-0a0b0c0d."),
+                ))), model = model, createdAt = now - 60_000),
+            ),
+        ))
+        draw("channel-main-wide", 1180, 1000, dark = false, open = MAIN_CHANNEL.coordinatorId)
+        draw("channel-main-phone", 400, 1100, dark = true, open = MAIN_CHANNEL.coordinatorId)
         val open = home.coordinatorId
         draw("channel-wide", 1180, 860, dark = true, open = open)
         draw("channel-phone", 400, 860, dark = false, open = open)

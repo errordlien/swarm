@@ -116,6 +116,7 @@ import app.swarm.core.CallState
 import app.swarm.core.ChatException
 import app.swarm.core.Conversation
 import app.swarm.core.Device
+import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
@@ -125,6 +126,8 @@ import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
 import app.swarm.core.artifacts
 import app.swarm.core.away
+import app.swarm.core.channel
+import app.swarm.core.fromMain
 import app.swarm.core.fromTeam
 import app.swarm.core.fromWatch
 import app.swarm.core.isChannel
@@ -222,7 +225,10 @@ private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmControlle
             val title = if (channel != null && lead) channel.name else chat?.title ?: if (state.meeting) SwarmController.COORDINATOR else if (project != null) "New chat" else ""
             if (title.isNotEmpty()) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
             val back = thread || chat?.isWatch == true
-            if (channel != null && lead) channel.instructions.lineSequence().firstOrNull { it.isNotBlank() }?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet) }
+            if (channel != null && lead) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (channel.id != MAIN_CHANNEL.id) Text("Under Main", Modifier.clickable(onClickLabel = "Open Main") { swarm.openChannel(MAIN_CHANNEL.id) }, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                channel.instructions.lineSequence().firstOrNull { it.isNotBlank() }?.let { Text(it, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet) }
+            }
             else if (project != null) Text(if (channel != null) "Back to ${project.name}" else if (thread) "${project.name}, back to the coordinator" else project.name, Modifier.clickable { up() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (back) MaterialTheme.colorScheme.primary else quiet)
         }
         if (project != null && (lead || (chat == null && state.meeting))) WatchButton(project, state) { watching = true }
@@ -333,7 +339,7 @@ private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmControll
         items(path, key = { it.id }) { message ->
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
                 if (message.fromWatch) WatchReport(message, state, swarm, platform)
-                else if (message.fromTeam) TeamMessage(if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
+                else if (message.fromTeam) TeamMessage(if (message.fromMain) "From Main" else if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
                 else if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
                 else Reply(chat, message, state, swarm, platform, onOpen)
             }
@@ -399,7 +405,8 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
             if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform) { onOpen(spot(message.id, at, it)) } }
             step.calls.forEachIndexed { i, call ->
                 val thread = if (chat.isCoordinator && call.name == "start_thread") call.thread()?.let(state.chats::get) else null
-                if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call) { swarm.answer(message, at, i, it) }
+                val idea = if (chat.isCoordinator) call.channel() else null
+                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call) { swarm.answer(message, at, i, it) }
                 call.files.forEach { MadeFile(it, swarm, platform, state.arrived) }
             }
         }
@@ -410,6 +417,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
             Text("Waiting for an answer…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
         if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform) { onOpen(spot(message.id, message.steps.size, it)) } }
+        if (!streaming) LookedIn(message, state, swarm)
         message.notice?.let {
             val failed = message.state == MessageState.FAILED
             Text(

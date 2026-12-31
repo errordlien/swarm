@@ -119,9 +119,16 @@ go through it, or can be set up to reach the folder themselves.
 ## Channels and watches
 
 A channel is one conversation that carries on, about one part of life or work, with
-a purpose the AI keeps to. **Main** is always there. In a channel (or a project's
-coordinator), press **Watch**, or just ask, to have something run by itself: a
-morning brief, a check-in through the day, an eye on a page or price, or a reminder.
+a purpose the AI keeps to. **Main** is always there, and every other channel sits
+under it. A channel only sees itself. Main can search and read all of them, and
+under its answer shows which ones it looked in. Ask Main to split something out and
+it makes a channel, with what it knows about it so far. When a topic looks like it
+will go on, it can suggest one, which you make with one tap. If files, web pages or
+other tools were used in Main, it asks before making a channel itself.
+
+In a channel (or a project's coordinator), press **Watch**, or just ask, to have
+something run by itself: a morning brief, a check-in through the day, an eye on a page
+or price, or a reminder. A watch in Main can look through the other channels too.
 It reports in the channel, and says nothing when there's nothing new. **Activity**
 shows what needs you, what's running, what's next and what finished, with quiet
 hours and a daily token limit.
