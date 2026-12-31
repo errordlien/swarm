@@ -6,7 +6,7 @@ class ModelGroup(
     /** By device, with null for this one, which comes first. */
     internal val offers: Map<String?, Offer>,
 ) {
-    val models: List<String> = offers.values.flatMap { it.models }.distinct()
+    val models: List<String> by lazy { offers.values.flatMap { it.models }.distinct() }
 
     val devices: List<String?> get() = offers.keys.toList()
 
@@ -21,7 +21,7 @@ class ModelGroup(
 
 /** Everything there is to pick from. A provider on several devices is one group, by its id if settings were synced, or else its name. */
 val SwarmState.modelGroups: List<ModelGroup> get() {
-    val all = settings.providers.map { null to Offer(it.id, it.name, settings.models[it.id].orEmpty()) } + settings.devices.flatMap { d -> d.offers.map { d.id to it } }
+    val all = settings.providers.map { null to Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) } + settings.devices.flatMap { d -> d.offers.map { d.id to it } }
     val groups = mutableListOf<LinkedHashMap<String?, Offer>>()
     all.forEach { (device, offer) ->
         // Two of the same name on one device are different things.
@@ -39,4 +39,79 @@ fun SwarmState.placeFor(places: List<String?>, wanted: String?): String? = when 
     wanted in places -> wanted
     null in places -> null
     else -> places.firstOrNull { reached[it] != false } ?: places.first()
+}
+
+/** The models [ref] is one of. If its device isn't linked any more, the same provider somewhere else will do. */
+private fun SwarmState.groupOf(ref: ModelRef): Pair<ModelGroup, Offer>? {
+    val groups = modelGroups
+    groups.firstOrNull { it.has(ref) }?.let { return it to it.offers.getValue(ref.device) }
+    return groups.firstNotNullOfOrNull { g -> g.offers.values.firstOrNull { it.providerId == ref.providerId }?.let { g to it } }
+}
+
+/**
+ * [ref] where it's best run, or null if no device has it any more. In the cloud
+ * it makes no difference to the answer, so that's this device if it can. A model
+ * at home stays on the machine that has it, answering or not: another machine's
+ * is another model, and one in the cloud costs money.
+ */
+internal fun SwarmState.automatic(ref: ModelRef): ModelRef? {
+    val (group, was) = groupOf(ref) ?: return null
+    // An older Swarm doesn't say, and then it's taken to be at home.
+    val cloud = was.home == false
+    val places = group.offers.filter { (device, offer) ->
+        (device == ref.device && offer === was) || if (offer.providerId == was.providerId) cloud || ref.model in offer.models
+        // Set up by hand on both, so only the name says that they're the same.
+        else cloud && offer.home == false && ref.model in offer.models
+    }
+    fun ready(device: String?): Boolean = when {
+        device != null -> reached[device] != false
+        cloud -> places.getValue(null).providerId in withKey
+        else -> nearby[places.getValue(null).providerId] != false
+    }
+    val place = when {
+        places.isEmpty() -> return null
+        null in places && ready(null) -> null
+        ref.device != null && ref.device in places && ready(ref.device) -> ref.device
+        else -> places.keys.filterNotNull().let { others -> others.firstOrNull { reached[it] == true } ?: others.firstOrNull(::ready) } ?: if (cloud && null in places) null else if (ref.device in places) ref.device else places.keys.first()
+    }
+    return group.on(place, ref.model)
+}
+
+/** [ref] on this one [device], or null if it isn't there. */
+private fun SwarmState.only(ref: ModelRef, device: String?): ModelRef? {
+    val (group, was) = groupOf(ref) ?: return null
+    return group.on(device, ref.model)?.takeIf { it.providerId == was.providerId || ref.model in group.offers.getValue(device).models }
+}
+
+/** [ref] on the device it's [tied] to, or where it's best run if it isn't, or null if it can't be. */
+fun SwarmState.usable(ref: ModelRef?, tied: String? = null): ModelRef? = when (tied) {
+    null -> ref?.let(::automatic)
+    else -> ref?.let { only(it, tied.takeIf { t -> t != HERE }) }
+}
+
+/** What a chat runs on now. */
+fun SwarmState.modelOf(chat: Conversation): ModelRef? = usable(chat.model, chat.tied)
+
+/** A device's name, for the person, even if it isn't linked any more. */
+fun SwarmState.nameOf(device: String): String =
+    if (device == HERE) "this device" else (settings.devices.firstOrNull { it.id == device }?.name ?: settings.known.firstOrNull { it.id == device }?.name)?.let(::visible) ?: "a device that isn't linked"
+
+/** Why [ref] can't be run now, or null if nothing's known to be in the way. */
+fun SwarmState.obstacle(ref: ModelRef?, tied: String?): String? {
+    if (ref == null) return null
+    val model = usable(ref, tied)
+    return when {
+        model == null && tied != null && tied != HERE && settings.devices.none { it.id == tied } -> "This chat only runs on ${nameOf(tied)}${if (settings.known.any { it.id == tied }) ", which isn't linked to this device now" else " to this one any more"}. Link it, or pick another place under Runs on."
+        model == null && tied != null -> "${ref.model} isn't on ${nameOf(tied)}, the only place this chat runs. Pick another model, or another place under Runs on."
+        model == null -> "${ref.model} isn't set up on any device this one can use. Pick another model."
+        model.device != null && reached[model.device] == false -> "${nameOf(model.device)} isn't answering, and ${ref.model} runs there. Open Swarm on it, or pick another model."
+        model.device == null && nearby[model.providerId] == false -> "The server ${ref.model} runs on isn't answering. Start it, or pick another model."
+        else -> null
+    }
+}
+
+/** What picking [model] from [group] comes to: where it was, if it's the one that's [picked] already, or else where it's best run. Null if the chat is [tied] to a device without it. */
+fun SwarmState.choice(group: ModelGroup, model: String, picked: ModelRef? = null, tied: String? = null): ModelRef? {
+    val ref = picked?.takeIf { group.has(it) && it.model == model } ?: group.on(placeFor(group.places(model).ifEmpty { group.devices }, null), model)
+    return usable(ref, tied)
 }

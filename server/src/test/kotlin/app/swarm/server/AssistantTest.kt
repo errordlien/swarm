@@ -109,6 +109,8 @@ class AssistantTest {
         say("And now?")
         assertEquals("Still here", heard().second)
         assertTrue("Hi **there**" in asked.poll())
+        // Carried on in the app, it still runs here, where its tasks are.
+        assertEquals(app.swarm.core.HERE, a.swarm.state.value.chats.values.single().runsOn)
         say("Settings")
         assertTrue("https://page/#t=1" in heard().second)
         assertTrue(asked.isEmpty())

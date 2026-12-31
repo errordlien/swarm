@@ -42,6 +42,8 @@ import app.swarm.core.Conversation
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
+import app.swarm.core.nameOf
+import app.swarm.core.usable
 
 internal val ThreadState.words: String
     get() = when (this) {
@@ -167,13 +169,14 @@ fun ThreadModels(projectId: String, state: SwarmState, swarm: SwarmController) {
     var picking by remember { mutableStateOf(false) }
     val models = state.settings.threadModels[projectId].orEmpty()
     Panel {
-        if (models.isEmpty()) Text("Threads run on the same model as the coordinator. Add one to use another, on this or a linked device.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (models.isEmpty()) Text("Threads run on the same model as the coordinator. Add one to use another.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         models.forEachIndexed { i, ref ->
             if (i > 0) Line()
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                     Text(ref.model, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                    val place = if (ref.device == null) state.settings.providers.firstOrNull { it.id == ref.providerId }?.name else state.settings.devices.firstOrNull { it.id == ref.device }?.name
+                    // Wherever the coordinator has to run, its threads do too.
+                    val place = state.usable(ref, state.coordinator(projectId)?.tied)?.let { now -> if (now.device == null) state.settings.providers.firstOrNull { it.id == now.providerId }?.name else state.nameOf(now.device!!) }
                     Text((place ?: "Not available here") + if (i == 0) ", used unless the coordinator picks another" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton({ swarm.setThreadModels(projectId, models - ref) }) { Icon(Icons.Outlined.Close, "Remove ${ref.model}", Modifier.size(18.dp)) }

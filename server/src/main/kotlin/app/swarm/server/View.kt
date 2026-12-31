@@ -1,6 +1,9 @@
 package app.swarm.server
 
+import app.swarm.core.choice
 import app.swarm.core.isWatchChat
+import app.swarm.core.modelGroups
+import app.swarm.core.nameOf
 import app.swarm.core.moment
 import app.swarm.core.CallState
 import app.swarm.core.Message
@@ -124,8 +127,8 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     val set = s.settings
     putAll("providers", set.providers.map { x -> buildJsonObject { put("id", x.id); put("name", x.name); put("url", x.baseUrl); put("key", x.id in s.withKey); put("models", texts(set.models[x.id].orEmpty())) } })
     fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("from", from) }
-    putAll("models", set.providers.flatMap { x -> set.models[x.id].orEmpty().map { ref(ModelRef(x.id, it), x.name) } } +
-        set.devices.flatMap { d -> d.offers.flatMap { o -> o.models.map { ref(ModelRef(o.providerId, it, d.id), "${o.name} on ${visible(d.name)}") } } })
+    // Each once. Where it runs is worked out each time it's used.
+    putAll("models", s.modelGroups.flatMap { g -> g.models.mapNotNull { s.choice(g, it, s.model) }.map { m -> ref(m, visible(g.name) + m.device?.let { " on ${s.nameOf(it)}" }.orEmpty()) } })
     s.model?.let { put("model", ref(it, "")) }
     putAll("servers", set.servers.map { x ->
         buildJsonObject {

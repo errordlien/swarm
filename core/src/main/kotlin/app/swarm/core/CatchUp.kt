@@ -117,7 +117,7 @@ internal class CatchUp(
             val model = path[end].model!!
             // Only the newest part of these goes along each time, so the last model may not have seen what another one answered.
             val unseen = if (!isCoordinator) emptySet() else path.take(end + 1).foldRight(emptySet<String>() to true) { m, (ids, same) ->
-                val now = if (m.role == Role.ASSISTANT) m.model?.providerId == model.providerId && m.model.device == model.device else same
+                val now = if (m.role == Role.ASSISTANT) m.model?.providerId == model.providerId else same
                 (if (now) ids else ids + m.id) to now
             }.first
             val lines = StringBuilder()
