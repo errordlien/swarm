@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import app.swarm.core.ChatException
 import app.swarm.core.NeedsClientException
 import app.swarm.core.OwnClient
 import app.swarm.core.ServerAccess
@@ -35,6 +36,7 @@ import app.swarm.core.SwarmState
 import app.swarm.core.ToolServer
 import app.swarm.core.approvalPage
 import app.swarm.core.isExposed
+import app.swarm.core.mailboxes
 import app.swarm.core.normaliseServerUrl
 import app.swarm.core.serverPresets
 import kotlinx.coroutines.launch
@@ -71,6 +73,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     var key by remember { mutableStateOf("") }
     var clientId by remember { mutableStateOf(existing?.client?.id.orEmpty()) }
     var tenant by remember { mutableStateOf(existing?.client?.tenant.orEmpty()) }
+    var shared by remember { mutableStateOf(existing?.mailboxes.orEmpty().joinToString("\n")) }
     var asks by remember { mutableStateOf(existing?.asks ?: true) }
     var problem by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf<SwarmController.Connecting?>(null) }
@@ -84,9 +87,10 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     val body = MaterialTheme.typography.bodyMedium
     fun connect(again: Boolean) {
         problem = null
+        val boxes = try { if (preset?.mailboxes == true) mailboxes(shared) else emptyList() } catch (e: ChatException) { problem = e.message; return }
         val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
         val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
-        val server = (existing ?: ToolServer(name = named, url = url!!, preset = preset?.id)).copy(name = named, url = url!!, asks = asks, client = client)
+        val server = (existing ?: ToolServer(name = named, url = url!!, preset = preset?.id)).copy(name = named, url = url!!, asks = asks, client = client, mailboxes = boxes)
         val now = swarm.connect(server, key.ifBlank { null }, again) { page -> browser = true; platform.openUrl(page) }
         connecting = now
         scope.launch {
@@ -109,13 +113,13 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         if (browser) "Waiting…" else if (connecting != null) "Checking…" else if (existing != null) "Check and save" else if (preset?.access == ServerAccess.SIGN_IN || preset?.access == ServerAccess.OWN_APP) "Sign in" else "Add",
         connecting == null && url != null && !missing, { connect(false) }, "Cancel",
         // A stray tap shouldn't undo a sign-in that's half done, or a token that's been pasted.
-        stray = !browser && key.isEmpty() && clientId == existing?.client?.id.orEmpty(),
+        stray = !browser && key.isEmpty() && shared == existing?.mailboxes.orEmpty().joinToString("\n") && clientId == existing?.client?.id.orEmpty(),
     ) {
         if (preset != null) {
             Text(preset.about, style = body)
             val how = if (preset.app != null && !ownApp) preset.ready else preset.setup
             if (how.isNotEmpty() && !hasKey && !signedIn) Text(how, style = body)
-            if (!ownApp && !signedIn) approvalPage(preset)?.let { page ->
+            if (!ownApp && (!signedIn || (shared.isNotBlank() && existing?.mailboxes.isNullOrEmpty()))) approvalPage(preset, shared.isNotBlank())?.let { page ->
                 TextButton({ platform.openUrl(page) }) { Text("I'm an admin: approve Swarm") }
                 TextButton({ platform.copy(page); copied = true }) { Text(if (copied) "Copied. Send it to your admin" else "Copy a link for my admin") }
                 Text("Approving ends on a blank page. Then sign in here.", style = body)
@@ -133,6 +137,13 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
                 address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
                 placeholder = { Text(preset?.example ?: "https://example.com/mcp") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
             )
+        }
+        if (preset?.mailboxes == true) {
+            OutlinedTextField(
+                shared, { shared = it }, Modifier.fillMaxWidth(), label = { Text("Shared mailboxes (optional)") }, placeholder = { Text("support@example.com") }, minLines = 2, maxLines = 5,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false),
+            )
+            Text("One address per line, for mailboxes you can already open in Outlook. Work and school accounts only." + if (signedIn && shared.isNotBlank() && existing.mailboxes.isEmpty()) " You'll sign in again to allow it." else "", style = body)
         }
         if (takesKey) {
             OutlinedTextField(

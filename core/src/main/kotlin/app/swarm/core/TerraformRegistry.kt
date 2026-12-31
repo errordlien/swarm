@@ -13,12 +13,12 @@ import okhttp3.OkHttpClient
 internal class TerraformRegistry(http: OkHttpClient, private val base: HttpUrl = URL.toHttpUrl()) : BuiltIn {
     private val http = http.newBuilder().stayPut().build()
 
-    override suspend fun open(access: String?): List<ServerTool> {
+    override suspend fun open(access: String?, mailboxes: List<String>): List<ServerTool> {
         get(url("v1", "modules") { addQueryParameter("limit", "1") })
         return TOOLS
     }
 
-    override suspend fun call(access: String?, tool: String, args: JsonObject): ToolResult = when (tool) {
+    override suspend fun call(access: String?, tool: String, args: JsonObject, mailboxes: List<String>): ToolResult = when (tool) {
         "search_modules" -> {
             val answer = get(url("v1", "modules", "search") {
                 addQueryParameter("q", args.need("query"))

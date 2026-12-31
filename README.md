@@ -50,6 +50,7 @@ that changes something.
   talks to them itself. Microsoft 365 reads Outlook mail, the calendar and
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
+  At work it can also read shared mailboxes: name each one in its settings.
 - **Web pages** can be read, asking once per site.
 - **Web search** goes through your own [Honeycomb](https://github.com/errordlien/Honeycomb)
   once its admin turns on AI tools and you're signed in with Matrix. Pages a

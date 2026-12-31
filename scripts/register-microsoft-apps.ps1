@@ -33,7 +33,7 @@ function Get-Permissions($names) {
 $apps = @(
     @{
         name = 'Swarm'; key = 'FILES_AND_MAIL'; audience = 'AzureADandPersonalMicrosoftAccount'; resource = $graphId
-        permissions = @(Get-Permissions @('User.Read', 'Mail.Read', 'Calendars.Read', 'Files.Read', 'offline_access'))
+        permissions = @(Get-Permissions @('User.Read', 'Mail.Read', 'Mail.Read.Shared', 'Calendars.Read', 'Files.Read', 'offline_access'))
     },
     @{
         name = 'Swarm Admin'; key = 'ADMIN'; audience = 'AzureADMultipleOrgs'; resource = $graphId

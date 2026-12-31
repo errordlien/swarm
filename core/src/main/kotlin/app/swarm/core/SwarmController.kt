@@ -1771,13 +1771,13 @@ class SwarmController(
                 mutable.update { it.copy(signingIn = it.signingIn - 1) }
             }
             tokens = new
-            return try { engine.open(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
+            return try { engine.check(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
         }
-        val tools = if (again) signedIn(SignInNeeded(null)) else {
+        val tools = if (again || (!moved && use == null && signIn.lacks(server))) signedIn(SignInNeeded(null)) else {
             // If renewing doesn't work, signing in from scratch may.
             val access = if (use != null || moved) null else try { signIn.access(server) } catch (_: ChatException) { null }
             try {
-                engine.open(server, use ?: access)
+                engine.check(server, use ?: access)
             } catch (e: SignInNeeded) {
                 if (use != null) throw ChatException("${server.name} didn't accept that key.", e)
                 signedIn(e)

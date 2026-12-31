@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -424,6 +425,7 @@ internal class SettingsSync(
                 secrets[t.id]?.let { put("key", it) }
                 t.preset?.let { put("preset", it) }
                 t.client?.let { c -> putJsonObject("client") { put("id", c.id); c.tenant?.let { put("tenant", it) } } }
+                if (t.mailboxes.isNotEmpty()) put("mailboxes", JsonArray(t.mailboxes.map(::JsonPrimitive)))
             })
         }
     }
@@ -574,7 +576,8 @@ internal class SettingsSync(
                 }
                 else -> {
                     val client = (value["client"] as? JsonObject)?.let { c -> c.text("id")?.let { OwnClient(it, c.text("tenant")) } }
-                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client).named()
+                    val boxes = try { mailboxes((value["mailboxes"] as? JsonArray).orEmpty().joinToString(" ") { (it as? JsonPrimitive)?.content.orEmpty() }) } catch (_: ChatException) { emptyList() }
+                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client, mailboxes = boxes).named()
                     if (new.name.isEmpty() || normaliseServerUrl(new.url) != new.url || isThisDevice(new.url)) false else {
                         val key = value.text("key")
                         // Except here, where the two may be a work and a personal account.
@@ -585,7 +588,8 @@ internal class SettingsSync(
                         if (!same) secrets.remove(id)
                         set { copy(servers = if (old == null) this.servers + new else this.servers.map { if (it.id == id) new else it }) }
                         if (key != null) secrets[id] = key
-                        if (!same) servers += new
+                        // Its tools say which mailboxes there are.
+                        if (!same || old.mailboxes != new.mailboxes) servers += new
                         true
                     }
                 }

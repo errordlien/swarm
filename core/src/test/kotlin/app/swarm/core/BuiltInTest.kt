@@ -89,6 +89,54 @@ class BuiltInTest {
         listOf("../../users/kim", "a?b", "..", "a%2Fb", "").forEach { id -> fails { office.call("tok", "read_mail", args("""{"id":"$id"}""")) } }
     }
 
+    @Test fun `reads only the shared mailboxes the person named`() {
+        val boxes = listOf("support@x.org")
+        fun shared(tool: String, json: String) = runBlocking { office.call("tok", tool, args(json), boxes).text }
+        answers["/v1.0/me"] = MockResponse(body = """{"mail":"sam@x.org"}""")
+        val tools = runBlocking { office.open("tok", boxes) }.associateBy { it.name }
+        assertTrue("support@x.org" in tools.getValue("search_mail").description && "support@x.org" in tools.getValue("read_mail_attachment").schema.toString())
+        assertFalse("mailbox" in tools.getValue("list_events").schema.toString() || "mailbox" in runBlocking { office.open("tok") }.joinToString { it.schema.toString() })
+
+        val at = "/v1.0/users/support@x.org"
+        val mail = """{"id":"BB=","subject":"Help","receivedDateTime":"2026-12-30T22:30:00Z","hasAttachments":true,"body":{"contentType":"text","content":"Printer"}}"""
+        answers["$at/messages"] = MockResponse(body = """{"value":[$mail]}""")
+        answers["$at/mailFolders/inbox/messages"] = answers.getValue("$at/messages")
+        answers["$at/messages/BB="] = MockResponse(body = mail)
+        answers["$at/messages/BB=/attachments"] = MockResponse(body = """{"value":[{"id":"T1","name":"a.txt","size":3}]}""")
+        answers["$at/messages/BB=/attachments/T1"] = MockResponse(body = """{"name":"a.txt","size":3}""")
+        answers["$at/messages/BB=/attachments/T1/\$value"] = MockResponse(body = "Ink")
+        assertTrue("id: BB=\nmailbox: support@x.org" in shared("search_mail", """{"query":"help","mailbox":"Support@x.org"}"""))
+        assertTrue("Help" in shared("list_mail", """{"mailbox":"support@x.org"}"""))
+        assertTrue(shared("read_mail", """{"id":"BB=","mailbox":"support@x.org"}""").let { "Printer" in it && "T1" in it })
+        assertEquals("Ink", shared("read_mail_attachment", """{"mail_id":"BB=","attachment_id":"T1","mailbox":"support@x.org"}"""))
+        val before = seen.size
+        listOf("boss@x.org", "../me", "support@x.org/messages").forEach { assertTrue("has to be one of" in fails { office.call("tok", "search_mail", args("""{"query":"a","mailbox":"$it"}"""), boxes) }) }
+        assertTrue("No shared mailboxes" in fails { office.call("tok", "list_mail", args("""{"mailbox":"support@x.org"}""")) })
+        assertEquals(before, seen.size)
+
+        fails { office.check("tok", boxes) }.let { assertTrue(it, "support@x.org" in it && "Outlook" in it) }
+        answers["$at/mailFolders/inbox"] = MockResponse(body = """{"id":"I"}""")
+        runBlocking { office.check("tok", boxes) }
+        answers["$at/messages"] = MockResponse(code = 403, body = """{"error":{"message":"Access is denied."}}""")
+        assertTrue("Sign in again" in fails { office.call("tok", "search_mail", args("""{"query":"a","mailbox":"support@x.org"}"""), boxes) })
+    }
+
+    @Test fun `asks for shared mail only when there's a shared mailbox`() {
+        assertEquals(listOf("support@x.org", "o'neil@x.org"), mailboxes(" Support@X.org,\no'neil@x.org; support@x.org"))
+        listOf("support", "a@b", "a/b@x.org", "a@x.org/../me").forEach { fails { mailboxes(it) } }
+        assertFalse(Microsoft365.scopes(emptyList()).any { "Shared" in it })
+        assertTrue("https://graph.microsoft.com/Mail.Read.Shared" in Microsoft365.scopes(listOf("a@x.org")))
+        val preset = serverPresets.first { it.id == "microsoft-graph" }.copy(app = OwnClient("app1", "common"))
+        assertTrue("Mail.Read.Shared" in approvalPage(preset, true)!! && "Shared" !in approvalPage(preset)!!)
+        val plain = ToolServer(name = "M", url = Microsoft365.URL)
+        val shared = plain.copy(mailboxes = listOf("a@x.org"))
+        fun signIn(scope: String?) = SignIn(OkHttpClient(), { Tokens(Microsoft365.URL, "i", "t", clientId = "c", access = "a", scope = scope) }, { _, _ -> })
+        assertTrue(signIn("https://graph.microsoft.com/Mail.Read offline_access").lacks(shared))
+        assertFalse(signIn("https://graph.microsoft.com/Mail.Read").lacks(plain))
+        assertFalse(signIn("Mail.Read Mail.Read.Shared").lacks(shared))
+        assertFalse(SignIn(OkHttpClient(), { null }, { _, _ -> }).lacks(shared))
+    }
+
     @Test fun `shows the calendar in the person's own time`() {
         answers["/v1.0/me/calendarView"] = MockResponse(body = """{"value":[
             {"subject":"Dentist","start":{"dateTime":"2026-12-30T23:00:00.0000000","timeZone":"UTC"},"end":{"dateTime":"2026-12-31T00:00:00.0000000","timeZone":"UTC"},"isAllDay":false,"location":{"displayName":"Ann St"}},

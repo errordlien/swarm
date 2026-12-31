@@ -96,7 +96,10 @@ internal class Engine(
     private val withoutSystem: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
     /** Checks a tool server answers, and returns what it offers. */
-    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
+    /** [open], and checks everything the person named for it can be reached. */
+    suspend fun check(server: ToolServer, key: String?): List<ServerTool> = open(server, key).also { builtIns[server.url]?.check(key, server.mailboxes) }
+
+    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key, server.mailboxes) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
 
     fun forget(serverId: String) = sessions.keys.removeAll { it.first == serverId }
 
@@ -319,7 +322,7 @@ internal class Engine(
     }
 
     private suspend fun callWith(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
-        builtIns[server.url]?.let { return it.call(key, tool.name, arguments) }
+        builtIns[server.url]?.let { return it.call(key, tool.name, arguments, server.mailboxes) }
         val place = server.id to server.url
         sessions[place]?.let { known -> mcp.call(server, key, known, tool, arguments, fresh = false)?.let { return it } }
         val session = mcp.open(server, key).also { sessions[place] = it }

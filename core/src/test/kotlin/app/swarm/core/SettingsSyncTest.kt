@@ -102,9 +102,9 @@ class SettingsSyncTest {
         override fun write(text: String) { this.text = text }
     }
 
-    private inner class Device(private val name: String) {
+    private inner class Device(private val name: String, start: Settings? = null) {
         val secrets = Secrets()
-        val store = ChatStore(folder.newFolder(name))
+        val store = ChatStore(folder.newFolder(name)).also { if (start != null) it.saveSettings(start) }
         val swarm = open()
         fun open() = SwarmController(store, secrets, scope, client = ChatClient(http), usualName = name, second = 20)
         val settings get() = swarm.state.value.settings
@@ -337,6 +337,21 @@ class SettingsSyncTest {
         phone.signIn(); phone.unlock()
         eventually("four is stored") { phone.settings.hive?.seen?.get("instructions")?.print == fingerprint(JsonPrimitive("Four.")) }
         assertEquals("Four.", phone.settings.instructions)
+    }
+
+    @Test fun `shared mailboxes follow the person`() = runBlocking {
+        recoverable()
+        val office = ToolServer(id = "office", name = "Work", url = Microsoft365.URL, preset = "microsoft-graph", mailboxes = listOf("support@x.org", "sales@x.org"))
+        val pc = Device("pc", Settings(servers = listOf(office)))
+        pc.signIn()
+        pc.unlock()
+        eventually("the entry is stored") { entry("server/office") != null }
+        assertFalse(stored.values.any { "support@x.org" in it.toString() })
+        val phone = Device("phone")
+        phone.signIn()
+        phone.unlock()
+        phone.until("has the mailboxes") { s -> s.settings.servers.singleOrNull()?.mailboxes == office.mailboxes }
+        Unit
     }
 
     @Test fun `waits when the server can't be trusted to answer`() = runBlocking {

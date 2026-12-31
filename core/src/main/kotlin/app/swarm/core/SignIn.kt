@@ -76,6 +76,10 @@ internal class SignIn(
         return renew(server, tokens.access)
     }
 
+    /** Whether the person signed in to [server] before it needed all it does now. */
+    fun lacks(server: ToolServer): Boolean = server.url == Microsoft365.URL && server.mailboxes.isNotEmpty() &&
+        load(server.id)?.takeIf { it.serverUrl == server.url }?.let { tokens -> tokens.scope.orEmpty().split(' ').none { it.substringAfterLast('/').equals(Microsoft365.SHARED_MAIL, ignoreCase = true) } } == true
+
     /** A new token in place of [old], or null when they have to sign in again. */
     suspend fun renew(server: ToolServer, old: String?): String? = turn(server.id).withLock {
         val tokens = load(server.id)?.takeIf { it.serverUrl == server.url } ?: return null
@@ -144,7 +148,7 @@ internal class SignIn(
         val authorize = safe(meta.text("authorization_endpoint"), "sign-in page")
         val token = safe(meta.text("token_endpoint"), "sign-in service")
 
-        val scopes = LinkedHashSet((if (graph) Microsoft365.SCOPES.joinToString(" ") { "https://graph.microsoft.com/$it" } else parameter(said, "scope") ?: about?.list("scopes_supported")?.joinToString(" ")).orEmpty().split(' ').filter { it.isNotEmpty() })
+        val scopes = LinkedHashSet((if (graph) Microsoft365.scopes(server.mailboxes).joinToString(" ") else parameter(said, "scope") ?: about?.list("scopes_supported")?.joinToString(" ")).orEmpty().split(' ').filter { it.isNotEmpty() })
         if (microsoft || "offline_access" in meta.list("scopes_supported").orEmpty()) scopes += "offline_access"
         val scope = scopes.joinToString(" ").ifEmpty { null }
 
