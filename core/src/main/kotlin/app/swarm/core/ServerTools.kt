@@ -115,7 +115,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         fun names(name: String) = answer.list(name).mapNotNull { (it as? JsonPrimitive)?.content }
         Ran(
             answer.text("output").orEmpty(), answer.text("exitCode")?.toIntOrNull() ?: 0, answer.text("timedOut") == "true", files("files"), names("leftOut"),
-            files("looks"), names("notShown"), answer.text("fresh") == "true", answer.text("kept") == "true",
+            files("looks"), names("notShown"), answer.text("fresh") == "true", answer.text("kept") == "true", names("already"),
         )
     }
 
@@ -188,6 +188,7 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
     val code = args.text("code")?.takeIf { it.isNotBlank() } ?: return@Tool ToolResult("There was no code to run.", failed = true)
     val language = args.text("language")?.lowercase()?.let { ALIASES[it] ?: it } ?: "python"
     val sent = linkedMapOf<String, ByteArray>()
+    val taken = HashSet<String>()
     for (typed in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
         // Where it is there, as some models write it.
         val name = if (workshop != null) typed.removePrefix("/work/") else typed
@@ -201,6 +202,8 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
             continue
         }
         val file = files.find(name) ?: return@Tool ToolResult("There's no file called \"$name\" in this chat. It has: ${files.list().joinToString { it.name }.ifEmpty { "none" }}.", failed = true)
+        if (file.name in sent && file.id !in taken) return@Tool ToolResult("Two of those files are called \"${file.name}\". Use them in separate runs, and rename one in between.", failed = true)
+        taken += file.id
         sent[file.name] = files.bytes(file.name) ?: return@Tool ToolResult("\"$name\" isn't on this device.", failed = true)
     }
     if (sent.values.sumOf { it.size.toLong() } > MAX_SENT) return@Tool ToolResult("Those files are over 24 MB together, which is more than the sandbox takes.", failed = true)
@@ -220,6 +223,7 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
     ToolResult(
         listOfNotNull(
             "[The folder was empty when this began, apart from files named in this call.]".takeIf { workshop != null && ran.fresh },
+            ran.already.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[Already in the folder and changed there since, so left as it is: ", postfix = ". To have it as it was, or another file of that name, move or delete it there first and name it again in the next run.]") { visible(it) },
             ran.output.trimEnd().ifEmpty { "[It printed nothing.]" },
             if (ran.late) "[Stopped: it was still running after $seconds seconds.]" else if (ran.exit != 0) "[It ended with error code ${ran.exit}.]" else null,
             made.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[The person now has: ", postfix = "]") { it.name },
@@ -256,7 +260,11 @@ internal fun saveTool(files: ChatFiles, folders: Spots, seen: MutableMap<String,
         val short = spot.path.substringAfterLast('/').substringAfterLast('\\')
         if (short.isEmpty()) throw ChatException("\"${spot.shown}\" is a folder. End the path with a name for the file.")
         val now = spot.mount.files.version(spot.path)
-        seen[spot.id]?.let { if (it != now) { seen -= spot.id; throw ChatException("\"${spot.shown}\" has changed since you got it. Use run_code to get it again, with its path in files, and redo your change.") } }
+        // Not forgotten until it's read again, so trying the same once more doesn't get past this.
+        if (now != null && seen[spot.id] != now) throw ChatException(
+            if (spot.id in seen) "\"${spot.shown}\" has changed since you got it. Use run_code to get it again, with its path in files, and redo your change."
+            else "There's already a \"${spot.shown}\", and you haven't seen what's in it. If it's to be replaced, get it first with run_code, with its path in files. Otherwise use another name.",
+        )
         val old = if (now == null) null else {
             val there = spot.mount.files.read(spot.path, SwarmController.MAX_FILE.toLong())
             if (there.version != now) throw ChangedException(spot.shown)

@@ -41,8 +41,7 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
     /** What the model knows a part as. */
     protected abstract fun whose(part: String): String
 
-    /** What pictures there are, to go with [show]. */
-    fun showPictures(): String = pictures.show { pic -> generateSequence(pic.parent) { it.parent }.firstNotNullOfOrNull { e -> places.indexOfFirst { it.element === e }.takeIf { it >= 0 } }?.plus(1) }
+    private fun showPictures(): String = pictures.show { pic -> generateSequence(pic.parent) { it.parent }.firstNotNullOfOrNull { e -> places.indexOfFirst { it.element === e }.takeIf { it >= 0 } }?.plus(1) }
     fun looks(numbers: List<Int>) = pictures.looks(numbers)
 
     /** [where] says what it's part of, for the model. */
@@ -57,6 +56,12 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
 
     /** Everything that can be changed, with the numbers to say which. Goes on from paragraph [from]. */
     fun show(from: Int): String {
+        // Once is enough, and both have to fit.
+        val pictures = if (from <= 1) showPictures() else ""
+        return words(from, MAX_SHOWN - pictures.length) + if (pictures.isEmpty()) "" else "\n\n$pictures"
+    }
+
+    private fun words(from: Int, room: Int): String {
         val out = StringBuilder()
         var part = ""
         for (i in maxOf(0, from - 1) until places.size) {
@@ -65,9 +70,9 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
             val text = line(place).text
             val pictures = place.element.all("pic", "imagedata").size.let { if (it == 0) "" else " [picture]" }
             val entry = (if (title != part) "\n$title\n" else "") + "[${i + 1}]${place.where.ifEmpty { null }?.let { " ($it)" }.orEmpty()} ${text.replace("\n", "\\n")}$pictures\n"
-            if (out.length + entry.length > MAX_SHOWN && out.isNotEmpty()) return out.append("[There's more. Open it again with from set to ${i + 1}.]").toString().trim()
+            if (out.length + entry.length > room && out.isNotEmpty()) return out.append("[There's more. Open it again with from set to ${i + 1}.]").toString().trim()
             part = title
-            out.append(entry.take(MAX_SHOWN))
+            out.append(entry.take(room))
         }
         return out.toString().trim().ifEmpty { "It has no paragraphs from number $from on." }
     }
@@ -363,7 +368,11 @@ internal class WordEdit(file: OfficePackage, find: (String) -> ByteArray? = { nu
     private fun roomAt(p: Element): Long {
         val twips = 635L
         p.up("tc")?.child("tcPr")?.child("tcW")?.takeIf { it["type"] == "dxa" }?.get("w")?.toLongOrNull()?.takeIf { it > 400 }?.let { return (it - 220) * twips }
-        val page = file.tree(MAIN).all("sectPr").lastOrNull()
+        // A section says how it is where it ends. Headers and notes aren't in any.
+        var past = false
+        val sections = mutableListOf<Pair<Element, Boolean>>()
+        file.tree(MAIN).walk { e -> if (e === p) past = true; if (e.name == "sectPr") sections += e to past; true }
+        val page = (sections.firstOrNull { it.second } ?: sections.lastOrNull())?.first
         fun of(name: String, attribute: String) = page?.child(name)?.get(attribute)?.toLongOrNull()
         val width = (of("pgSz", "w") ?: 11906) - (of("pgMar", "left") ?: 1440) - (of("pgMar", "right") ?: 1440)
         val columns = page?.child("cols")?.get("num")?.toLongOrNull()?.coerceIn(1, 10) ?: 1

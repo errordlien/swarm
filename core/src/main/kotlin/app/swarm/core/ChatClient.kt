@@ -272,7 +272,7 @@ class ChatClient(
         if (response.code in setOf(400, 422)) own(detail)?.let { return it }
         if (response.code in setOf(400, 404, 422, 500, 501) && detail != null && NO_SYSTEM.containsMatchIn(detail)) throw NoSystemException(detail)
         if (withLooks && (response.code == 413 || (response.code in setOf(400, 404, 415, 422, 500, 501) && detail != null && PICTURES.containsMatchIn(detail)))) {
-            throw NoPicturesException(detail.orEmpty(), certain = response.code != 413 && detail != null && !TOO_MUCH.containsMatchIn(detail))
+            throw NoPicturesException(detail.orEmpty(), certain = response.code != 413 && detail != null && NO_PICTURES.containsMatchIn(detail) && !THESE_PICTURES.containsMatchIn(detail))
         }
         // Ollama and others say no to the whole request when a model has no tools.
         if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && TOOLS.containsMatchIn(detail)) {
@@ -299,7 +299,13 @@ class ChatClient(
         val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)
         val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
         val PICTURES = Regex("image|vision|multi-?modal|mmproj|picture|content.{0,40}(must be|expected|should be) a? ?(valid )?string", RegexOption.IGNORE_CASE)
-        val TOO_MUCH = Regex("too (many|large|big|much)|at most|exceed|maximum|limit", RegexOption.IGNORE_CASE)
+        val NO_PICTURES = Regex(
+            "(not|n't|no endpoints found that) (currently )?(support|allow|accept|have|enable)[a-z]* .{0,30}(image|vision|multi-?modal)|only (support|allow|accept)[a-z]* text" +
+                "|(image|vision|multi-?modal)[a-z_` ]* (is |are )?(not (supported|enabled|allowed)|only supported by)|not a (vision|multi-?modal)|mmproj|unknown variant .?image_url|must be a? ?(valid )?string",
+            RegexOption.IGNORE_CASE,
+        )
+        /** It's about these pictures, and others may do. */
+        val THESE_PICTURES = Regex("too (many|large|big|much)|at most|exceed|maximum|limit|larger|bigger|up to|of type|media type|format", RegexOption.IGNORE_CASE)
         // Gemma's, OpenAI's early reasoning models' and Mistral's older templates' ways of saying it.
         val NO_SYSTEM = Regex("system (role|message|prompt|instruction)s? (is |are )?(not|n't) (currently )?(supported|allowed|enabled)|(not|n't) support[a-z]* .{0,40}['\"]?system['\"]?( role| message| prompt|['\"])|only user and assistant roles", RegexOption.IGNORE_CASE)
         val SSE_FIELD = Regex("^(event|id|retry):")

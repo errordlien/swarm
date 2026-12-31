@@ -156,7 +156,7 @@ class ServerToolsTest {
         val tool = tools.codeTool(files, shop)
         assertTrue("/skills/docx/SKILL.md" in tool.description && "look" in tool.schema.toString())
         assertFalse("look\"" in tools.codeTool(files).schema.toString())
-        answers["/api/sandbox/run"] = MockResponse(body = """{"exitCode":0,"output":"ok","files":[{"name":"outputs/plan.docx","data":"bmV3"}],"looks":[{"name":"page-1.png","data":"$picture"},{"name":"a.txt","data":"bmV3"}],"notShown":["page-2.png"],"fresh":true,"kept":true}""")
+        answers["/api/sandbox/run"] = MockResponse(body = """{"exitCode":0,"output":"ok","files":[{"name":"outputs/plan.docx","data":"bmV3"}],"looks":[{"name":"page-1.png","data":"$picture"},{"name":"a.txt","data":"bmV3"}],"notShown":["page-2.png"],"fresh":true,"kept":true,"already":["roof.png"]}""")
         val result = tool.run(args("code" to "x", "language" to "bash", "files" to listOf("Work/plan.docx", "/work/roof.png"), "look" to listOf("page-*.png")))
         val job = parse(last().body!!.utf8()) as JsonObject
         assertEquals("0123456789abcdef", job.text("session"))
@@ -164,7 +164,7 @@ class ServerToolsTest {
         assertEquals(listOf("plan.docx", "roof.png"), job.list("files").map { (it as JsonObject).text("name") })
         assertEquals(listOf("plan.docx"), result.files.map { it.name })
         assertEquals(listOf("page-1.png" to "image/png"), result.looks.map { it.name to it.mime })
-        assertTrue(result.text, listOf("folder was empty", "To look at: page-1.png]", "page-2.png, a.txt").all { it in result.text })
+        assertTrue(result.text, listOf("folder was empty", "To look at: page-1.png]", "page-2.png, a.txt", "left as it is: roof.png").all { it in result.text })
 
         // Back where it was, with the old one kept.
         val save = saveTool(files, shop.folders!!, shop.seen, ::keep)
@@ -175,7 +175,11 @@ class ServerToolsTest {
         assertEquals("new", java.io.File(home, "plan.docx").readText())
         assertEquals("old", stored.getValue("plan (before).docx").decodeToString())
         java.io.File(home, "plan.docx").writeText("someone else's, and longer")
-        assertTrue(save.run(args("file_name" to "plan.docx", "path" to "Work/plan.docx")).let { it.failed && "changed" in it.text })
+        // However often it tries.
+        repeat(2) { assertTrue(save.run(args("file_name" to "plan.docx", "path" to "Work/plan.docx")).let { it.failed && "changed" in it.text }) }
+        java.io.File(home, "other.docx").writeText("never read")
+        assertTrue(save.run(args("file_name" to "plan.docx", "path" to "Work/other.docx")).let { it.failed && "haven't seen" in it.text })
+        assertTrue(tool.run(args("code" to "x", "files" to listOf("Work/plan.docx", "plan.docx"))).let { it.failed && "Two of those" in it.text })
         assertFalse(save.run(args("file_name" to "plan.docx", "path" to "Work/new/copy.docx")).failed)
         assertEquals("new", java.io.File(home, "new/copy.docx").readText())
         assertTrue(save.run(args("file_name" to "plan.docx", "path" to "Work")).failed)

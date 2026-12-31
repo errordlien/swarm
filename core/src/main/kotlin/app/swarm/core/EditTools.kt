@@ -142,8 +142,8 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
             val from = maxOf(1, args.text("from")?.toDoubleOrNull()?.toInt() ?: 1)
             val shown = work(doc) {
                 when (kind) {
-                    DocumentKind.WORD -> WordEdit(OfficePackage(doc.bytes)).run { listOf(show(from), showPictures()).filter { it.isNotEmpty() }.joinToString("\n\n") }
-                    DocumentKind.SLIDES -> SlidesEdit(OfficePackage(doc.bytes)).run { listOf(show(from), showPictures()).filter { it.isNotEmpty() }.joinToString("\n\n") }
+                    DocumentKind.WORD -> WordEdit(OfficePackage(doc.bytes)).show(from)
+                    DocumentKind.SLIDES -> SlidesEdit(OfficePackage(doc.bytes)).show(from)
                     DocumentKind.SHEET -> lines(SheetsEdit(OfficePackage(doc.bytes)).run { about() + showPictures().let { if (it.isEmpty()) "" else "\n$it" } } + "\n\n" + documentText(doc.name, doc.bytes, pdf)!!, from)
                     DocumentKind.PDF -> {
                         val fields = (pdf ?: throw ChatException("This device can't read PDFs.")).fields(doc.bytes)

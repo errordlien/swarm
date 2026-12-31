@@ -32,12 +32,19 @@ internal class PictureEdit(private val file: OfficePackage, parts: List<Pair<Str
     private fun frame(pic: Element): Pair<Long, Long>? = pic.child("spPr")?.child("xfrm")?.child("ext")?.let { e -> (e["cx"]?.toLongOrNull() ?: 0) to (e["cy"]?.toLongOrNull() ?: 0) }?.takeIf { it.first > 0 && it.second > 0 }
 
     /** The list, or nothing if there are none. [near] says which paragraph a picture is in. */
-    fun show(near: (Element) -> Int? = { null }): String = if (all.isEmpty()) "" else "Pictures:\n" + all.take(MAX_LISTED).mapIndexed { i, one ->
+    fun show(near: (Element) -> Int? = { null }): String = if (all.isEmpty()) "" else "Pictures:\n" + fitting(all.take(MAX_LISTED).mapIndexed { i, one ->
         val size = frame(one.element)?.let { (w, h) -> ", ${cm(w)} by ${cm(h)} cm" }.orEmpty()
         val at = near(one.element)?.let { ", in paragraph $it" }.orEmpty()
         val same = link(one)?.let { l -> all.count { it !== one && link(it)?.target == l.target } }?.takeIf { it > 0 }?.let { ", used ${it + 1} times" }.orEmpty()
         "[picture ${i + 1}] ${visible(about(one.element)).replace('\n', ' ').take(200).ifEmpty { "no description" }} (${one.where}$at$size$same)"
-    }.joinToString("\n") + if (all.size > MAX_LISTED) "\n[${all.size - MAX_LISTED} more]" else ""
+    })
+
+    /** As many as leave room for the words. */
+    private fun fitting(lines: List<String>): String {
+        var room = MAX_LETTERS
+        val some = lines.takeWhile { room -= it.length + 1; room >= 0 }
+        return some.joinToString("\n") + if (some.size < all.size) "\n[${all.size - some.size} more, up to number ${all.size}. look_at_pictures shows them by number.]" else ""
+    }
 
     /** The pictures themselves, and the numbers of those that can't be shown. */
     fun looks(numbers: List<Int>): Pair<List<Look>, List<Int>> {
@@ -47,8 +54,7 @@ internal class PictureEdit(private val file: OfficePackage, parts: List<Pair<Str
         (numbers.ifEmpty { (1..numbered).toList() }).forEach { n ->
             val bytes = if (shown.size < MAX_LOOKS) all.getOrNull(n - 1)?.let(::link)?.let { file.whole(it.target) } else null
             val type = bytes?.let(SwarmController::imageType)
-            size += bytes?.size ?: 0
-            if (bytes == null || type == null || size > MAX_LOOKED) not += n else shown += Look("picture $n", type, bytes)
+            if (bytes == null || type == null || size + bytes.size > MAX_LOOKED) not += n else { size += bytes.size; shown += Look("picture $n", type, bytes) }
         }
         return shown to not
     }
@@ -80,7 +86,9 @@ internal class PictureEdit(private val file: OfficePackage, parts: List<Pair<Str
         val name = file.free("$top/media/image.${ENDINGS.getValue(new.type)}")
         file.put(name, new.bytes)
         file.type(name, new.type)
-        return file.link(part, IMAGE, name)
+        // Files in ISO's strict form have another name for it.
+        val strict = file.links(part).any { it.element["Type"].orEmpty().startsWith(STRICT) }
+        return file.link(part, if (strict) "$STRICT/relationships/image" else IMAGE, name)
     }
 
     /** Changes what's in the frame. The frame stays, so nothing around it moves, and a picture of another shape is fitted in whole. */
@@ -188,8 +196,10 @@ internal class PictureEdit(private val file: OfficePackage, parts: List<Pair<Str
         const val PIXEL = 9_525L
         fun cm(size: Long): String = "%.1f".format(java.util.Locale.ROOT, size.toDouble() / CM).removeSuffix(".0")
         private const val IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+        private const val STRICT = "http://purl.oclc.org/ooxml/officeDocument"
         private val ENDINGS = mapOf("image/png" to "png", "image/jpeg" to "jpeg")
         private const val MAX_LISTED = 200
+        private const val MAX_LETTERS = 8_000
         private const val MAX_LOOKS = 20
         private const val MAX_LOOKED = 12L * 1024 * 1024
 

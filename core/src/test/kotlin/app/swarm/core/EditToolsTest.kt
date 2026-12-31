@@ -124,6 +124,14 @@ class EditToolsTest {
         assertTrue(parts("budget.xlsx").keys.any { "/charts/" in it })
     }
 
+    @Test fun `a picture fits the page of its own section`() {
+        files.add(put("wide.jpg", image(1600, 600, "jpg")))
+        fun page(width: Int, height: Int) = "<w:sectPr><w:pgSz w:w=\"$width\" w:h=\"$height\"/><w:pgMar w:top=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:right=\"1440\"/></w:sectPr>"
+        files.add(put("a.docx", word("<w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:pPr>${page(11906, 16838)}</w:pPr></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>${page(16838, 11906)}")))
+        has(edit("a.docx", """{"do":"add_picture","image":"wide.jpg","after":${number("a.docx", "First")}}"""), "15.9 by 6 cm")
+        has(edit("a.docx", """{"do":"add_picture","image":"wide.jpg","after":${number("a.docx", "Second")}}"""), "24.6 by 9.2 cm")
+    }
+
     @Test fun `pictures that don't fit are refused, and pages of a PDF can be seen`() {
         has(refused("contract.docx", """{"do":"swap_picture","picture":1,"image":"x.png"}"""), "Open \"contract.docx\"")
         open("contract.docx")

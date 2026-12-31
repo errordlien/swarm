@@ -42,7 +42,7 @@ fun interface HiddenBrowser {
 }
 
 /** What came of running some code. */
-internal class Ran(val output: String, val exit: Int, val late: Boolean, val files: List<Pair<String, ByteArray>>, val left: List<String>, val looks: List<Pair<String, ByteArray>> = emptyList(), val unseen: List<String> = emptyList(), val fresh: Boolean = false, val kept: Boolean = true)
+internal class Ran(val output: String, val exit: Int, val late: Boolean, val files: List<Pair<String, ByteArray>>, val left: List<String>, val looks: List<Pair<String, ByteArray>> = emptyList(), val unseen: List<String> = emptyList(), val fresh: Boolean = false, val kept: Boolean = true, val already: List<String> = emptyList())
 
 /**
  * Runs Python and JavaScript on this device, inside a browser's own sandbox.
