@@ -39,6 +39,8 @@ data class DeviceCheck(
     val device: String? = null,
     val emoji: List<CheckEmoji> = emptyList(),
     val problem: String? = null,
+    /** While waiting: Nectar on the person's phone was woken to show it. */
+    val phoneNotified: Boolean = false,
 ) {
     enum class Step {
         /** For someone to accept on the other device. */
@@ -300,6 +302,20 @@ internal class DeviceTrust(
         deliverSoon(open)
     }
 
+    /** Whether [id] is still waiting for an answer. */
+    private fun waiting(id: String) = mutable.value.trust.check?.let { it.id == id && it.step == DeviceCheck.Step.WAITING } == true
+
+    fun phoneNotified(id: String) = check { if (it.id == id) it.copy(phoneNotified = true) else it }
+
+    /**
+     * Waits for someone to answer [id]. A phone that was asleep hears of this device and
+     * its request at once, and ignores the request. True if it's time to ask again.
+     */
+    suspend fun unanswered(id: String): Boolean {
+        delay(PHONE_WAKES * second)
+        return waiting(id)
+    }
+
     /** The person wants to do the check another device asked for. */
     suspend fun accept() = alone {
         val open = open ?: return@alone
@@ -460,6 +476,8 @@ internal class DeviceTrust(
     companion object {
         /** Where the key to the library's own storage is kept, among the API keys. */
         const val STORE_KEY = "#matrix-device"
+        /** Seconds for a push, a cold start and a first sync. */
+        private const val PHONE_WAKES = 12
         private const val MISMATCH = "m.mismatched_sas"
         private val METHODS = listOf("m.sas.v1")
         private val DECRYPTION = DecryptionSettings(TrustRequirement.CROSS_SIGNED_OR_LEGACY)

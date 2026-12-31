@@ -1,5 +1,8 @@
 package app.swarm.core
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -39,6 +42,8 @@ internal class Matrix(http: OkHttpClient, private val door: suspend () -> Door =
     private val http = http.newBuilder().readTimeout(75, TimeUnit.SECONDS).stayPut().build()
     /** For finding the server, which may be somewhere else, but never from an encrypted address to one that isn't. */
     private val quick = http.newBuilder().followSslRedirects(false).connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+
+    private val push = http.newBuilder().stayPut().connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
 
     private class Answer(val status: Int, val body: JsonObject?) {
         val code = body?.text("errcode")
@@ -179,6 +184,22 @@ internal class Matrix(http: OkHttpClient, private val door: suspend () -> Door =
     /** Sends each device its own message, straight to it. */
     suspend fun toDevice(account: MatrixAccount, type: String, id: String, messages: String): String =
         give(account, at(account.url, "sendToDevice", type, id).build(), "{\"messages\":$messages}", "PUT")
+
+    /** Wakes Nectar on the person's phones, to look for a request to be verified. False if that reached none. */
+    suspend fun wakePhones(account: MatrixAccount): Boolean {
+        val phones = ask(account, at(account.url, "pushers").build()).takeIf { it.status == 200 }?.let { NectarPhone.among(it.body) }.orEmpty()
+        return coroutineScope {
+            phones.map { phone ->
+                async {
+                    try {
+                        // It's a stranger to the account, so it doesn't get the token.
+                        val answer = send(Request.Builder().url(phone.gateway).post(body(phone.push)).build(), push)
+                        answer.status in 200..299 && phone.reached(answer.body)
+                    } catch (e: ChatException) { false }
+                }
+            }.awaitAll()
+        }.any { it }
+    }
 
     private companion object {
         const val PATIENCE_MS = 10 * 60_000L

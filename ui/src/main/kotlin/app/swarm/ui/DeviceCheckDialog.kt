@@ -58,7 +58,8 @@ fun DeviceCheckDialog(check: DeviceCheck, problem: String?, swarm: SwarmControll
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (check.step) {
                     DeviceCheck.Step.WAITING -> {
-                        Text("Open Nectar, Element or Swarm on another device you're signed in to, and accept the request there. If it's on this phone, switch to it and come back.", style = body)
+                        if (check.phoneNotified) Text("Nectar on your phone should show a notification shortly. Tap it to accept. Or accept in Nectar, Element or Swarm on any other device you're signed in to.", style = body)
+                        else Text("Open Nectar, Element or Swarm on another device you're signed in to, and accept the request there. If it's on this phone, switch to it and come back.", style = body)
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text("Nothing showing there? Leave that app open and ask again.", style = body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

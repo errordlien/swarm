@@ -239,6 +239,10 @@ other. Or use your account's recovery key, or the security phrase if you chose o
 one, and it can open your encrypted settings and chats. A verified Swarm can also
 verify new devices: the request pops up in it.
 
+If Nectar on your phone gets push notifications, Swarm wakes it when it asks to be
+verified, and Nectar shows a notification. Swarm on a phone has no push of its
+own, so it only shows requests while it's open.
+
 If your settings were saved before Swarm could do this, enter the recovery key once
 on one Swarm. After that emoji are enough.
 
