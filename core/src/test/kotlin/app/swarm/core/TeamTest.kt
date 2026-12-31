@@ -132,7 +132,9 @@ class TeamTest {
         script["Go"] = { uses(*(1..5).map { start("T$it", "Work $it") }.toTypedArray()) }
         val running = AtomicInteger()
         val peak = AtomicInteger()
-        (1..5).forEach { n -> script["Work $n"] = { peak.accumulateAndGet(running.incrementAndGet(), ::maxOf); Thread.sleep(150); running.decrementAndGet(); says("done $n") } }
+        // The first waits for a second, however slow the computer is. Then there's time for a third that shouldn't come.
+        val two = CountDownLatch(2)
+        (1..5).forEach { n -> script["Work $n"] = { peak.accumulateAndGet(running.incrementAndGet(), ::maxOf); two.countDown(); two.await(10, TimeUnit.SECONDS); Thread.sleep(150); running.decrementAndGet(); says("done $n") } }
         swarm.send("Go")
         until { s -> s.threads(project.id).any { s.threadState(it) == ThreadState.QUEUED } }
         quiet()
