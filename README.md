@@ -69,12 +69,15 @@ that changes something.
   address. No Honeycomb? Add Exa or Tavily under **Add tools**.
 - **Research** (under **+** beside the message box) has the model search widely,
   check sources against each other and write a report with links.
-- **Code** in Python, JavaScript or shell runs in a sandbox on your Honeycomb,
+- **Code** in Python, JavaScript, PowerShell or shell (with Terraform) runs in a sandbox on your Honeycomb,
   from your phone too. It can use files in the chat, and charts and files it
   makes land in the chat. Code and those files go to that server unencrypted and
   are deleted after the run, or two hours after the last one when it keeps a
   folder for the chat. A switch in Settings turns this and search off.
-  Without a Honeycomb, Python and JavaScript run on the phone or PC itself, in a
+  On Windows you can also turn on **Run code in Docker on this PC**, which needs
+  Docker Desktop. That's the same sandbox, for when Honeycomb can't be reached or
+  you don't have one, and your linked devices use it too while Swarm is open there.
+  With neither, Python and JavaScript run on the phone or PC itself, in a
   browser's sandbox with no internet and no access to your files. Swarm downloads
   Python (about 6 MB) from jsDelivr the first time, and packages like pandas when
   code first uses them, and checks each against a known hash.
@@ -105,6 +108,14 @@ that changes something.
   linked folder goes back where it was after asking you, and the chat keeps the
   one it replaced. How well it goes depends on the model: a small one gets less
   right than a big one.
+- **Internet for code** is off unless a job needs it, for example to install a
+  PowerShell module and check that a command exists, or for `terraform init` and
+  `validate`. Swarm then asks you first and names the sites. The code reaches
+  exactly those, never your home network, the server or the PC it runs on. Code
+  with internet can also send those sites what it was given, so read the list
+  before you say yes. On Honeycomb the admin turns this on separately, under
+  **AI tools**. The sandbox is Linux, so modules that only work on Windows can't
+  be tried in it.
 - **Changing files without Honeycomb**: when it can't be reached, or you don't have
   one, Swarm uses its own editors, on the phone too. Ask for a change to a Word,
   Excel or PowerPoint file and only that part changes. Fonts, tables, headers, pictures, charts and

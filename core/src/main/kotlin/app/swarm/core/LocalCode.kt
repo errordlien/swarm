@@ -42,7 +42,10 @@ fun interface HiddenBrowser {
 }
 
 /** What came of running some code. */
-internal class Ran(val output: String, val exit: Int, val late: Boolean, val files: List<Pair<String, ByteArray>>, val left: List<String>, val looks: List<Pair<String, ByteArray>> = emptyList(), val unseen: List<String> = emptyList(), val fresh: Boolean = false, val kept: Boolean = true, val already: List<String> = emptyList())
+internal class Ran(val output: String, val exit: Int, val late: Boolean, val files: List<Pair<String, ByteArray>>, val left: List<String>, val looks: List<Pair<String, ByteArray>> = emptyList(), val unseen: List<String> = emptyList(), val fresh: Boolean = false, val kept: Boolean = true, val already: List<String> = emptyList(), /** Sites it tried that it wasn't allowed. */ val refused: List<String> = emptyList())
+
+/** Some code to run, and what goes with it. */
+internal class CodeJob(val language: String, val code: String, val seconds: Int, val files: Map<String, ByteArray>, val look: List<String> = emptyList(), val sites: List<String> = emptyList())
 
 /**
  * Runs Python and JavaScript on this device, inside a browser's own sandbox.
@@ -97,7 +100,7 @@ class LocalCode(private val folder: File, private val browser: HiddenBrowser) {
         files, "Python has its standard library, pandas, numpy, scipy, matplotlib, scikit-learn, statsmodels, sympy, networkx, Pillow, lxml and other packages that Pyodide comes with, but not openpyxl, python-docx or seaborn: use the tools for making documents for Office files. " +
             "JavaScript only has the language itself and console.log, no files. There's no internet, and nothing can be installed.",
         listOf("python", "javascript"),
-    ) { language, code, seconds, sent, _ -> run(language, code, seconds, sent) }
+    ) { run(it.language, it.code, it.seconds, it.files) }
 
     /** A part of Python, or a package, checked against the hash it's known by. */
     private fun file(name: String): File {

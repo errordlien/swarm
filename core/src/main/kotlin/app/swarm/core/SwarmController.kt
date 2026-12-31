@@ -54,6 +54,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class SwarmState(
+    /** What's going on with the sandbox in Docker, while it's being set up or if that failed. */
+    val dockerNote: String? = null,
+    val dockerBusy: Boolean = false,
     val loaded: Boolean = false,
     val chats: Map<String, Conversation> = emptyMap(),
     /** Null is a new chat that hasn't been sent yet. */
@@ -212,6 +215,8 @@ class SwarmController(
     helper: (suspend () -> Helper?)? = null,
     /** Runs code on this device, where that's possible. */
     private val localCode: LocalCode? = null,
+    /** Runs code in Docker on this computer. */
+    private val docker: DockerCode? = null,
     /** Whether the only image model there is may be used without being picked. Not where nobody can turn it off. */
     picksImages: Boolean = true,
     /** Whether watches can run here. */
@@ -246,10 +251,10 @@ class SwarmController(
             return true
         }
     }
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
@@ -294,6 +299,8 @@ class SwarmController(
                 account.loaded()
                 scope.launch { links.keepUp() }
                 if (keepsChats) serverChats.start()
+                // A new Swarm can come with a new sandbox.
+                if (docker != null && settings.dockerCode && settings.dockerTried != docker.version) useDocker(true)
                 // So the screen knows before the first message.
                 scope.launch { state.map { it.settings.hive?.userId }.distinctUntilChanged().collect { serverTools.offers() } }
                 // Even with no devices left, so it ends rather than waiting for good.
@@ -1567,7 +1574,7 @@ class SwarmController(
                 }
                 !known -> wire.send(Told.No(STRANGER))
                 ask is Ask.Hello -> {
-                    edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket) }
+                    edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket, sandbox = ask.sandbox) }
                     scope.launch { sendStops() }
                     mutable.update { it.copy(reached = it.reached + (from to true)) }
                     wire.send(host.hi(deviceName, from))
@@ -1640,7 +1647,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage()))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -1691,14 +1698,14 @@ class SwarmController(
         private suspend fun hello(id: String) {
             val device = device(id) ?: return
             val hi = try {
-                withTimeoutOrNull(30_000) { ask(id, Ask.Hello(deviceName, link().ticket())) } as? Told.Hi
+                withTimeoutOrNull(30_000) { ask(id, Ask.Hello(deviceName, link().ticket(), sandbox = ownBox() != null)) } as? Told.Hi
             } catch (e: ChatException) {
                 null
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage()) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox) }
                 sendStops()
                 sync(id)
             }
@@ -1782,6 +1789,30 @@ class SwarmController(
             wire.told().also { if (it is Told.No) throw ChatException(it.reason) }
         }
 
+        /** Runs code in the sandbox of a linked computer. */
+        suspend fun code(id: String, job: CodeJob, session: String?): JsonObject {
+            val device = device(id) ?: throw ChatException("That device isn't linked any more.")
+            return try {
+                link().call(id, device.ticket) { wire ->
+                    wire.send(Ask.Code(job.language, job.code, job.seconds, job.files.keys.toList(), job.look, job.sites, session))
+                    job.files.values.forEach { wire.send(it) }
+                    wire.end()
+                    var answer: JsonObject? = null
+                    while (answer == null) when (val told = withTimeoutOrNull(60_000) { wire.told() }) {
+                        Told.Ok -> Unit
+                        Told.Ran -> answer = parse(wire.read(MAX_RAN).decodeToString()) as? JsonObject ?: throw ChatException("That device gave an odd answer.")
+                        is Told.No -> throw ChatException(told.reason)
+                        null -> throw UnreachableException()
+                        else -> throw ChatException("That device gave an odd answer.")
+                    }
+                    answer
+                }
+            } catch (e: UnreachableException) {
+                mutable.update { it.copy(reached = it.reached + (id to false)) }
+                throw ChatException("Can't reach ${device.name}, which runs code for this device. Is Swarm open there?", e)
+            }
+        }
+
         suspend fun folder(id: String, ask: Ask.Folder, content: ByteArray?): Pair<Told.Folder, ByteArray?> {
             val device = device(id) ?: throw ChatException("That device isn't linked any more.")
             val answer = link().call(id, device.ticket) { wire ->
@@ -1829,7 +1860,7 @@ class SwarmController(
                                     is Told.Now -> { accepted = true; tries = 0; collect(id, told.message); put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps, tokens = told.message.tokens, state = told.message.state, notice = told.message.notice)) }
                                     is Told.More -> put(last.copy(text = last.text + told.text, reasoning = last.reasoning + told.reasoning))
                                     is Told.No -> throw GoneException(told.reason)
-                                    is Told.Hi, is Told.Differ, is Told.Folder, Told.Ok -> Unit
+                                    is Told.Hi, is Told.Differ, is Told.Folder, Told.Ran, Told.Ok -> Unit
                                 }
                             }
                         }
@@ -2253,6 +2284,44 @@ class SwarmController(
         saveSettings()
     }
 
+    /** Whether this device could run code in Docker. */
+    val runsDocker: Boolean get() = docker != null
+
+    private fun ownBox(): DockerCode? = docker?.takeIf { state.value.settings.run { dockerCode && dockerTried == it.version } }
+
+    /** The sandbox to use when the server's can't be: here, or else on a linked computer. */
+    private suspend fun nearBox(): NearBox? {
+        val all = Offers(code = true, office = true, powershell = true, internet = true)
+        ownBox()?.takeIf { it.ready() }?.let { return NearBox(all, it::run) }
+        val there = state.value.run { settings.devices.firstOrNull { it.sandbox && reached[it.id] == true } } ?: return null
+        return NearBox(all) { job, session -> links.code(there.id, job, session) }
+    }
+
+    private var preparing: Job? = null
+
+    /** Turns the sandbox in Docker on, once it's here and turned out to be closed off, or off. */
+    @Synchronized
+    fun useDocker(on: Boolean) {
+        val docker = docker ?: return
+        preparing?.cancel()
+        mutable.update { it.copy(settings = it.settings.copy(dockerCode = on), dockerNote = null, dockerBusy = on) }
+        saveSettings()
+        if (!on) return links.refresh()
+        preparing = scope.launch {
+            val me = coroutineContext[Job]
+            fun mine(change: (SwarmState) -> SwarmState) = mutable.update { if (me?.isActive == true) change(it) else it }
+            try {
+                docker.prepare(state.value.settings.dockerTried) { note -> mine { it.copy(dockerNote = note) } }
+                mine { it.copy(settings = it.settings.copy(dockerTried = docker.version), dockerNote = null, dockerBusy = false) }
+            } catch (e: ChatException) {
+                // Left on where it worked before and only Docker is off now.
+                mine { it.copy(settings = it.settings.copy(dockerCode = it.settings.dockerTried != null), dockerNote = e.message, dockerBusy = false) }
+            }
+            saveSettings()
+            links.refresh()
+        }
+    }
+
     /** Asks the person's Honeycomb what it can do. */
     fun checkOffers() { scope.launch { serverTools.offers(fresh = true) } }
 
@@ -2326,6 +2395,8 @@ class SwarmController(
         private const val MAX_IMAGE = 20 * 1024 * 1024
         internal const val MAX_TEXT = 1024 * 1024
         private const val MAX_PROJECT = 2 * 1024 * 1024
+        /** Files and pictures that code on a linked computer made, as base64. */
+        private const val MAX_RAN = 64 * 1024 * 1024
         /** Nothing bigger can be attached, so pickers needn't read it. */
         const val MAX_FILE = MAX_IMAGE.toLong()
 

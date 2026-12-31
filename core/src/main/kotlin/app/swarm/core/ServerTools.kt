@@ -30,6 +30,10 @@ data class Offers(
     val code: Boolean = false, val search: Boolean = false,
     /** Whether code there has what's needed to work on documents, and folders that last from one run to the next. */
     val office: Boolean = false,
+    /** Whether it has PowerShell and Terraform. */
+    val powershell: Boolean = false,
+    /** Whether code there can be allowed to reach some sites. */
+    val internet: Boolean = false,
 )
 
 /**
@@ -59,7 +63,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         val offers = if (helper == null) Offers() else try {
             quick.fetch(Request.Builder().url("${helper.address}/info").build(), WHO) { response ->
                 val body = if (response.isSuccessful) parse(response.source(100_000).readUtf8()) as? JsonObject else null
-                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1") else Offers()
+                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1") else Offers()
             }
         } catch (_: ChatException) {
             null
@@ -103,21 +107,8 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     }
 
     /** Runs code there. The files it needs go with it, and what it makes comes back. Nothing stays, except in a [workshop]. */
-    fun codeTool(files: ChatFiles, workshop: Workshop? = null): Tool = codeTool(
-        files, "Python has pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, openpyxl, python-docx, python-pptx, pypdf, reportlab and Pillow. There's no internet, and nothing can be installed.",
-        listOf("python", "javascript", "bash"), workshop,
-    ) { language, code, seconds, sent, look ->
-        val answer = ask("sandbox/run") { post(JobBody(language, code, seconds, sent, workshop?.session, look)) }
-        fun files(name: String) = answer.list(name).filterIsInstance<JsonObject>().mapNotNull { file ->
-            val typed = file.text("name") ?: return@mapNotNull null
-            try { typed to Base64.getDecoder().decode(file.text("data").orEmpty()) } catch (_: IllegalArgumentException) { null }
-        }
-        fun names(name: String) = answer.list(name).mapNotNull { (it as? JsonPrimitive)?.content }
-        Ran(
-            answer.text("output").orEmpty(), answer.text("exitCode")?.toIntOrNull() ?: 0, answer.text("timedOut") == "true", files("files"), names("leftOut"),
-            files("looks"), names("notShown"), answer.text("fresh") == "true", answer.text("kept") == "true", names("already"),
-        )
-    }
+    fun codeTool(files: ChatFiles, workshop: Workshop? = null, offers: Offers = Offers()): Tool =
+        boxTool(files, workshop, offers) { job -> ranFrom(ask("sandbox/run") { post(JobBody(job, workshop?.session)) }) }
 
     /** Looks something up, and remembers in [found] which pages came back. */
     fun searchTool(found: FoundPages): Tool = Tool(
@@ -146,14 +137,15 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     }
 
     /** Written straight to the connection, because files as text in memory several times over are more than a phone has. */
-    private class JobBody(private val language: String, private val code: String, private val seconds: Int, private val files: Map<String, ByteArray>, private val session: String?, private val look: List<String>) : RequestBody() {
+    private class JobBody(private val job: CodeJob, private val session: String?) : RequestBody() {
         override fun contentType() = "application/json".toMediaType()
         override fun writeTo(sink: BufferedSink) {
             fun text(value: String) = JsonPrimitive(value).toString()
-            sink.writeUtf8("{\"language\":${text(language)},\"code\":${text(code)},\"seconds\":$seconds,")
-            if (session != null) sink.writeUtf8("\"session\":${text(session)},\"look\":${JsonArray(look.map(::JsonPrimitive))},")
+            sink.writeUtf8("{\"language\":${text(job.language)},\"code\":${text(job.code)},\"seconds\":${job.seconds},")
+            if (job.sites.isNotEmpty()) sink.writeUtf8("\"sites\":${JsonArray(job.sites.map(::JsonPrimitive))},")
+            if (session != null) sink.writeUtf8("\"session\":${text(session)},\"look\":${JsonArray(job.look.map(::JsonPrimitive))},")
             sink.writeUtf8("\"files\":[")
-            files.entries.forEachIndexed { i, (name, bytes) ->
+            job.files.entries.forEachIndexed { i, (name, bytes) ->
                 sink.writeUtf8("${if (i > 0) "," else ""}{\"name\":${text(name)},\"data\":\"")
                 for (at in bytes.indices step PIECE) sink.write(Base64.getEncoder().encode(bytes.copyOfRange(at, minOf(at + PIECE, bytes.size))))
                 sink.writeUtf8("\"}")
@@ -177,16 +169,46 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     }
 }
 
+/** Somewhere near that runs code in the same sandbox as the server's: this computer, or one that's linked. */
+internal class NearBox(val offers: Offers, val run: suspend (CodeJob, session: String?) -> JsonObject)
+
+/** For running code in the sandbox that Honeycomb and [DockerCode] have, wherever that is. */
+internal fun boxTool(files: ChatFiles, workshop: Workshop?, offers: Offers, run: suspend (CodeJob) -> Ran): Tool = codeTool(
+    files, "Python has pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, openpyxl, python-docx, python-pptx, pypdf, reportlab and Pillow. " +
+        (if (offers.powershell) "$POWERSHELL " else "") + if (offers.internet) Sites.ABOUT else "There's no internet, and nothing can be installed.",
+    listOfNotNull("python", "javascript", "bash", "powershell".takeIf { offers.powershell }), workshop, offers.internet, run,
+)
+
+/** What the sandbox answers with. */
+internal fun ranFrom(answer: JsonObject): Ran {
+    fun files(name: String) = answer.list(name).filterIsInstance<JsonObject>().mapNotNull { file ->
+        val typed = file.text("name") ?: return@mapNotNull null
+        try { typed to Base64.getDecoder().decode(file.text("data").orEmpty()) } catch (_: IllegalArgumentException) { null }
+    }
+    fun names(name: String) = answer.list(name).mapNotNull { (it as? JsonPrimitive)?.content }
+    return Ran(
+        answer.text("output").orEmpty(), answer.text("exitCode")?.toIntOrNull() ?: 0, answer.text("timedOut") == "true", files("files"), names("leftOut"),
+        files("looks"), names("notShown"), answer.text("fresh") == "true", answer.text("kept") == "true", names("already"), names("refused"),
+    )
+}
+
 /** For running code wherever [run] does that. [about] says what's there. */
-internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, workshop: Workshop? = null, run: suspend (language: String, code: String, seconds: Int, files: Map<String, ByteArray>, look: List<String>) -> Ran): Tool = Tool(
+internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, workshop: Workshop? = null, internet: Boolean = false, run: suspend (CodeJob) -> Ran): Tool = Tool(
     ServerTools.CODE, "Run code",
-    "Runs ${languages.dropLast(1).joinToString().replace("python", "Python").replace("javascript", "JavaScript")} or ${languages.last().replace("javascript", "JavaScript").replace("bash", "shell")} code in a sandbox and returns what it prints. Use it for calculations, working with data, making charts and pictures, converting files, and checking code before you hand it over. " +
+    "Runs ${languages.dropLast(1).joinToString { spoken(it) }} or ${spoken(languages.last())} code in a sandbox and returns what it prints. Use it for calculations, working with data, making charts and pictures, converting files, and checking code before you hand it over. " +
         if (workshop != null) "$about\n$OFFICE" + (if (workshop.folders != null) FROM_FOLDERS else "") else "$about Files the person attached, or that tools made, can be used by naming them in files; they're then in the current folder. Anything the code saves there goes into the chat for the person, so only save what they should get. " +
         "Each run starts afresh: variables are gone, and files from an earlier run have to be named again.",
-    parse(CODE_SCHEMA.replace("LANGUAGES", languages.joinToString(",") { "\"$it\"" }).replace("LOOK", if (workshop != null) LOOK_SCHEMA else "")) as JsonObject, asks = false, extra = true,
+    parse(CODE_SCHEMA.replace("LANGUAGES", languages.joinToString(",") { "\"$it\"" }).replace("LOOK", if (workshop != null) LOOK_SCHEMA else "").replace("SITES", if (internet) Sites.SCHEMA else "").replace("up to 300", if (internet) "up to 300, or 900 with sites" else "up to 300").replace("60 unless you say", if (internet) "60 unless you say, or 300 with sites" else "60 unless you say")) as JsonObject,
+    asks = internet, extra = true,
+    // Names that don't make sense are turned down below, without bothering anyone.
+    known = { Sites.of(it).isNullOrEmpty() },
+    covers = { Sites.of(it).orEmpty().joinToString(" ") },
+    about = { args -> Sites.of(args)?.takeIf { internet && it.isNotEmpty() }?.let(Sites::question) },
 ) { args ->
     val code = args.text("code")?.takeIf { it.isNotBlank() } ?: return@Tool ToolResult("There was no code to run.", failed = true)
     val language = args.text("language")?.lowercase()?.let { ALIASES[it] ?: it } ?: "python"
+    val sites = Sites.of(args) ?: return@Tool ToolResult("\"sites\" has to be exact names, like registry.terraform.io, or one of powershell, terraform, python, npm and github. No addresses with a path or a number, and no *.", failed = true)
+    if (sites.isNotEmpty() && !internet) return@Tool ToolResult("Code can't use the internet here. If it runs on the person's Honeycomb, its admin can turn that on there, under AI tools.", failed = true)
     val sent = linkedMapOf<String, ByteArray>()
     val taken = HashSet<String>()
     for (typed in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
@@ -207,9 +229,9 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
         sent[file.name] = files.bytes(file.name) ?: return@Tool ToolResult("\"$name\" isn't on this device.", failed = true)
     }
     if (sent.values.sumOf { it.size.toLong() } > MAX_SENT) return@Tool ToolResult("Those files are over 24 MB together, which is more than the sandbox takes.", failed = true)
-    val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, 300) ?: 60
+    val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, if (sites.isEmpty()) 300 else 900) ?: if (sites.isEmpty()) 60 else 300
     val look = args.list("look").mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.take(MAX_LOOKS).takeIf { workshop != null }.orEmpty()
-    val ran = try { run(language, code, seconds, sent, look) } catch (e: ChatException) {
+    val ran = try { run(CodeJob(language, code, seconds, sent, look, sites)) } catch (e: ChatException) {
         if (workshop == null) throw e
         throw ChatException("${e.message} If you now have tools called open_document and edit_document, use those for documents. They work without the sandbox, and don't know what was in its folder.", e)
     }
@@ -226,6 +248,7 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
             ran.already.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[Already in the folder and changed there since, so left as it is: ", postfix = ". To have it as it was, or another file of that name, move or delete it there first and name it again in the next run.]") { visible(it) },
             ran.output.trimEnd().ifEmpty { "[It printed nothing.]" },
             if (ran.late) "[Stopped: it was still running after $seconds seconds.]" else if (ran.exit != 0) "[It ended with error code ${ran.exit}.]" else null,
+            ran.refused.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[It tried to reach sites it wasn't allowed: ", postfix = ". If the code needs them, run it again with them in sites too.]") { visible(it).take(260) },
             made.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[The person now has: ", postfix = "]") { it.name },
             left.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[Too big or too many to keep: ", postfix = "]"),
             looks.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[To look at: ", postfix = "]") { it.name },
@@ -282,9 +305,12 @@ internal fun saveTool(files: ChatFiles, folders: Spots, seen: MutableMap<String,
     }
 }
 
-private const val MAX_SENT = 24L * 1024 * 1024
-private val ALIASES = mapOf("py" to "python", "python3" to "python", "js" to "javascript", "node" to "javascript", "sh" to "bash", "shell" to "bash")
-private const val CODE_SCHEMA = """{"type":"object","properties":{LOOK
+internal const val MAX_SENT = 24L * 1024 * 1024
+private val ALIASES = mapOf("py" to "python", "python3" to "python", "js" to "javascript", "node" to "javascript", "sh" to "bash", "shell" to "bash", "pwsh" to "powershell", "ps1" to "powershell")
+private fun spoken(language: String) = when (language) { "python" -> "Python"; "javascript" -> "JavaScript"; "bash" -> "shell"; "powershell" -> "PowerShell"; else -> language }
+
+internal const val POWERSHELL = "PowerShell 7 has PSScriptAnalyzer and Pester, and the shell has Terraform. Check scripts and configurations here before you hand them over: Invoke-ScriptAnalyzer for style and mistakes, Get-Command and Get-Help for whether a command and its parameters exist once its module is installed, terraform fmt and validate. It's Linux, so modules that only work on Windows, like ActiveDirectory, can't be tried here; say so when that matters. Don't sign in to anyone's systems from here."
+private const val CODE_SCHEMA = """{"type":"object","properties":{LOOKSITES
 "code":{"type":"string","description":"What to run. In Python, the value of the last line is shown too, and plt.show() saves the chart."},
 "language":{"type":"string","enum":[LANGUAGES]},
 "files":{"type":"array","items":{"type":"string"},"description":"Names of files in this chat that the code needs. Optional."},
