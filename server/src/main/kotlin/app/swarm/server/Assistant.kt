@@ -16,6 +16,7 @@ import app.swarm.core.ToolCall
 import app.swarm.core.newId
 import app.swarm.core.toolArguments
 import app.swarm.core.visible
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -98,6 +99,8 @@ class Assistant(
     private val mouth: Mouth,
     private val returnTo: String,
     parent: CoroutineScope,
+    /** Told of a new chat before it's saved. */
+    private val moved: (String?) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
@@ -140,11 +143,15 @@ class Assistant(
 
     // Saving
 
+    private var closed = false
+
     @Synchronized
     fun change(edit: (Person) -> Person) {
         val before = mutable.value
         val after = edit(before)
         if (after == before) return
+        if (closed) throw LockedException()
+        if (after.room != before.room) moved(after.room)
         saved.write(json.encodeToString(Person.serializer(), after))
         mutable.value = after
     }
@@ -228,6 +235,9 @@ class Assistant(
         swarm.stop(person.value.chatId)
         change { it.copy(chatId = newId()) }
     }
+
+    /** Whether it's answering or doing a task. */
+    val busy: Boolean get() = running.isNotEmpty() || swarm.state.value.chats.values.any { it.busy }
 
     private fun chat(): Conversation? = swarm.state.value.chats[person.value.chatId]
 
@@ -480,7 +490,12 @@ class Assistant(
         }
     }
 
-    suspend fun close() = swarm.close()
+    /** Nothing is saved after this. */
+    suspend fun close() {
+        swarm.close()
+        scope.coroutineContext.job.cancelAndJoin()
+        synchronized(this) { closed = true }
+    }
 
     // Last, because it uses everything above.
     init {

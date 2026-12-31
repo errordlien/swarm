@@ -103,13 +103,13 @@ class PartsTest {
     }
 
     @Test fun `each person's files open only with their own key`() {
-        val sealed = Sealed(folder.root, "master", "@a:x")
+        val sealed = Sealed(folder.root, personKey("master", "@a:x"))
         sealed.file("keys").write("secret")
-        assertEquals("secret", Sealed(folder.root, "master", "@a:x").file("keys").read())
+        assertEquals("secret", Sealed(folder.root, personKey("master", "@a:x")).file("keys").read())
         assertNull(sealed.file("nothing").read())
         assertTrue("secret" !in File(folder.root, "keys").readBytes().decodeToString())
-        assertThrows(Exception::class.java) { Sealed(folder.root, "master", "@b:x").file("keys").read() }
-        assertThrows(Exception::class.java) { Sealed(folder.root, "other", "@a:x").file("keys").read() }
+        assertThrows(Exception::class.java) { Sealed(folder.root, personKey("master", "@b:x")).file("keys").read() }
+        assertThrows(Exception::class.java) { Sealed(folder.root, personKey("other", "@a:x")).file("keys").read() }
         File(folder.root, "keys").copyTo(File(folder.root, "person"))
         assertThrows(Exception::class.java) { sealed.file("person").read() }
     }

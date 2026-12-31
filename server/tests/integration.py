@@ -477,48 +477,79 @@ def main():
     until('it to have left the old one', lambda: BOT not in errol('GET', f'rooms/{old}/joined_members')['joined'])
 
     step('After a restart')
+    inside_data = lambda what: docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', what)
+
+    def devices():
+        return list(errol('POST', 'keys/query', {'device_keys': {BOT: []}})['device_keys'][BOT])
+
+    def restart():
+        """Gives the device it had. Nothing on the disk may open what's sent, so it has a new one each time."""
+        before = devices()
+        docker('kill', 'swarmtest-swarm')
+        docker('rm', 'swarmtest-swarm')
+        start_swarm()
+        # The new one is there for a moment before the old one is gone.
+        until('a new device', lambda: len(devices()) == 1 and devices() != before, 90)
+
+    assert devices() == [device]
     docker('kill', 'swarmtest-swarm')
-    docker('rm', 'swarmtest-swarm')
     errol.say(room, 'Said while you were away')
-    start_swarm()
-    errol.hear('Said while you were away', 90)
+    docker('start', 'swarmtest-swarm')
+    find_port()
+    errol.hear("couldn't open your message", 90)
     after = state()
     assert after['tasks'][0]['title'] == 'Morning brief' and after['providers'][0]['key'] and after['grants'], after
-    found = docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', 'grep -rlE "sk-very-secret|Morning brief|Said while" /data || true; stat -c %u /data/people')
-    assert found == '10095', found
-    devices = lambda: list(errol('POST', 'keys/query', {'device_keys': {BOT: []}})['device_keys'][BOT])
-    # The new one is there for a moment before the old one is gone.
-    replaced = lambda old, now: len(now) == 1 and now != old
-    assert devices() == [device]
-
-    step('After a backup, which has no chat keys')
-    docker('rm', '-f', 'swarmtest-swarm')
-    docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', 'mv /data/matrix /data/old-matrix')
-    start_swarm()
-    until('a new device', lambda: replaced([device], devices()), 60)
     after = errol('POST', 'keys/query', {'device_keys': {BOT: []}})
-    assert after['master_keys'] == keys['master_keys'] and len(devices()) == 1
+    assert after['master_keys'] == keys['master_keys'] and devices() != [device]
     assert self_signing in after['device_keys'][BOT][devices()[0]]['signatures'][BOT]
     errol.say(room, 'With new keys')
     errol.hear('You said: With new keys')
+    found = inside_data('grep -rlE "sk-very-secret|Morning brief|With new keys" /data; ls -d /data/matrix 2>/dev/null; stat -c %u /data/people')
+    assert found == '10095', found
 
-    step('After old chat keys are put back')
-    inside_data = lambda what: docker('run', '--rm', '-v', 'swarmtest-data:/data', '--entrypoint', 'sh', IMAGE, '-c', what)
-    docker('stop', '-t', '15', 'swarmtest-swarm')
-    inside_data('rm -r /data/old-matrix; cp -a /data/matrix /data/old-matrix')
-    docker('start', 'swarmtest-swarm')
-    find_port()
-    sam2 = Matrix('sam')
-    sam2.say(invited, 'From a new device')
-    sam2.hear('I need a model', 60)
-    before = devices()
-    docker('stop', '-t', '15', 'swarmtest-swarm')
-    inside_data('rm -r /data/matrix && mv /data/old-matrix /data/matrix')
-    docker('start', 'swarmtest-swarm')
-    find_port()
-    until('another device', lambda: replaced(before, devices()), 90)
-    errol.say(room, 'With old keys')
-    errol.hear('You said: With old keys', 60)
+    step('With the key only on their devices')
+    assert not state()['chosen'] and state()['keptHere']
+    phone = {'secret': secrets.token_urlsafe(32), 'name': 'Phone'}
+    code = secrets.token_hex(16).upper()
+    do('lock/mine', {'name': 'Phone', 'secret': 'short', 'code': code}, ok=False)
+    phone['id'] = do('lock/mine', {**phone, 'code': code})['id']
+    assert anyone('POST', PAGE + 'api/lock/open', {'id': phone['id'], 'secret': phone['secret']})[0] == 401
+    after = state()
+    assert after['chosen'] and not after['keptHere'] and [o['name'] for o in after['openers']] == ['Phone', 'Recovery code'], after['openers']
+    assert after['tasks'][0]['title'] == 'Morning brief' and after['providers'][0]['key'] and after['grants'] and after['chat']['messages'], after
+    assert phone['secret'] not in json.dumps(after)
+    errol.say(room, 'Still there?')
+    errol.hear('You said: Still there?')
+    assert not inside_data(f'grep -rlE "{phone["secret"]}|{code}|Still there" /data; ls /data/people | grep "[.]"; true')
+    restart()
+    errol.hear("I've restarted, so I'm locked", 60)
+    after = state()
+    assert after['locked'] and set(after) == {'locked', 'changing', 'user', 'bot', 'openers', 'version'}, after
+    assert page('POST', PAGE + 'api/chat', {'text': 'x'})[0] == 423 and page('GET', PAGE + 'api/file?id=' + made[0]['id'])[0] == 423
+    count = len(said)
+    errol.say(room, 'First while locked')
+    assert '#t=' in errol.hear("I'm locked until")['content']['body']
+    errol.say(room, 'Second while locked')
+    time.sleep(2)
+    assert len(said) == count
+    do('lock/open', {'id': phone['id'], 'secret': secrets.token_urlsafe(32)}, ok=False)
+    do('lock/open', {'id': 'recovery', 'secret': phone['secret']}, ok=False)
+    assert state()['locked']
+    do('lock/open', phone)
+    errol.hear('You said: First while locked')
+    errol.hear('You said: Second while locked')
+    after = state()
+    assert after['tasks'][0]['title'] == 'Morning brief' and after['providers'][0]['key'] and after['grants'], after
+    # Other people's aren't held up by it.
+    sam.say(invited, 'hello')
+    sam.hear('I need a model')
+    restart()
+    do('lock/open', {'id': 'recovery', 'secret': code})
+    do('lock/server')
+    restart()
+    assert state()['keptHere'] and state()['tasks'][0]['title'] == 'Morning brief'
+    errol.say(room, 'By yourself again')
+    errol.hear('You said: By yourself again', 60)
 
     if KEEP:
         _, answer = anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/ticket", {'user': errol.id}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})

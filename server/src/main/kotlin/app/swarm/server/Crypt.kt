@@ -45,14 +45,18 @@ import javax.crypto.spec.SecretKeySpec
  * The assistant's encryption keys, as one Matrix device. The cryptography is
  * in the Matrix project's own library, which Nectar and Element X use too.
  *
- * [folder] isn't in Honeycomb's backups: old copies of these keys would be used
- * twice. Without it the assistant makes a new device, which [identity] vouches
- * for, so people's apps don't warn about it.
+ * The device is a new one at each start, because nothing on the server may open
+ * what people wrote: the library's files are locked with a password that's only
+ * in memory. [identity] vouches for each device, so people's apps don't warn
+ * about it. That one is saved. It opens nothing.
  */
-class Crypt(private val config: Config, private val homeserver: Homeserver, private val folder: File, private val identity: SecretStore, private val passphrase: String) {
+class Crypt(private val config: Config, private val homeserver: Homeserver, private val identity: SecretStore) {
+    private val folder = File(System.getProperty("java.io.tmpdir"), "swarm-matrix-${config.port}")
+    private var passphrase = ""
     private val turn = Mutex()
     private var machine: OlmMachine? = null
     private var device = ""
+    private var since: String? = null
     private var counts = emptyMap<String, Int>()
     private val ready = CompletableDeferred<Unit>()
     /** Goes up when something came that may open a message. */
@@ -78,9 +82,8 @@ class Crypt(private val config: Config, private val homeserver: Homeserver, priv
                     alone { open() }
                     if (ready.complete(Unit)) log("Ready for encrypted chats, as device $device.")
                 }
-                val since = File(folder, SINCE)
-                val got = homeserver.sync(device, since.takeIf { it.isFile }?.readText())
-                alone { take(got); got.text("next_batch")?.let { save(since, it) } }
+                val got = homeserver.sync(device, since)
+                alone { take(got); since = got.text("next_batch") }
                 news.update { it + 1 }
                 wait = 2_000
                 continue
@@ -95,9 +98,9 @@ class Crypt(private val config: Config, private val homeserver: Homeserver, priv
         }
     }
 
-    suspend fun close() = turn.withLock { withContext(Dispatchers.IO) { machine?.destroy(); machine = null } }
+    suspend fun close() = turn.withLock { withContext(Dispatchers.IO) { machine?.destroy(); machine = null; folder.deleteRecursively() } }
 
-    /** The server has different keys for this device than the library, as after an old copy of the folder was put back. */
+    /** The server has different keys for this device than the library. */
     private class SpentException(message: String) : IOException(message)
 
     // The device
@@ -105,13 +108,13 @@ class Crypt(private val config: Config, private val homeserver: Homeserver, priv
     private suspend fun open() {
         machine?.destroy()
         machine = null
-        val name = File(folder, DEVICE)
-        if (!name.isFile) {
+        if (passphrase.isEmpty()) {
             folder.deleteRecursively()
             check(folder.mkdirs()) { "Couldn't make ${folder.path}." }
-            save(name, "SWARM" + randomBytes(5).joinToString("") { "%02X".format(it) })
+            device = "SWARM" + randomBytes(5).joinToString("") { "%02X".format(it) }
+            passphrase = randomText()
+            since = null
         }
-        device = name.readText()
         val machine = try {
             OlmMachine(config.botId, device, folder.path, passphrase)
         } catch (e: LinkageError) {
@@ -132,7 +135,7 @@ class Crypt(private val config: Config, private val homeserver: Homeserver, priv
         machine?.destroy()
         machine = null
         counts = emptyMap()
-        folder.deleteRecursively()
+        passphrase = ""
     }
 
     private suspend fun look(machine: OlmMachine, user: String) = send(machine, Request.KeysQuery(randomText(), listOf(user)))
@@ -266,15 +269,7 @@ class Crypt(private val config: Config, private val homeserver: Homeserver, priv
         alone { machine?.let { it.updateTrackedUsers(listOf(user)); look(it, user) } }
     }
 
-    private fun save(file: File, text: String) {
-        val temp = File(file.path + ".tmp")
-        temp.writeText(text)
-        java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    }
-
     private companion object {
-        const val DEVICE = "device"
-        const val SINCE = "since"
         const val PATIENCE_MS = 10 * 60_000L
         const val KEY_PATIENCE_MS = 30_000L
         // People without recovery set up have devices nobody vouches for, and they get answers too.
