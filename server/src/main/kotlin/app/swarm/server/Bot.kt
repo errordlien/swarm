@@ -9,6 +9,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -20,6 +24,9 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
     /** Each person's events are dealt with in order, without holding up anyone else's. */
     private val lanes = ConcurrentHashMap<String, Channel<JsonObject>>()
     private val making = Mutex()
+    private val crypt = Crypt(config, homeserver, File(config.data, "matrix"), Sealed(config.data, config.key, config.botId).file("identity"), cryptPassphrase(config.key))
+    /** Rooms known to be encrypted. That's never undone. */
+    private val encrypted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val seen = object : LinkedHashMap<String, Unit>() {
         override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 5_000
     }
@@ -60,51 +67,102 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
 
     private fun open(userId: String, dir: File) = Assistant(dir, Sealed(dir, config.key, userId), userId, config.zone, this, "${config.page}return", scope)
 
-    /** Keeps trying, as Synapse may start later than this does. */
+    /** Keeps trying, as Synapse may start later than this does. Then carries on for as long as this runs. */
     suspend fun start(picture: ByteArray) {
         var wait = 2_000L
         while (true) {
             try {
                 homeserver.register("Swarm", picture)
                 log("Signed in to ${config.serverName} as ${config.botId}.")
-                return
+                break
             } catch (e: IOException) {
                 log("Not connected to Matrix yet: ${e.message}")
             }
             delay(wait)
-            wait = minOf(wait * 2, 60_000)
+            wait = minOf(wait * 2, 10_000)
         }
+        making.withLock {
+            signedIn = true
+            wanting.forEach { a -> if (a.person.value.room == null) try { makeRoom(a) } catch (e: IOException) { log("Couldn't start a chat with ${a.person.value.userId}: ${e.message}") } }
+            wanting.clear()
+        }
+        // Chats from before they were encrypted.
+        scope.launch {
+            all.forEach { a -> a.person.value.room?.let { try { private(a, it) } catch (e: IOException) { log("The chat with ${a.person.value.userId} isn't encrypted yet: ${e.message}") } } }
+        }
+        crypt.run()
     }
+
+    suspend fun close() = crypt.close()
 
     // Mouth
 
-    override suspend fun send(room: String, body: String, html: String): String? = homeserver.send(room, body, html)
-    override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String? = homeserver.give(room, name, mime, bytes)
+    override suspend fun send(room: String, body: String, html: String): String? = mine(room).let { (to, person) -> say(to, text(body, html), person) }
+
+    override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String? {
+        val (to, person) = mine(room)
+        val (locked, about) = lockFile(bytes)
+        // The server isn't told the name or kind either.
+        val url = homeserver.upload(null, "application/octet-stream", locked)
+        val message = buildJsonObject {
+            put("msgtype", if (mime.startsWith("image/")) "m.image" else "m.file"); put("body", name); put("filename", name)
+            put("file", JsonObject(about + ("url" to JsonPrimitive(url))))
+            putJsonObject("info") { put("mimetype", mime); put("size", bytes.size) }
+        }
+        return say(to, message, person)
+    }
+
+    private fun text(body: String, html: String = html(body)) = buildJsonObject { put("msgtype", "m.text"); put("body", body); put("format", "org.matrix.custom.html"); put("formatted_body", html) }
+
+    /** Says something in an encrypted room, that only [person] can open. Someone who gets into the chat can't. */
+    private suspend fun say(room: String, content: JsonObject, person: String): String =
+        homeserver.send(room, "m.room.encrypted") { crypt.lock(room, listOf(person), content) }
+
+    private suspend fun isEncrypted(room: String) = room in encrypted || homeserver.isEncrypted(room).also { if (it) encrypted += room }
+
+    /** Says something that isn't private, whether [room] is encrypted or not. */
+    private suspend fun tell(room: String, words: String) {
+        if (isEncrypted(room)) homeserver.send(room, "m.room.encrypted") { crypt.lock(room, homeserver.members(room) - config.botId, text(words)) }
+        else homeserver.send(room, "m.room.message") { text(words) }
+    }
+
+    /** Nothing private goes to a chat that isn't encrypted. Gives the room to use, which is another one if [room] can't be, and whose it is. */
+    private suspend fun mine(room: String): Pair<String, String> {
+        val owner = people.values.firstOrNull { it.person.value.room == room } ?: throw IOException("That chat is over.")
+        return (if (room in encrypted) room else private(owner, room)) to owner.person.value.userId
+    }
+
+    private suspend fun private(assistant: Assistant, room: String): String = making.withLock {
+        assistant.person.value.room?.takeIf { it != room }?.let { if (isEncrypted(it)) return@withLock it }
+        if (isEncrypted(room)) return@withLock room
+        if (homeserver.encrypt(room)) {
+            encrypted += room
+            say(room, text(LOCKED), assistant.person.value.userId)
+            return@withLock room
+        }
+        makeRoom(assistant)
+        try { tell(room, MOVED); homeserver.leave(room) } catch (e: IOException) { log("Couldn't leave an old chat: ${e.message}") }
+        assistant.person.value.room!!
+    }
+
     override suspend fun typing(room: String, on: Boolean) = homeserver.typing(room, on)
     override fun link(userId: String): String = this.link.invoke(userId)
 
     // Rooms
 
-    /** Makes sure there's a chat to write to [assistant]'s person in. */
-    suspend fun ensureRoom(assistant: Assistant) = making.withLock { if (assistant.person.value.room == null) makeRoom(assistant, HELLO) }
+    private var signedIn = false
+    /** Who opened their page before the assistant could start chats. */
+    private val wanting = mutableListOf<Assistant>()
 
-    private suspend fun makeRoom(assistant: Assistant, hello: String) {
-        val user = assistant.person.value.userId
-        val room = homeserver.createRoom(user)
-        assistant.change { it.copy(room = room, roomMadeAt = System.currentTimeMillis()) }
-        homeserver.send(room, hello, html(hello))
+    /** Makes sure there's a chat to write to [assistant]'s person in. Soon, if Synapse isn't there yet. */
+    suspend fun ensureRoom(assistant: Assistant) = making.withLock {
+        if (assistant.person.value.room == null) { if (signedIn) makeRoom(assistant) else wanting += assistant }
     }
 
-    /** They chat somewhere the assistant can't read. */
-    private suspend fun moveOut(assistant: Assistant, room: String): Unit = making.withLock {
-        val person = assistant.person.value
-        val current = person.room
-        when {
-            // Every chat on this server is encrypted from the start, so another one won't help.
-            current == room && System.currentTimeMillis() - person.roomMadeAt < 600_000 -> { homeserver.send(room, SHUT, html(SHUT)); Unit }
-            current == null || current == room -> { assistant.change { it.copy(room = null) }; makeRoom(assistant, MOVED); homeserver.leave(room) }
-            else -> { homeserver.send(current, MOVED, html(MOVED)); homeserver.leave(room) }
-        }
+    private suspend fun makeRoom(assistant: Assistant) {
+        val room = homeserver.createRoom(assistant.person.value.userId)
+        encrypted += room
+        assistant.change { it.copy(room = room, greeting = HELLO) }
     }
 
     // What Synapse sends
@@ -137,14 +195,37 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
                     who == config.botId && now == "invite" -> invited(room, sender, event)
                     who == config.botId && now in GONE -> owner?.gone(room)
                     owner == null -> Unit
+                    who == owner.person.value.userId && now == "join" -> joined(owner, room)
                     who == owner.person.value.userId && now in GONE -> { owner.gone(room); homeserver.leave(room) }
-                    who != owner.person.value.userId && now in setOf("invite", "join") -> { homeserver.send(room, CROWD, html(CROWD)); owner.gone(room); homeserver.leave(room) }
+                    who != owner.person.value.userId && now in setOf("invite", "join") -> { tell(room, CROWD); owner.gone(room); homeserver.leave(room) }
                 }
             }
-            "m.room.encrypted", "m.room.encryption" -> if (owner != null && sender == owner.person.value.userId) moveOut(owner, room)
+            "m.room.encryption" -> encrypted += room
+            "m.room.encrypted" -> if (owner != null && sender == owner.person.value.userId) {
+                val clear = crypt.unlock(room, event)
+                if (clear == null) owner.puzzled()
+                // Who it's an answer to is told outside the encryption.
+                else if (clear.text("type") == "m.room.message") clear.child("content")?.let { message(owner, room, event.text("event_id")!!, JsonObject(content.filterKeys { k -> k == "m.relates_to" } + it)) }
+            }
             "m.reaction" -> if (owner != null && sender == owner.person.value.userId) content.child("m.relates_to")?.let { r -> r.text("event_id")?.let { owner.react(it, r.text("key").orEmpty()) } }
             "m.room.message" -> if (owner != null && sender == owner.person.value.userId) message(owner, room, event.text("event_id")!!, content)
         }
+    }
+
+    private suspend fun joined(assistant: Assistant, room: String) {
+        // Someone who only changes their name joins again too.
+        val hello = assistant.person.value.greeting ?: return
+        crypt.meet(assistant.person.value.userId)
+        assistant.change { it.copy(greeting = null) }
+        say(room, text(hello), assistant.person.value.userId)
+    }
+
+    private val puzzles = ConcurrentHashMap<String, Long>()
+
+    private suspend fun Assistant.puzzled() {
+        val now = System.currentTimeMillis()
+        val before = puzzles.put(person.value.userId, now) ?: 0
+        if (now - before > 60_000) say(PUZZLED)
     }
 
     private fun Assistant.gone(room: String) {
@@ -159,19 +240,25 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
     private suspend fun invited(room: String, sender: String, event: JsonObject) {
         if (!belongs(sender)) return homeserver.leave(room)
         val assistant = get(sender)
-        val shut = event.child("unsigned")?.list("invite_room_state").orEmpty().any { (it as? JsonObject)?.text("type") == "m.room.encryption" }
-        if (shut) return moveOut(assistant, room)
         homeserver.join(room)
         if (homeserver.members(room) != setOf(sender, config.botId)) {
-            homeserver.send(room, CROWD, html(CROWD))
+            tell(room, CROWD)
             return homeserver.leave(room)
         }
-        if (homeserver.isEncrypted(room)) return moveOut(assistant, room)
+        crypt.meet(sender)
         making.withLock {
             val old = assistant.person.value.room
-            assistant.change { it.copy(room = room, roomMadeAt = System.currentTimeMillis()) }
-            if (old != null && old != room) try { homeserver.leave(old) } catch (_: IOException) { }
-            homeserver.send(room, HELLO, html(HELLO))
+            if (isEncrypted(room) || homeserver.encrypt(room)) {
+                encrypted += room
+                assistant.change { it.copy(room = room, greeting = null) }
+                say(room, text(HELLO), sender)
+            } else {
+                // Only who started a chat may turn on its encryption. One the assistant starts has it.
+                if (old == null || !isEncrypted(old)) makeRoom(assistant)
+                tell(room, MOVED)
+                homeserver.leave(room)
+            }
+            if (old != null && old != assistant.person.value.room) try { homeserver.leave(old) } catch (_: IOException) { }
         }
     }
 
@@ -187,7 +274,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
             "m.image", "m.file" -> {
                 val name = content.text("filename") ?: body.ifEmpty { "file" }
                 val file = try {
-                    val bytes = homeserver.download(content.text("url") ?: return, MAX_FILE) ?: throw ChatException("\"$name\" is over 20 MB.")
+                    val bytes = fetch(content) ?: throw ChatException("\"$name\" is over 20 MB.")
                     attach(assistant, name, content.child("info")?.text("mimetype"), bytes)
                 } catch (e: IOException) {
                     assistant.say(if (e is ChatException) e.message!! else "I couldn't get \"${Assistant.plain(name)}\". Try sending it again.")
@@ -197,6 +284,12 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
             }
             "m.audio", "m.video", "m.location" -> assistant.say("I can't use that kind of message yet. Text, pictures, PDFs, Word, Excel, PowerPoint and text files work.")
         }
+    }
+
+    private suspend fun fetch(content: JsonObject): ByteArray? {
+        val about = content.child("file")
+        val bytes = homeserver.download((about ?: content).text("url") ?: throw IOException("There's no file in that."), MAX_FILE) ?: return null
+        return if (about == null) bytes else unlockFile(bytes, about)
     }
 
     private suspend fun attach(assistant: Assistant, name: String, mime: String?, bytes: ByteArray): Attachment = assistant.swarm.attach(name.take(200), mime, bytes)
@@ -210,9 +303,11 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
     private companion object {
         val GONE = setOf("leave", "ban")
         const val MAX_FILE = 20L * 1024 * 1024
-        const val HELLO = "Hi, I'm Swarm, your own assistant on this server. Ask me things, or have me do something later or every day, and I'll message you here.\n\nSay **settings** for a link to your page, where you pick the AI model I use and connect other services. This chat isn't end-to-end encrypted: whoever runs this server could read it."
-        const val MOVED = "I can't read encrypted chats, so please write to me here instead. This chat isn't end-to-end encrypted: whoever runs this server could read it."
-        const val SHUT = "This chat is encrypted, and I can't read those. This server seems to encrypt every new chat, so for now I can only be used on my page or in the Swarm app."
+        const val PRIVACY = "This chat is end-to-end encrypted, so the Matrix server only keeps scrambled messages. I have to open them to answer, so whoever runs this server could still get at them, and the AI service you pick sees what I send it."
+        const val HELLO = "Hi, I'm Swarm, your own assistant on this server. Ask me things, or have me do something later or every day, and I'll message you here.\n\nSay **settings** for a link to your page, where you pick the AI model I use and connect other services. $PRIVACY"
+        const val LOCKED = "I've turned on encryption in this chat. What's above stays as it was. $PRIVACY"
+        const val MOVED = "I can't turn on encryption in this chat, so please write to me in our own encrypted one instead. If you don't see it, look in your invitations."
+        const val PUZZLED = "I couldn't unlock your message. Please send it again. If it keeps happening, start a new chat with me."
         const val CROWD = "I only work in a chat between the two of us, so I'm leaving this one. Start a direct chat with me instead."
     }
 }

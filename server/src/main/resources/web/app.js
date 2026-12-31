@@ -327,7 +327,7 @@ const settingsView = () => [
   h('.card', {}, toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages })), toggle('Remember things about you between chats', state.memory, memory => send('settings', { memory }))),
   state.notes.length > 0 && h('.card', {}, h('h3', {}, 'What I remember'), state.notes.map(n => h('.row', {}, h('p.grow', {}, n.text), h('button.danger', { onclick: act('note/remove', { id: n.id }) }, 'Forget')))),
   h('.card', {}, h('h3', {}, 'What I may do without asking'), state.grants.length ? state.grants.map(g => h('.row', {}, h('p.grow', {}, g.title, h('br'), h('span.quiet', {}, [g.where, g.what].filter(Boolean).join(' · '))), h('button.danger', { onclick: act('grant/remove', { grant: g.grant }) }, 'Ask again'))) : h('p.quiet', {}, 'Nothing. When I ask to use a tool and you say always, it\'s listed here.')),
-  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} isn't end-to-end encrypted. It, your keys and your tasks are on this server, encrypted on its disk, but whoever runs the server could get at them. The AI provider you pick sees what I send it.`)),
+  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} is end-to-end encrypted, so the Matrix server only has scrambled messages. I run on this server and have to open them, though. They, your keys and your tasks are encrypted on its disk, but whoever runs the server could get at them. The AI provider you pick sees what I send it.`)),
   h('.row', {}, h('button', { onclick: async () => { await send('leave').catch(() => {}); signedOut() } }, 'Sign out of this page')),
 ]
 

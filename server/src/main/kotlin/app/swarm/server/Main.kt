@@ -40,6 +40,7 @@ class Server(private val config: Config) {
         web.stop()
         // Gives replies that were being written time to be saved.
         runBlocking { withTimeoutOrNull(8_000) { bot.all.map { launch(Dispatchers.Default) { it.close() } }.joinAll() } }
+        runBlocking { withTimeoutOrNull(2_000) { bot.close() } }
         lock.close()
     }
 }

@@ -32,4 +32,7 @@ runs:
       run: docker build --pull --build-arg COMMIT=${{ github.sha }} -t honeycomb-swarm:test server
     - name: The image beside a real Synapse
       shell: bash
-      run: server/tests/integration.py honeycomb-swarm:test
+      run: |
+        python3 -m venv /tmp/matrix
+        /tmp/matrix/bin/pip install -q 'matrix-nio[e2e]==0.26.0' vodozemac==0.10.0
+        /tmp/matrix/bin/python server/tests/integration.py honeycomb-swarm:test
