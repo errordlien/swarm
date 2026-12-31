@@ -107,6 +107,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             }
         } catch (e: Stop) {
             x.answer(e.status, buildJsonObject { put("problem", e.problem) })
+        } catch (e: LockedException) {
+            x.answer(423, buildJsonObject { put("problem", "Your assistant is locked. Unlock it first.") })
         } catch (e: ChatException) {
             x.answer(400, buildJsonObject { put("problem", e.message); if (e is NoModelListException) put("unlisted", true) })
         } catch (e: java.io.IOException) {
@@ -185,7 +187,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "/internal/end" -> {
                 tickets.endAll(user)
                 sessions.endAll(user)
-                bot.find(user)?.let { a -> a.change { it.copy(room = null) }; a.stop() }
+                bot.find(user)?.let { it.room = null; it.open.value?.stop() }
                 answer(200, JsonObject(emptyMap()))
             }
             else -> throw Stop(404, "There's nothing here.")
@@ -200,7 +202,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         "Set-Cookie", "$COOKIE=$value; Path=${Config.PATH}/; Max-Age=${days * 86_400}; HttpOnly; SameSite=Lax" + if (config.publicUrl.isHttps) "; Secure" else "",
     )
 
-    private fun HttpExchange.assistant(): Assistant = cookie?.let(sessions::who)?.let(bot::get) ?: throw Stop(401, "You're not signed in.")
+    private fun HttpExchange.resident(): Resident = cookie?.let(sessions::who)?.let(bot::get) ?: throw Stop(401, "You're not signed in.")
+    private fun HttpExchange.assistant(): Assistant = resident().open.value ?: throw Stop(423, "Your assistant is locked. Unlock it first.")
 
     /** Only from this page itself: a form or script on another site can't send this. */
     private fun HttpExchange.mustBeOurs() {
@@ -222,11 +225,11 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             name == "api/enter" -> {
                 mustBeOurs()
                 val user = tickets.use(body(1_000).text("ticket").orEmpty()) ?: throw Stop(403, "That link has been used or is too old. Get a new one.")
-                val assistant = bot.get(user)
+                val resident = bot.get(user)
                 cookie?.let(sessions::end)
                 setCookie(sessions.start(user), Sessions.DAYS)
                 // Without a chat there's nowhere to send what tasks find.
-                try { runBlocking { bot.ensureRoom(assistant) } } catch (e: java.io.IOException) { log("Couldn't start a chat with $user: ${e.message}") }
+                try { runBlocking { bot.ensureRoom(resident) } } catch (e: java.io.IOException) { log("Couldn't start a chat with $user: ${e.message}") }
                 answer(200, JsonObject(emptyMap()))
             }
             name == "api/leave" -> {
@@ -235,7 +238,11 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 setCookie("", 0)
                 answer(200, JsonObject(emptyMap()))
             }
-            name == "api/state" -> state(assistant())
+            name == "api/state" -> state(resident())
+            name.startsWith("api/lock/") -> {
+                mustBeOurs()
+                answer(200, runBlocking { lock(resident(), name.removePrefix("api/lock/"), body(2_000)) } ?: JsonObject(emptyMap()))
+            }
             name == "api/file" -> {
                 if (requestMethod != "GET") throw Stop(405, "Use GET.")
                 val assistant = assistant()
@@ -257,22 +264,24 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             name.startsWith("api/") -> {
                 mustBeOurs()
                 val assistant = assistant()
-                answer(200, runBlocking { act(assistant, name.removePrefix("api/"), body(200_000)) } ?: JsonObject(emptyMap()))
+                answer(200, runBlocking { act(resident(), assistant, name.removePrefix("api/"), body(200_000)) } ?: JsonObject(emptyMap()))
             }
             else -> throw Stop(404, "There's nothing here.")
         }
     }
 
     /** Answers once there's something the page doesn't have, or after a while anyway. */
-    private fun HttpExchange.state(assistant: Assistant) {
+    private fun HttpExchange.state(resident: Resident) {
         val has = requestURI.query?.substringAfter("since=", "")
         val until = System.nanoTime() + 25_000_000_000
         var seen: List<Any?>? = null
         while (true) {
-            val now = listOf(assistant.swarm.state.value, assistant.person.value, assistant.questions.value, assistant.problems.value)
-            if (seen == null || now.indices.any { now[it] !== seen!![it] }) {
+            // Another one, or none, once it's locked or gets a new key.
+            val assistant = resident.open.value
+            val now = if (assistant == null) listOf(null, resident.changing, resident.openers) else listOf(resident.openers, resident.keptHere, assistant.swarm.state.value, assistant.person.value, assistant.questions.value, assistant.problems.value)
+            if (seen == null || now.size != seen!!.size || now.indices.any { now[it] !== seen!![it] }) {
                 seen = now
-                val state = view(assistant, config)
+                val state = if (assistant == null) lockedView(resident, config) else view(resident, assistant, config)
                 val version = sha256(state.toString()).take(16)
                 if (version != has) return answer(200, JsonObject(state + ("version" to JsonPrimitive(version))))
             }
@@ -281,7 +290,23 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         }
     }
 
-    private suspend fun act(a: Assistant, what: String, b: JsonObject): JsonObject? {
+    /** Who may open someone's assistant. */
+    private suspend fun lock(r: Resident, what: String, b: JsonObject): JsonObject? {
+        fun need(name: String) = b.text(name)?.ifEmpty { null } ?: throw Stop(400, "Something's missing: $name.")
+        fun known(id: String) = buildJsonObject { put("id", id) }
+        when (what) {
+            "open" -> if (!bot.unlock(r, need("id"), need("secret"))) throw Stop(403, if (b.text("id") == Resident.RECOVERY) "That isn't your recovery code." else "This browser can't open it any more. Use another one, or your recovery code.")
+            "mine" -> return known(bot.keepWithThem(r, need("name"), need("secret"), need("code")))
+            "add" -> return known(r.add(need("name"), need("secret")))
+            "server" -> r.keepHere()
+            "remove" -> r.remove(need("id"))
+            "code" -> r.recovery(need("code"))
+            else -> throw Stop(404, "There's nothing here.")
+        }
+        return null
+    }
+
+    private suspend fun act(resident: Resident, a: Assistant, what: String, b: JsonObject): JsonObject? {
         val swarm = a.swarm
         fun need(name: String) = b.text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
         fun on() = b.flag("on") == true
@@ -355,7 +380,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "device/remove" -> swarm.unlink(need("id"))
             "device/chats" -> swarm.syncChats(need("id"), on())
 
-            "room" -> bot.ensureRoom(a)
+            "room" -> bot.ensureRoom(resident)
             "dismiss" -> { swarm.dismissAlert(); a.problems.value = null }
             else -> throw Stop(404, "There's nothing here.")
         }

@@ -54,6 +54,12 @@ class SwarmControllerTest {
         server.close()
     }
 
+    @Test fun `closing before everything was read keeps it`() = runBlocking {
+        swarm.close()
+        repeat(20) { create().close() }
+        assertEquals(listOf("Home"), create().until { it.loaded }.settings.providers.map { it.name })
+    }
+
     @Test fun `chats, edits, retries and survives a restart`() = runBlocking {
         server.enqueue(sse("one")); server.enqueue(sse("two")); server.enqueue(sse("three"))
         assertTrue(swarm.send("Hello"))

@@ -74,7 +74,7 @@ class AssistantTest {
     private fun calls(name: String, args: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"$name\",\"arguments\":${JsonPrimitive(args)}}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 
     private lateinit var a: Assistant
-    private fun open() = Assistant(folder.root, Sealed(folder.root, "master", "@a:x"), "@a:x", zone, mouth, "https://page/return", scope) { now }
+    private fun open() = Assistant(folder.root, Sealed(folder.root, personKey("master", "@a:x")), "@a:x", zone, mouth, "https://page/return", scope, now = { now })
     private suspend fun heard() = withTimeout(10_000) { sent.receive() }
     private suspend fun quiet() = assertNull(withTimeoutOrNull(700) { sent.receive() })
     /** Ticks once nothing is running any more. */
@@ -276,7 +276,7 @@ class AssistantTest {
         scope.cancel()
         kotlinx.coroutines.delay(500)
         // As if the power went: nothing was tidied up.
-        val saved = Sealed(folder.root, "master", "@a:x").file("person")
+        val saved = Sealed(folder.root, personKey("master", "@a:x")).file("person")
         val was = json.decodeFromString(Person.serializer(), saved.read()!!)
         saved.write(json.encodeToString(Person.serializer(), was.copy(waiting = true, tasks = was.tasks.map { it.copy(running = true, nextAt = null) })))
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

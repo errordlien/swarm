@@ -20,22 +20,24 @@ import java.util.concurrent.ConcurrentHashMap
 /** The assistants' side of Matrix: one account that everyone on the server has their own private chat with. */
 class Bot(private val config: Config, private val homeserver: Homeserver, private val scope: CoroutineScope, private val link: (String) -> String) : Mouth {
     private val folder = File(config.data, "people").apply { mkdirs() }
-    private val people = ConcurrentHashMap<String, Assistant>()
+    private val people = ConcurrentHashMap<String, Resident>()
     /** Each person's events are dealt with in order, without holding up anyone else's. */
     private val lanes = ConcurrentHashMap<String, Channel<JsonObject>>()
     private val making = Mutex()
-    private val crypt = Crypt(config, homeserver, File(config.data, "matrix"), Sealed(config.data, config.key, config.botId).file("identity"), cryptPassphrase(config.key))
+    private val crypt = Crypt(config, homeserver, Sealed(config.data, personKey(config.key, config.botId)).file("identity"))
     /** Rooms known to be encrypted. That's never undone. */
     private val encrypted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val seen = object : LinkedHashMap<String, Unit>() {
         override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 5_000
     }
 
-    val all: Collection<Assistant> get() = people.values
+    /** Those that aren't locked. */
+    val all: List<Assistant> get() = people.values.mapNotNull { it.open.value }
 
     /** Opens everyone who's been here before. Their tasks have to run whether they write or not. */
     fun load() {
-        folder.listFiles { f -> File(f, "who").isFile }.orEmpty().forEach { dir ->
+        folder.listFiles().orEmpty().map { File(folder, it.name.substringBefore('.')) }.distinct().forEach(Resident::tidy)
+        folder.listFiles { f -> Resident.isFolder(f.name) && File(f, "who").isFile }.orEmpty().forEach { dir ->
             val userId = File(dir, "who").readText()
             try {
                 if (belongs(userId)) people[userId] = open(userId, dir)
@@ -43,16 +45,16 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
                 log("Couldn't open what's saved for $userId, so their assistant is off. Is SWARM_KEY the same as before? ${e.message}")
             }
         }
-        log("Loaded ${people.size} assistants.")
+        log("Loaded ${people.size} assistants. ${people.size - all.size} of them are locked.")
     }
 
     /** Someone with an account here, who isn't the assistant. */
     fun belongs(userId: String) = userId.startsWith("@") && userId.length <= 255 && userId.substringAfter(':', "") == config.serverName && userId.length > config.serverName.length + 2 && userId != config.botId && userId.none { it.isWhitespace() || it.isISOControl() }
 
-    fun find(userId: String): Assistant? = people[userId]
+    fun find(userId: String): Resident? = people[userId]
 
     @Synchronized
-    fun get(userId: String): Assistant {
+    fun get(userId: String): Resident {
         require(belongs(userId))
         people[userId]?.let { return it }
         val dir = File(folder, sha256(userId))
@@ -65,7 +67,21 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         return new
     }
 
-    private fun open(userId: String, dir: File) = Assistant(dir, Sealed(dir, config.key, userId), userId, config.zone, this, "${config.page}return", scope)
+    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved) }
+
+    /** Opens someone's assistant with what their browser or recovery code has. */
+    fun unlock(resident: Resident, id: String, secret: String): Boolean {
+        if (!resident.unlock(id, secret)) return false
+        log("${resident.userId} unlocked their assistant.")
+        release(resident)
+        return true
+    }
+
+    /** Changes someone's key, see [Resident.keepWithThem]. */
+    suspend fun keepWithThem(resident: Resident, name: String, secret: String, code: String): String =
+        try { resident.keepWithThem(name, secret, code) } finally { if (resident.open.value != null) release(resident) }
+
+    private fun release(resident: Resident) = synchronized(held) { held.remove(resident.userId) }?.forEach(::queue)
 
     /** Keeps trying, as Synapse may start later than this does. Then carries on for as long as this runs. */
     suspend fun start(picture: ByteArray) {
@@ -83,12 +99,18 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         }
         making.withLock {
             signedIn = true
-            wanting.forEach { a -> if (a.person.value.room == null) try { makeRoom(a) } catch (e: IOException) { log("Couldn't start a chat with ${a.person.value.userId}: ${e.message}") } }
+            wanting.forEach { a -> if (a.room == null) try { makeRoom(a) } catch (e: IOException) { log("Couldn't start a chat with ${a.userId}: ${e.message}") } }
             wanting.clear()
         }
         // Chats from before they were encrypted.
         scope.launch {
-            all.forEach { a -> a.person.value.room?.let { try { private(a, it) } catch (e: IOException) { log("The chat with ${a.person.value.userId} isn't encrypted yet: ${e.message}") } } }
+            people.values.forEach { a ->
+                val room = a.room ?: return@forEach
+                try {
+                    val now = private(a, room)
+                    if (a.open.value == null) say(now, text(RESTARTED + config.page), a.userId)
+                } catch (e: IOException) { log("Couldn't get to the chat with ${a.userId}: ${e.message}") }
+            }
         }
         crypt.run()
     }
@@ -128,21 +150,21 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
 
     /** Nothing private goes to a chat that isn't encrypted. Gives the room to use, which is another one if [room] can't be, and whose it is. */
     private suspend fun mine(room: String): Pair<String, String> {
-        val owner = people.values.firstOrNull { it.person.value.room == room } ?: throw IOException("That chat is over.")
-        return (if (room in encrypted) room else private(owner, room)) to owner.person.value.userId
+        val owner = people.values.firstOrNull { it.room == room } ?: throw IOException("That chat is over.")
+        return (if (room in encrypted) room else private(owner, room)) to owner.userId
     }
 
-    private suspend fun private(assistant: Assistant, room: String): String = making.withLock {
-        assistant.person.value.room?.takeIf { it != room }?.let { if (isEncrypted(it)) return@withLock it }
+    private suspend fun private(resident: Resident, room: String): String = making.withLock {
+        resident.room?.takeIf { it != room }?.let { if (isEncrypted(it)) return@withLock it }
         if (isEncrypted(room)) return@withLock room
         if (homeserver.encrypt(room)) {
             encrypted += room
-            say(room, text(LOCKED), assistant.person.value.userId)
+            say(room, text(LOCKED), resident.userId)
             return@withLock room
         }
-        makeRoom(assistant)
+        makeRoom(resident)
         try { tell(room, MOVED); homeserver.leave(room) } catch (e: IOException) { log("Couldn't leave an old chat: ${e.message}") }
-        assistant.person.value.room!!
+        resident.room!!
     }
 
     override suspend fun typing(room: String, on: Boolean) = homeserver.typing(room, on)
@@ -152,17 +174,17 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
 
     private var signedIn = false
     /** Who opened their page before the assistant could start chats. */
-    private val wanting = mutableListOf<Assistant>()
+    private val wanting = mutableListOf<Resident>()
 
-    /** Makes sure there's a chat to write to [assistant]'s person in. Soon, if Synapse isn't there yet. */
-    suspend fun ensureRoom(assistant: Assistant) = making.withLock {
-        if (assistant.person.value.room == null) { if (signedIn) makeRoom(assistant) else wanting += assistant }
+    /** Makes sure there's a chat to write to [resident] in. Soon, if Synapse isn't there yet. */
+    suspend fun ensureRoom(resident: Resident) = making.withLock {
+        if (resident.room == null) { if (signedIn) makeRoom(resident) else wanting += resident }
     }
 
-    private suspend fun makeRoom(assistant: Assistant) {
-        val room = homeserver.createRoom(assistant.person.value.userId)
+    private suspend fun makeRoom(resident: Resident) {
+        val room = homeserver.createRoom(resident.userId)
         encrypted += room
-        assistant.change { it.copy(room = room, greeting = HELLO) }
+        resident.settle(room, HELLO)
     }
 
     // What Synapse sends
@@ -173,20 +195,43 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
             val id = event.text("event_id") ?: return@forEach
             synchronized(seen) { if (seen.put(id, Unit) != null) return@forEach }
             val sender = event.text("sender") ?: return@forEach
-            if (sender == config.botId) return@forEach
-            lanes.computeIfAbsent(if (belongs(sender)) sender else "") {
-                Channel<JsonObject>(1_000).also { lane ->
-                    scope.launch { for (next in lane) try { handle(next) } catch (e: IOException) { log("A Matrix event wasn't handled: ${e.message}") } catch (e: IllegalStateException) { log("A Matrix event wasn't handled: ${e.message}") } }
-                }
-            }.trySend(event)
+            if (sender != config.botId) queue(event)
         }
+    }
+
+    private fun queue(event: JsonObject) {
+        val sender = event.text("sender")!!
+        lanes.computeIfAbsent(if (belongs(sender)) sender else "") {
+            Channel<JsonObject>(1_000).also { lane ->
+                scope.launch { for (next in lane) try { handle(next) } catch (e: IOException) { log("A Matrix event wasn't handled: ${e.message}") } catch (e: IllegalStateException) { log("A Matrix event wasn't handled: ${e.message}") } }
+            }
+        }.trySend(event)
+    }
+
+    /** What people wrote while their assistant was locked. Only here in memory, and still encrypted. */
+    private val held = HashMap<String, MutableList<JsonObject>>()
+    private val told = ConcurrentHashMap<String, Long>()
+
+    /** Their assistant, or null after asking them to unlock it. What they wrote is answered when they have. */
+    private suspend fun awake(resident: Resident, room: String, event: JsonObject): Assistant? {
+        val full = synchronized(held) {
+            resident.open.value?.let { return it }
+            val waiting = held.getOrPut(resident.userId) { mutableListOf() }
+            (waiting.size >= MAX_HELD).also { if (!it) waiting += event }
+        }
+        val now = System.currentTimeMillis()
+        if (!resident.changing && now - (told[resident.userId] ?: 0) > 60_000) {
+            told[resident.userId] = now
+            say(room, text((if (full) FULL else WAITS) + link(resident.userId)), resident.userId)
+        }
+        return null
     }
 
     private suspend fun handle(event: JsonObject) {
         val room = event.text("room_id") ?: return
         val sender = event.text("sender")!!
         val content = event.child("content") ?: return
-        val owner = people.values.firstOrNull { it.person.value.room == room }
+        val owner = people.values.firstOrNull { it.room == room }
         when (event.text("type")) {
             "m.room.member" -> {
                 val who = event.text("state_key")
@@ -195,24 +240,26 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
                     who == config.botId && now == "invite" -> invited(room, sender, event)
                     who == config.botId && now in GONE -> owner?.gone(room)
                     owner == null -> Unit
-                    who == owner.person.value.userId && now == "join" -> joined(owner, room)
-                    who == owner.person.value.userId && now in GONE -> { owner.gone(room); homeserver.leave(room) }
-                    who != owner.person.value.userId && now in setOf("invite", "join") -> { tell(room, CROWD); owner.gone(room); homeserver.leave(room) }
+                    who == owner.userId && now == "join" -> joined(owner, room)
+                    who == owner.userId && now in GONE -> { owner.gone(room); homeserver.leave(room) }
+                    who != owner.userId && now in setOf("invite", "join") -> { tell(room, CROWD); owner.gone(room); homeserver.leave(room) }
                 }
             }
             "m.room.encryption" -> encrypted += room
-            "m.room.encrypted" -> if (owner != null && sender == owner.person.value.userId) {
+            "m.room.encrypted" -> if (owner != null && sender == owner.userId) {
+                val assistant = awake(owner, room, event) ?: return
                 val clear = crypt.unlock(room, event)
-                if (clear == null) owner.puzzled()
+                if (clear == null) assistant.puzzled()
                 // Who it's an answer to is told outside the encryption.
-                else if (clear.text("type") == "m.room.message") clear.child("content")?.let { message(owner, room, event.text("event_id")!!, JsonObject(content.filterKeys { k -> k == "m.relates_to" } + it)) }
+                else if (clear.text("type") == "m.room.message") clear.child("content")?.let { message(assistant, room, event.text("event_id")!!, JsonObject(content.filterKeys { k -> k == "m.relates_to" } + it)) }
             }
-            "m.reaction" -> if (owner != null && sender == owner.person.value.userId) content.child("m.relates_to")?.let { r -> r.text("event_id")?.let { owner.react(it, r.text("key").orEmpty()) } }
-            "m.room.message" -> if (owner != null && sender == owner.person.value.userId) message(owner, room, event.text("event_id")!!, content)
+            "m.reaction" -> if (owner != null && sender == owner.userId) content.child("m.relates_to")?.let { r -> r.text("event_id")?.let { owner.open.value?.react(it, r.text("key").orEmpty()) } }
+            "m.room.message" -> if (owner != null && sender == owner.userId) awake(owner, room, event)?.let { message(it, room, event.text("event_id")!!, content) }
         }
     }
 
-    private suspend fun joined(assistant: Assistant, room: String) {
+    private suspend fun joined(resident: Resident, room: String) {
+        val assistant = resident.open.value ?: return
         // Someone who only changes their name joins again too.
         val hello = assistant.person.value.greeting ?: return
         crypt.meet(assistant.person.value.userId)
@@ -228,10 +275,10 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         if (now - before > 60_000) say(PUZZLED)
     }
 
-    private fun Assistant.gone(room: String) {
-        change { if (it.room == room) it.copy(room = null) else it }
+    private fun Resident.gone(room: String) {
+        if (this.room == room) this.room = null
         // An account that's closed leaves all its rooms, and mustn't keep the page.
-        ended(person.value.userId)
+        ended(userId)
     }
 
     /** Called when someone leaves, to sign them out of the page. */
@@ -239,7 +286,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
 
     private suspend fun invited(room: String, sender: String, event: JsonObject) {
         if (!belongs(sender)) return homeserver.leave(room)
-        val assistant = get(sender)
+        val resident = get(sender)
         homeserver.join(room)
         if (homeserver.members(room) != setOf(sender, config.botId)) {
             tell(room, CROWD)
@@ -247,18 +294,18 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         }
         crypt.meet(sender)
         making.withLock {
-            val old = assistant.person.value.room
+            val old = resident.room
             if (isEncrypted(room) || homeserver.encrypt(room)) {
                 encrypted += room
-                assistant.change { it.copy(room = room, greeting = null) }
-                say(room, text(HELLO), sender)
+                resident.settle(room)
+                say(room, text(if (resident.open.value == null) RESTARTED + config.page else HELLO), sender)
             } else {
                 // Only who started a chat may turn on its encryption. One the assistant starts has it.
-                if (old == null || !isEncrypted(old)) makeRoom(assistant)
+                if (old == null || !isEncrypted(old)) makeRoom(resident)
                 tell(room, MOVED)
                 homeserver.leave(room)
             }
-            if (old != null && old != assistant.person.value.room) try { homeserver.leave(old) } catch (_: IOException) { }
+            if (old != null && old != resident.room) try { homeserver.leave(old) } catch (_: IOException) { }
         }
     }
 
@@ -307,7 +354,11 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         const val HELLO = "Hi, I'm Swarm, your own assistant on this server. Ask me things, or have me do something later or every day, and I'll message you here.\n\nSay **settings** for a link to your page, where you pick the AI model I use and connect other services. $PRIVACY"
         const val LOCKED = "I've turned on encryption in this chat. What's above stays as it was. $PRIVACY"
         const val MOVED = "I can't turn on encryption in this chat, so please write to me in our own encrypted one instead. If you don't see it, look in your invitations."
-        const val PUZZLED = "I couldn't unlock your message. Please send it again. If it keeps happening, start a new chat with me."
+        const val MAX_HELD = 50
+        const val RESTARTED = "I've restarted, so I'm locked. Your tasks and my answers wait until you unlock me with one of your devices, on my page. If it wants a link to get in, write anything to me here.\n\n"
+        const val WAITS = "I'm locked until you say it's all right to open what I keep for you. I'll answer what you wrote as soon as you've unlocked me here. The link works once, for ten minutes:\n\n"
+        const val FULL = "I'm still locked and can't hold on to any more messages, so please send that again later. This is where you unlock me:\n\n"
+        const val PUZZLED = "I couldn't open your message, which happens when I was restarting as you sent it. Please send it again. If it keeps happening, start a new chat with me."
         const val CROWD = "I only work in a chat between the two of us, so I'm leaving this one. Start a direct chat with me instead."
     }
 }

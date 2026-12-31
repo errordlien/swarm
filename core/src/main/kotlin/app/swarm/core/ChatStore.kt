@@ -209,9 +209,25 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
         }
     }
 
-    private companion object {
-        const val ASIDE = ".unreadable"
-        val HASH = Regex("[0-9a-f]{64}")
-        fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    companion object {
+        private const val ASIDE = ".unreadable"
+        private val HASH = Regex("[0-9a-f]{64}")
+
+        /** Copies everything a store keeps in [from] to [to], where it's encrypted with new keys that [new] keeps. */
+        fun copy(from: File, to: File, old: (String) -> SecretStore, new: (String) -> SecretStore) {
+            val here = ChatStore(from, old)
+            val there = ChatStore(to, new)
+            check(there.lock?.works == true) { "There's nowhere to keep the new keys." }
+            val top = from.listFiles().orEmpty().filter { it.name.startsWith(here.settingsFile.name) || it.name.startsWith(here.vaultFile.name) }
+            for (file in top + here.chats.listFiles().orEmpty() + here.files.listFiles().orEmpty()) {
+                if (!file.isFile || file.name.endsWith(".tmp")) continue
+                val target = File(if (file.parentFile == from) to else File(to, file.parentFile.name), file.name)
+                // What can't be opened any more stays as it is.
+                val plain = here.bytes(file)
+                replaceContents(target, if (plain == null) file.readBytes() else there.lock!!.close(there.label(target), plain))
+            }
+        }
+
+        private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 }

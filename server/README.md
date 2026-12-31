@@ -22,9 +22,14 @@ Swarm without a screen: an always-on assistant for each person on a Matrix serve
 
 ## Who can see what
 
-The chat with the assistant is end-to-end encrypted, files too, so Synapse only has scrambled messages. Reactions and who writes when aren't hidden, as in any Matrix chat. The assistant opens the messages to answer them, so its container has the keys. They're in `/data/matrix`. Leave that folder out of backups, because old keys must not be used again. Without it the assistant makes new ones, and `/data/identity` vouches for them.
+The chat with the assistant is end-to-end encrypted, files too, so Synapse only has scrambled messages. Reactions and who writes when aren't hidden, as in any Matrix chat. The assistant opens the messages to answer them, so while it runs it has the keys in memory. They're never saved: at each start it's a new Matrix device, and `/data/identity` vouches for that. A message sent while it's restarting can't be opened, and it asks for that one again.
 
-What it keeps is encrypted on the disk with a key for each person, made from `SWARM_KEY`, which has to be kept somewhere else than `/data`. That protects a copied disk or backup. It doesn't protect against whoever runs the server.
+What it keeps is encrypted on the disk with a key for each person. Each person picks on the page where theirs is:
+
+- **On their devices.** The key is a random one that's only in memory. `door.json` in their folder has copies of it, each locked with a secret that only one of their browsers has, or with their recovery code. After a restart their assistant is locked until one of those opens it. It says so in the chat, holds on to what they write (up to 50 messages, still encrypted, in memory), and their tasks wait. Neither the disk, nor a backup, nor `SWARM_KEY` opens anything. Losing every browser and the code loses what it kept.
+- **On the server.** The key is made from `SWARM_KEY`, or locked with it, so their assistant starts by itself. `SWARM_KEY` has to be kept somewhere else than `/data`. That protects a copied disk or backup, but not from someone who has both. This is also how it is until they pick.
+
+Moving the key to their devices encrypts everything again with a new one. Backups from before that still open with the old one. Nothing here protects from someone who has full control of the server while an assistant is unlocked, or who changes the page.
 
 Signing in with Matrix on the page is optional. It brings the settings and keys from the Swarm app, and once the person compares emoji, this server can open them.
 
@@ -37,7 +42,7 @@ Signing in with Matrix on the page is optional. It brings the settings and keys 
 | `SWARM_SYNAPSE_URL`, `SWARM_MAS_URL`, `SWARM_HONEYCOMB_URL` | Where those are from inside. The last two are optional |
 | `SWARM_AS_TOKEN`, `SWARM_HS_TOKEN` | As in the registration given to Synapse. Its `sender_localpart` has to be another name than `SWARM_BOT`, since Synapse gives that account no encryption keys |
 | `SWARM_ADMIN_TOKEN` | For `POST /internal/ticket`, `/internal/signout` (ends their page sessions) and `/internal/end` (also stops their tasks), which take `{"user": "@you:example.org"}` |
-| `SWARM_KEY` | What everything saved is encrypted with. Losing it loses all of it |
+| `SWARM_KEY` | Opens what's saved, except for people whose key is only on their devices. Losing it loses the rest |
 | `SWARM_BOT` | The account's name, `swarm` if left out |
 | `SWARM_HOME_NETWORK` | `1` lets assistants reach the home network |
 | `SWARM_MEMORY` | `512m` if left out |

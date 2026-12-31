@@ -1563,7 +1563,7 @@ class SwarmController(
     private inner class Synced : SettingsSync.Host {
         override suspend fun save() {
             writeKeys()
-            guarded { store.saveSettings(state.value.settings.copy(keysPrint = SettingsSync.keysPrint(keys))) }
+            writeSettings()
         }
 
         override fun removeProvider(id: String) = this@SwarmController.removeProvider(id)
@@ -1667,7 +1667,7 @@ class SwarmController(
         val chats = replies.keys.toList()
         running.forEach { it.cancelAndJoin() }
         chats.forEach { save(it) }
-        guarded { store.saveSettings(state.value.settings.copy(keysPrint = SettingsSync.keysPrint(keys))) }
+        writeSettings()
         host.stop()
         // Anything queued before this has had its turn once the last write is done.
         unsaved.toList().forEach { save(it) }
@@ -1700,16 +1700,19 @@ class SwarmController(
     private suspend fun keep(id: String) = guarded { state.value.chats[id]?.let(store::saveChat) ?: store.deleteChat(id) }
 
     private fun saveSettings() {
-        scope.launch { guarded { store.saveSettings(state.value.settings.copy(keysPrint = SettingsSync.keysPrint(keys))) } }
+        scope.launch { writeSettings() }
         account.poke()
     }
+
+    // Until they've been read, what's here is empty, and closing straight after opening would lose them.
+    private suspend fun writeSettings() = guarded { if (state.value.loaded) store.saveSettings(state.value.settings.copy(keysPrint = SettingsSync.keysPrint(keys))) }
 
     private suspend fun saveKeys() {
         writeKeys()
         account.poke()
     }
 
-    private suspend fun writeKeys() = guarded { secrets.write(Json.encodeToString(KEYS, keys.toMap())) }
+    private suspend fun writeKeys() = guarded { if (state.value.loaded) secrets.write(Json.encodeToString(KEYS, keys.toMap())) }
 
     private suspend fun guarded(write: () -> Unit) = withContext(Dispatchers.IO) {
         disk.withLock {

@@ -58,8 +58,22 @@ private fun message(m: Message) = buildJsonObject {
     if (m.state == MessageState.STREAMING && m.text.isEmpty() && m.steps.flatMap { it.calls }.none { it.state == CallState.WAITING }) put("thinking", true)
 }
 
+private fun JsonObjectBuilder.putOpeners(r: Resident) = putAll("openers", r.openers.map { buildJsonObject { put("id", it.id); put("name", visible(it.name)); put("added", it.added) } })
+
+/** All there is to show while it's locked. */
+internal fun lockedView(r: Resident, config: Config): JsonObject = buildJsonObject {
+    put("locked", true)
+    put("changing", r.changing)
+    put("user", r.userId)
+    put("bot", config.botId)
+    putOpeners(r)
+}
+
 /** Everything the page shows. Keys never leave the server. */
-internal fun view(a: Assistant, config: Config): JsonObject = buildJsonObject {
+internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = buildJsonObject {
+    put("chosen", r.chosen)
+    put("keptHere", r.keptHere)
+    putOpeners(r)
     val s = a.swarm.state.value
     val p = a.person.value
     put("user", p.userId)

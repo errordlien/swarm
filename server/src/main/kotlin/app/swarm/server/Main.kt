@@ -29,6 +29,8 @@ class Server(private val config: Config) {
         Outbound.shortcut = rules::shortcut
         val tickets = Tickets()
         bot = Bot(config, Homeserver(config), scope) { "${config.page}#t=${tickets.make(it)}" }
+        // Where the chat's keys were for a while.
+        java.io.File(config.data, "matrix").deleteRecursively()
         bot.load()
         web = Web(config, bot, tickets)
         web.start()

@@ -327,18 +327,135 @@ const settingsView = () => [
   h('.card', {}, toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages })), toggle('Remember things about you between chats', state.memory, memory => send('settings', { memory }))),
   state.notes.length > 0 && h('.card', {}, h('h3', {}, 'What I remember'), state.notes.map(n => h('.row', {}, h('p.grow', {}, n.text), h('button.danger', { onclick: act('note/remove', { id: n.id }) }, 'Forget')))),
   h('.card', {}, h('h3', {}, 'What I may do without asking'), state.grants.length ? state.grants.map(g => h('.row', {}, h('p.grow', {}, g.title, h('br'), h('span.quiet', {}, [g.where, g.what].filter(Boolean).join(' · '))), h('button.danger', { onclick: act('grant/remove', { grant: g.grant }) }, 'Ask again'))) : h('p.quiet', {}, 'Nothing. When I ask to use a tool and you say always, it\'s listed here.')),
-  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} is end-to-end encrypted, so the Matrix server only has scrambled messages. I run on this server and have to open them, though. They, your keys and your tasks are encrypted on its disk, but whoever runs the server could get at them. The AI provider you pick sees what I send it.`)),
+  lockCard(),
+  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} is end-to-end encrypted, so the Matrix server only has scrambled messages. I run on this server and have to open them, though. They, your keys and your tasks are encrypted on its disk, but while I'm running, whoever has full control of the server could get at them. The AI provider you pick sees what I send it.`)),
   h('.row', {}, h('button', { onclick: async () => { await send('leave').catch(() => {}); signedOut() } }, 'Sign out of this page')),
 ]
+
+// Who can open it
+
+const encode = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
+const random = n => crypto.getRandomValues(new Uint8Array(n))
+const LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const newCode = () => [...random(32)].map(b => LETTERS[b % 32]).join('')
+const inFours = code => code.match(/.{4}/g).join('-')
+/** However it was typed. */
+const plainCode = text => text.toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '')
+
+/** What this browser has to unlock the assistant with. It never leaves here except to do that. */
+const mine = {
+  get place() { return `swarm key ${state.user}` },
+  get() { try { return JSON.parse(localStorage.getItem(this.place)) } catch { return null } },
+  /** Null if this browser isn't one of those that can. */
+  get known() { const it = this.get(); return it && state.openers.some(o => o.id === it.id) ? it : null },
+  check() {
+    try { localStorage.setItem('swarm try', '1'); localStorage.removeItem('swarm try') } catch { throw new Error("This browser doesn't keep anything for this page, so it can't hold a key. Is it a private window?") }
+  },
+  set(id, secret) {
+    localStorage.setItem(this.place, JSON.stringify({ id, secret }))
+    navigator.storage?.persist?.().catch(() => {})
+    draw()
+  },
+}
+
+function browserName() {
+  const ua = navigator.userAgent
+  const find = all => all.find(([, test]) => test.test(ua))?.[0]
+  const app = find([['Edge', /Edg/], ['Firefox', /Firefox|FxiOS/], ['Samsung Internet', /SamsungBrowser/], ['Opera', /OPR/], ['Chrome', /Chrome|CriOS/], ['Safari', /Safari/]]) || 'Browser'
+  const on = find([['Android', /Android/], ['iPhone', /iPhone/], ['iPad', /iPad/], ['Windows', /Windows/], ['Mac', /Mac OS/], ['Linux', /Linux/]])
+  return on ? `${app} on ${on}` : app
+}
+
+async function addThis(name = browserName()) {
+  mine.check()
+  const secret = encode(random(32))
+  mine.set((await send('lock/add', { name, secret })).id, secret)
+}
+
+const codeBody = code => [
+  h('p', {}, 'This is your recovery code. It opens your assistant if you lose your devices or clear your browser. Keep it in a password manager or on paper. It\'s only shown now.'),
+  // All of it has to show, for those who write it down.
+  h('textarea', { value: inFours(code), rows: 2, readOnly: true, 'aria-label': 'Recovery code', onfocus() { this.select() } }),
+  h('label.switch', {}, h('input', { type: 'checkbox', required: true }), 'I\'ve saved it somewhere safe'),
+]
+
+function keepWithMe() {
+  const code = newCode()
+  ask({
+    title: 'Keep the key on your devices', yes: 'Lock it to my devices',
+    body: [codeBody(code), field('What to call this browser', 'name', { value: browserName(), required: true, maxLength: 80 }),
+      h('p.quiet', {}, 'If you lose every device and this code, nobody can get back what your assistant keeps. Backups of the server from before now still open with the old key.')],
+    async work(f) {
+      mine.check()
+      const secret = encode(random(32))
+      mine.set((await send('lock/mine', { name: f.get('name'), secret, code })).id, secret)
+    },
+  })
+}
+
+const keepThere = () => ask({ title: 'Keep the key on the server?', yes: 'Keep it on the server', body: h('p', {}, 'Your assistant then starts by itself after a restart. Someone who has both the server\'s settings and its files, or a backup of both, could open what it keeps for you.'), work: async () => { await send('lock/server') } })
+
+const newRecovery = () => { const code = newCode(); ask({ title: 'New recovery code', yes: 'Use this one', body: [codeBody(code), h('p.quiet', {}, 'The old one stops working.')], work: async () => { await send('lock/code', { code }) } }) }
+
+const chooseView = () => [
+  h('h2', {}, 'Who keeps the key?'),
+  h('p', {}, 'What I keep for you, like our chats, your tasks and your AI keys, is encrypted on this server. Pick where the key to it is. You can change this later in Settings.'),
+  h('.card', {}, h('h3', {}, 'On your devices (recommended)'), h('p', {}, 'After the server restarts I\'m locked until you unlock me from one of your devices. My answers and your tasks wait until then. A stolen disk, a backup or the server\'s settings can\'t open anything of yours.'),
+    h('.row', {}, h('button.main', { onclick: keepWithMe }, 'Keep it on my devices'))),
+  h('.card', {}, h('h3', {}, 'On the server'), h('p', {}, 'I start by myself after a restart, so your tasks always run. Someone with both the server\'s settings and its files could open what I keep for you.'),
+    h('.row', {}, h('button', { onclick: keepThere }, 'Keep it on the server'))),
+  h('p.quiet', {}, 'Either way, while I\'m running and unlocked, someone with full control of the server could still get at it.'),
+]
+
+function lockedView() {
+  if (state.changing) return [h('.empty', {}, h('h2', {}, 'One moment'), h('p', {}, 'Everything I keep for you is getting its new key.'))]
+  const opener = mine.known
+  const others = state.openers.filter(o => o.id !== 'recovery').map(o => o.name)
+  const problem = h('p.bad', { role: 'alert' })
+  const go = async (event, id, secret, after) => {
+    event.preventDefault()
+    problem.textContent = ''
+    const button = event.submitter || event.currentTarget
+    button.disabled = true
+    try {
+      await send('lock/open', { id, secret })
+      await after?.()
+    } catch (e) { problem.textContent = e.message; tellLater = after && !problem.isConnected ? e.message : null } finally { button.disabled = false }
+  }
+  const code = h('form', { onsubmit(event) { const f = new FormData(this); go(event, 'recovery', plainCode(f.get('code')), f.get('stay') && (() => addThis())) } },
+    field('Recovery code', 'code', { required: true, spellcheck: false, autocapitalize: 'characters' }),
+    !opener && h('label.switch', {}, h('input', { type: 'checkbox', name: 'stay', checked: true }), 'Let this browser unlock it from now on'),
+    h('.row', {}, h('button', { className: opener ? '' : 'main', type: 'submit' }, 'Unlock with the code')))
+  return [h('.empty', {}, h('h2', {}, 'Your assistant is locked'),
+    h('p', {}, 'The server restarted, and the key to what I keep for you is only on your devices. Your tasks and my answers wait until you unlock me.'),
+    opener ? h('button.main', { onclick: event => go(event, opener.id, opener.secret) }, 'Unlock')
+      : h('p', {}, others.length ? `This browser can't do that. Open this page in one that can (${others.join(', ')}), or use your recovery code.` : 'Use your recovery code.')),
+  problem, opener ? h('details', {}, h('summary', {}, 'Use the recovery code instead'), code) : code]
+}
+let tellLater = null
+
+function lockCard() {
+  if (state.keptHere) return h('.card', {}, h('h3', {}, 'Who keeps the key'), h('p.quiet', {}, 'The server does, so I start by myself after a restart. Someone with both its settings and its files could open what I keep for you.'), h('.row', {}, h('button', { onclick: keepWithMe }, 'Keep it on my devices instead')))
+  const here = mine.known
+  return h('.card', {}, h('h3', {}, 'Who keeps the key'), h('p.quiet', {}, 'Only your devices do. After the server restarts, one of these has to unlock me. A browser that isn\'t listed needs your recovery code.'),
+    state.openers.map(o => h('.row', {}, h('p.grow', {}, o.name, o.id === here?.id && ' (this one)', h('br'), h('span.quiet', {}, `Since ${new Date(o.added).toLocaleDateString()}`)),
+      o.id === 'recovery' ? h('button', { onclick: newRecovery }, 'Get a new one')
+        : h('button.danger', { onclick: confirm(`Remove ${o.name}?`, 'It can\'t unlock your assistant after the next restart.', 'Remove', 'lock/remove', { id: o.id }) }, 'Remove'))),
+    h('.row', {}, !here && h('button.main', { onclick: () => ask({ title: 'Let this browser unlock it', yes: 'Add', body: field('What to call it', 'name', { value: browserName(), required: true, maxLength: 80 }), work: async f => { await addThis(f.get('name')) } }) }, 'Add this browser'),
+      h('button', { onclick: keepThere }, 'Keep it on the server instead')))
+}
 
 // Drawing
 
 const VIEWS = { tasks: tasksView, connections: connectionsView, settings: settingsView }
 let update = null
+/** What's shown instead of the tabs, if anything. */
+let gate = null
 
 function show(name) {
   tab = name in TABS ? name : 'chat'
   history.replaceState(null, '', `#${tab}`)
+  if (state.locked || !state.chosen) return draw()
   const main = $('main')
   if (tab === 'chat') {
     const [parts, draw] = chatView()
@@ -360,6 +477,22 @@ function show(name) {
 function draw() {
   if (!state) return
   $('who').textContent = state.user
+  const [closed, view] = state.locked ? [`locked ${state.changing} ${JSON.stringify(state.openers)}`, lockedView] : !state.chosen ? ['choose', chooseView] : [null]
+  if (closed) {
+    // Only when it's another one, or what's being typed would be gone.
+    if (gate !== closed) $('main').replaceChildren(...view().flat(9).filter(Boolean))
+    gate = closed
+    $('tabs').replaceChildren()
+    $('notices').replaceChildren()
+    return
+  }
+  if (gate) {
+    gate = null
+    show(tab)
+    if (tellLater) tell(tellLater)
+    tellLater = null
+    return
+  }
   $('tabs').replaceChildren(...Object.entries(TABS).map(([id, name]) => h('button', { 'aria-current': id === tab ? 'page' : null, onclick: () => show(id) }, name)))
   const waiting = state.questions.filter(q => q.task)
   $('notices').replaceChildren(...[
@@ -389,7 +522,7 @@ async function follow() {
       if (answer.status === 200) {
         state = await answer.json()
         version = state.version
-        if (state.zoneGuessed) send('settings', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, guess: true }).catch(() => {})
+        if (state.zoneGuessed && !state.locked) send('settings', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, guess: true }).catch(() => {})
         update ? draw() : show(tab)
       } else if (answer.status !== 204) throw new Error()
       wait = 1000
