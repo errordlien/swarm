@@ -101,10 +101,8 @@ class DesktopPlatform : Platform {
         }
     }
 
-    override fun copy(text: String) {
-        // Windows refuses while another app is holding the clipboard.
-        runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }
-    }
+    // Windows refuses while another app is holding the clipboard.
+    override fun copy(text: String): Boolean = runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }.isSuccess
 
     override fun decodeImage(bytes: ByteArray, side: Int): ImageBitmap? = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
 
