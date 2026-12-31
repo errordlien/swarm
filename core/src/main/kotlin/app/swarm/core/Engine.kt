@@ -95,10 +95,10 @@ internal class Engine(
     private val withoutTools: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
     private val withoutSystem: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
-    /** Checks a tool server answers, and returns what it offers. */
     /** Checks everything the person named for [server] can be reached. */
     suspend fun check(server: ToolServer, key: String?) = builtIns[server.url]?.check(key, server.mailboxes)
 
+    /** Checks a tool server answers, and returns what it offers. */
     suspend fun open(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
 
     fun forget(serverId: String) = sessions.keys.removeAll { it.first == serverId }

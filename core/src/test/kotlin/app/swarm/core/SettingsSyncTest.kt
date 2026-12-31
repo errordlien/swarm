@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -424,6 +425,31 @@ class SettingsSyncTest {
         val updated = phone.open()
         assertNotNull(withTimeoutOrNull(10_000) { updated.state.first { it.settings.servers.singleOrNull()?.mailboxes == office.mailboxes } })
         assertEquals(before, entry(name))
+    }
+
+    @Test fun `a removed mailbox stays removed`() = runBlocking {
+        recoverable()
+        val office = ToolServer(id = "office", name = "Work", url = Microsoft365.URL, preset = "microsoft-graph", mailboxes = listOf("support@x.org"))
+        val pc = Device("pc", Settings(servers = listOf(office)))
+        pc.signIn(); pc.unlock()
+        eventually("stored") { entry("server/office") != null }
+        val phone = Device("phone")
+        phone.signIn(); phone.unlock()
+        phone.until("has it") { s -> s.settings.servers.singleOrNull()?.mailboxes == office.mailboxes }
+        eventually("saved") { phone.store.loadSettings().let { it.hive?.seen?.containsKey("server/office") == true && it.servers == phone.settings.servers } }
+        // Removed, and closed before that was sent: only the file knows.
+        val saved = phone.store.loadSettings()
+        phone.store.saveSettings(saved.copy(servers = saved.servers.map { it.copy(mailboxes = emptyList()) }))
+        val before = entry("server/office")
+        val again = phone.open()
+        val came = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val watch = scope.launch { again.state.collect { s -> s.settings.servers.singleOrNull()?.let { came += it.mailboxes } } }
+        eventually("sent") { entry("server/office") != before }
+        pc.until("goes on the pc") { s -> s.settings.servers.singleOrNull()?.mailboxes?.isEmpty() == true }
+        kotlinx.coroutines.delay(1500)
+        watch.cancel()
+        assertTrue(came.toString(), came.isNotEmpty() && came.all { it.isEmpty() })
+        assertTrue(pc.settings.servers.single().mailboxes.isEmpty())
     }
 
     @Test fun `waits when the server can't be trusted to answer`() = runBlocking {
