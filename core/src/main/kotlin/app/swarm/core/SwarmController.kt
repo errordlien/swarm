@@ -1514,7 +1514,7 @@ class SwarmController(
                     mutable.update { it.copy(reached = it.reached + (from to true)) }
                     wire.send(host.hi(deviceName, from))
                     // It may have linked by itself just now, and wasn't there when this device said hello.
-                    if (from !in greeted) scope.launch { hello(from) }
+                    if (device(from)?.auto == true && from !in greeted) scope.launch { hello(from) }
                 }
                 ask is Ask.Compare || ask is Ask.File -> {
                     val shared = { device(from)?.chats == true }
