@@ -227,6 +227,10 @@ class ScreensTest {
         draw("chat-wide-light", 1180, 900, dark = false, open = chat.id)
         store.saveChat(chat.copy(id = "far", folder = "/srv/app", model = ModelRef("x", "qwen3:14b", pc.id)))
         draw("far-phone", 400, 860, dark = true, open = "far")
+        // Told to run on a device that's gone.
+        store.saveChat(chat.copy(id = "tied", runsOn = "2".repeat(64), runsOnAt = 1))
+        draw("tied-phone", 400, 860, dark = false, open = "tied")
+        draw("tied-wide", 1180, 900, dark = true, open = "tied")
         SettingsPage.entries.forEach { draw("settings-${it.name.lowercase()}-wide", 1180, 900, dark = it.ordinal % 2 == 0, open = null, settings = true, page = it) }
         draw("settings-phone", 400, 860, dark = true, open = null, settings = true)
         draw("settings-tools-phone", 400, 860, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)
@@ -234,12 +238,12 @@ class ScreensTest {
         draw("tools-phone", 400, 860, dark = false, open = "work")
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         val state = runBlocking { swarm.state.first { it.loaded } }
-        draw("pick-model-wide", 1000, 700, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}) {} } }
+        draw("pick-model-wide", 1000, 700, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}, null, {}) {} } }
         val lumo = Provider("lumo", "Lumo", "https://lumo.example/v1")
         val pixel = Device("1".repeat(64), "Pixel 10 Pro XL", "", listOf(Offer("lumo", "Lumo", listOf("apertus-15", "lumo-lite", "lumo-max"))))
         val both = state.copy(settings = state.settings.copy(providers = listOf(lumo), models = mapOf("lumo" to pixel.offers[0].models), devices = listOf(pixel, pc)), reached = mapOf(pixel.id to false))
-        draw("pick-shared-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(both, swarm, ModelRef("lumo", "lumo-lite"), {}) {} } }
-        draw("pick-elsewhere-wide", 1000, 700, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(both, swarm, ModelRef("lumo", "lumo-lite", pixel.id), {}) {} } }
+        draw("pick-shared-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(both, swarm, ModelRef("lumo", "lumo-lite"), {}, null, {}) {} } }
+        draw("pick-elsewhere-wide", 1000, 700, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(both, swarm, ModelRef("lumo", "lumo-lite"), {}, pc.id, {}) {} } }
         draw("pick-model-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}) {} } }
         draw("add-tools-wide", 1000, 700, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ServerPicker(state, swarm, DesktopPlatform()) {} } }
         draw("add-tools-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ServerPicker(state, swarm, DesktopPlatform()) {} } }

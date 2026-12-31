@@ -35,4 +35,72 @@ class ModelChoiceTest {
         assertEquals("ph", asleep.placeFor(listOf(null, "ph"), "ph"))
         assertEquals("ph", asleep.placeFor(listOf("ph"), null))
     }
+
+    private val cloud = Provider("lumo", "Lumo", "https://lumo.example/v1")
+    private val lan = Provider("nas", "NAS", "http://192.168.1.5:11434/v1")
+    private val game = Device("game", "GAME", "", listOf(Offer("lumo", "Lumo", listOf("lite"), home = false), Offer("nas", "NAS", listOf("llama"), home = true), Offer("gpu", "Ollama", listOf("qwen"), home = true), Offer("own", "Custom", listOf("same"), home = true)))
+    private val tab = Device("tab", "Tablet", "", listOf(Offer("lumo", "Lumo", listOf("lite"), home = false)))
+    private val here = SwarmState(
+        settings = Settings(listOf(cloud, lan, home, Provider("paid", "Custom", "https://paid.example/v1")), models = mapOf("nas" to listOf("llama"), "here" to listOf("qwen"), "paid" to listOf("same")), devices = listOf(tab, game)),
+        withKey = setOf("lumo", "paid"),
+    )
+
+    @Test fun `runs a cloud model on the device in hand`() {
+        val there = ModelRef("lumo", "lite", "game")
+        assertEquals(ModelRef("lumo", "lite"), here.usable(there))
+        // Not set up here: on the last one that ran it, unless that isn't answering.
+        val bare = here.copy(settings = here.settings.copy(providers = emptyList()))
+        assertEquals(there, bare.usable(there))
+        assertEquals("tab", bare.copy(reached = mapOf("game" to false)).usable(there)?.device)
+        assertEquals("game", bare.copy(reached = mapOf("game" to false, "tab" to false)).usable(there)?.device)
+        // Its key is missing here.
+        assertEquals("game", here.copy(withKey = emptySet()).usable(there)?.device)
+        // It ran on a device that isn't linked any more.
+        assertEquals(ModelRef("lumo", "lite"), here.usable(ModelRef("lumo", "lite", "gone")))
+        assertNull(here.usable(ModelRef("nowhere", "lite", "gone")))
+    }
+
+    @Test fun `leaves a model at home on its machine, answering or not`() {
+        val qwen = ModelRef("gpu", "qwen", "game")
+        val off = here.copy(reached = mapOf("game" to false))
+        assertEquals(qwen, here.usable(qwen))
+        assertEquals(qwen, off.usable(qwen))
+        assertEquals("GAME isn't answering, and qwen runs there. Open Swarm on it, or pick another model.", off.obstacle(qwen, null))
+        assertNull(here.obstacle(qwen, null))
+        // The same name, but this one costs money.
+        assertEquals("game", off.usable(ModelRef("own", "same", "game"))?.device)
+        // An older Swarm doesn't say that it's in the cloud.
+        val older = off.copy(settings = off.settings.copy(devices = listOf(Device("game", "GAME", "", listOf(Offer("own", "Custom", listOf("same")))))))
+        assertEquals("game", older.usable(ModelRef("own", "same", "game"))?.device)
+        // A server on the network is as near to this device, until it's taken out of the house.
+        val llama = ModelRef("nas", "llama", "game")
+        assertNull(here.usable(llama)!!.device)
+        assertEquals("game", here.copy(nearby = mapOf("nas" to false)).usable(llama)?.device)
+    }
+
+    @Test fun `runs only where it was told to`() {
+        val lite = ModelRef("lumo", "lite")
+        val off = here.copy(reached = mapOf("game" to false))
+        assertEquals("game", off.usable(lite, "game")?.device)
+        assertEquals(lite, here.usable(lite.copy(device = "game"), HERE))
+        assertNull(here.usable(ModelRef("gpu", "qwen", "game"), "tab"))
+        assertEquals("qwen isn't on Tablet, the only place this chat runs. Pick another model, or another place under Runs on.", here.obstacle(ModelRef("gpu", "qwen", "game"), "tab"))
+        assertNull(here.usable(lite, "gone"))
+        assertEquals("This chat only runs on a device that isn't linked to this one any more. Link it, or pick another place under Runs on.", here.obstacle(lite, "gone"))
+    }
+
+    @Test fun `keeps where a chat runs through an older Swarm`() {
+        fun Conversation.shared() = ChatSync.run { shared("me") }
+        val chat = Conversation("c", "C", 1, 1, model = ModelRef("lumo", "lite"), changedAt = 5, runsOn = HERE, runsOnAt = 4)
+        assertEquals("me", chat.shared().runsOn)
+        assertEquals(HERE to "me", ChatSync.run { chat.shared().local("me").runsOn to chat.shared().local("other").runsOn })
+        // It said more there, and didn't know about this.
+        val back = chat.shared().copy(changedAt = 9, runsOn = null, runsOnAt = 0)
+        assertEquals("me", ChatSync.join(chat.shared(), back).runsOn)
+        // Automatic again, by choice.
+        assertNull(ChatSync.join(chat.shared(), back.copy(runsOnAt = 6)).runsOn)
+        // A folder does it too, from before this existed.
+        assertEquals("game" to HERE, chat.copy(runsOn = null, folder = "/x", model = ModelRef("lumo", "lite", "game")).tied to chat.copy(runsOn = null, folder = "/x").tied)
+        assertNull(chat.copy(runsOn = null, model = ModelRef("lumo", "lite", "game")).tied)
+    }
 }

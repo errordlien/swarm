@@ -23,6 +23,9 @@ data class ModelRef(
     val device: String? = null,
 )
 
+/** This device, where null would mean that none was chosen. */
+const val HERE = "here"
+
 @Serializable
 enum class Role { USER, ASSISTANT }
 
@@ -142,7 +145,7 @@ data class Conversation(
     /** The last message of the version being shown. */
     val leafId: String? = null,
     val model: ModelRef? = null,
-    /** The folder the AI may work in, on the device its model runs on. */
+    /** The folder the AI may work in, on the device its model runs on. That ties the chat to the device, like [runsOn]. */
     val folder: String? = null,
     /** The [Project] it's in. One that's been deleted counts as none. */
     val projectId: String? = null,
@@ -154,7 +157,14 @@ data class Conversation(
     val titledAt: Long = 0,
     /** How far it has been read for things to remember. See [CatchUp]. */
     val learnedAt: Long = 0,
+    /** The device the person wants this chat to run on, or [HERE], or null for wherever suits. Its [model] then only says where that last was. */
+    val runsOn: String? = null,
+    /** When they last chose that. An older Swarm drops both, and this shows that it wasn't the person. */
+    val runsOnAt: Long = 0,
 ) {
+    /** The one device this may run on, or [HERE], or null if any will do. */
+    val tied: String? get() = runsOn ?: folder?.let { model?.device ?: HERE }
+
     val changed: Long get() = maxOf(changedAt, updatedAt)
     /** A reply is still arriving. */
     val busy: Boolean get() = messages.any { it.state == MessageState.STREAMING }

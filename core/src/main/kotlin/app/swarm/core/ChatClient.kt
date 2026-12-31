@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -62,6 +63,13 @@ class ChatClient(
     private val http = http.newBuilder().stayPut().build()
 
     suspend fun models(provider: Provider, key: String?): List<String> = listed(provider, key).map { it.first }
+
+    /** Whether anything answers at its address. The key stays out of it: away from home, that can be somebody else's machine. */
+    suspend fun answers(provider: Provider): Boolean = try {
+        withTimeoutOrNull(4_000) { http.fetch(request(provider.baseUrl, null).get().build(), "It") { true } } ?: false
+    } catch (_: ChatException) {
+        false
+    }
 
     /** Each model, and whether it makes pictures: by what the list says of it, or else by its name. */
     private suspend fun listed(provider: Provider, key: String?): List<Pair<String, Boolean>> {

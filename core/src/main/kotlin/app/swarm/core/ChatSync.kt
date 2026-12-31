@@ -179,16 +179,16 @@ internal class ChatSync(
         /** The chat as every device would write it: each model with its device's name, and messages in one order. */
         internal fun Conversation.shared(me: String): Conversation {
             fun ModelRef.named() = if (device == null) copy(device = me) else this
-            return copy(changedAt = changed, model = model?.named(), messages = messages.map { it.copy(model = it.model?.named()) }.sortedWith(inOrder))
+            return copy(changedAt = changed, model = model?.named(), runsOn = if (runsOn == HERE) me else runsOn, messages = messages.map { it.copy(model = it.model?.named()) }.sortedWith(inOrder))
         }
 
         /** The other way round, for keeping on this device. */
         internal fun Conversation.local(me: String): Conversation {
             fun ModelRef.here() = if (device == me) copy(device = null) else this
-            return copy(model = model?.here(), messages = messages.map { it.copy(model = it.model?.here()) })
+            return copy(model = model?.here(), runsOn = if (runsOn == me) HERE else runsOn, messages = messages.map { it.copy(model = it.model?.here()) })
         }
 
-        /** Every message from both. The title comes from the last rename, the project from the last move, and the model, folder and version shown from the last change to those. */
+        /** Every message from both. The title comes from the last rename, the project from the last move, where it runs from the last choice of that, and the model, folder and version shown from the last change to those. */
         internal fun join(a: Conversation, b: Conversation): Conversation {
             if (a == b) return a
             val newest = if (a.changed != b.changed) maxOf(a, b, compareBy { it.changed }) else maxOf(a, b, compareBy { json.encodeToString(it) })
@@ -197,7 +197,8 @@ internal class ChatSync(
                 // The same message only differs if something went wrong, or an older Swarm dropped the files its tools made. Any choice will do, if both make it.
                 .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxWith(compareBy({ m: Message -> m.files.size }, { m -> json.encodeToString(m) })) } }
             val placed = if (a.projectAt != b.projectAt) maxOf(a, b, compareBy { it.projectAt }) else newest
-            return newest.copy(projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt))
+            val tied = if (a.runsOnAt != b.runsOnAt) maxOf(a, b, compareBy { it.runsOnAt }) else newest
+            return newest.copy(runsOn = tied.runsOn, runsOnAt = tied.runsOnAt, projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt))
         }
     }
 }
