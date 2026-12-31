@@ -107,8 +107,10 @@ that changes something.
   One in a linked folder is changed where it is, after asking you, and the chat
   keeps the file as it was. What you take out is gone from the file too: slides
   take their charts and data with them, and pages of a PDF their form fields and
-  bookmarks. Not possible: adding or swapping pictures, changing
-  charts, pivot tables or SmartArt, tracked changes, and the older .doc, .xls and
+  bookmarks. Pictures can be
+  swapped, added and taken out, also ones the model just made. A new one goes in
+  the old one's frame, so nothing around it moves. Not possible here, though the
+  sandbox can do most of it: adding a picture to a sheet, changing charts, pivot tables or SmartArt, tracked changes, and the older .doc, .xls and
   .ppt. Excel works out formulas when it opens the file, so a preview may show
   them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
   pages, but not change the words on a page.

@@ -116,25 +116,25 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
         if (kind !in wanted) throw ChatException("\"${doc.name}\" is a ${kind.label}. Use $instead.")
         val edits = edits(args)
         val known = seen[doc.key]
-        val numbers = kind != DocumentKind.SHEET && edits.any { e -> !e.what.endsWith("_slide") && listOf("at", "to", "after", "before", "like").any { e.text(it) != null } }
+        val numbers = kind != DocumentKind.SHEET && edits.any { e -> !e.what.endsWith("_slide") && listOf("at", "to", "after", "before", "like").any { e.text(it) != null } } || edits.any { it.text("picture") != null }
         if (known != null && known != doc.mark) throw ChatException("\"${doc.name}\" has changed since you opened it. Open it again with open_document, then redo your edits.")
-        if (numbers && known == null) throw ChatException("Open \"${doc.name}\" with open_document first. It gives the paragraphs the numbers to use here.")
+        if (numbers && known == null) throw ChatException("Open \"${doc.name}\" with open_document first. It gives the paragraphs and pictures the numbers to use here.")
         val (bytes, said) = work(doc) {
             val file = OfficePackage(doc.bytes)
             val said = when (kind) {
-                DocumentKind.WORD -> WordEdit(file).make(edits)
-                DocumentKind.SLIDES -> SlidesEdit(file).make(edits)
-                else -> SheetsEdit(file).make(edits) + "Excel works out the formulas when the file is opened, so there are no new results to read here yet."
+                DocumentKind.WORD -> WordEdit(file, files::bytes).make(edits)
+                DocumentKind.SLIDES -> SlidesEdit(file, files::bytes).make(edits)
+                else -> SheetsEdit(file, files::bytes).make(edits) + "Excel works out the formulas when the file is opened, so there are no new results to read here yet."
             }
             file.finish() to said + listOfNotNull(if (file.signed) "It was signed, and the signature no longer counts. Tell the person." else null)
         }
-        return done(doc, args, bytes, said.joinToString("\n")).also { if (kind != DocumentKind.SHEET) seen.remove(if (inPlace(doc.spot, args)) doc.key else "\n${it.files.first().name.lowercase()}") }
+        return done(doc, args, bytes, said.joinToString("\n")).also { if (kind != DocumentKind.SHEET || edits.any { e -> e.text("picture") != null }) seen.remove(if (inPlace(doc.spot, args)) doc.key else "\n${it.files.first().name.lowercase()}") }
     }
 
     return listOfNotNull(
         tool(
             "open_document", "Look inside a document",
-            "Shows what's in a Word, PowerPoint, Excel or PDF file and how it's put together: numbered paragraphs with their styles, headers, notes and tables; sheets, tables and merged cells; or a PDF's form fields. Use it before editing a file.",
+            "Shows what's in a Word, PowerPoint, Excel or PDF file and how it's put together: numbered paragraphs with their styles, headers, notes and tables; sheets, tables and merged cells; pictures, with numbers and what they're of; or a PDF's form fields. Use it before editing a file.",
             "\"from\":{\"type\":\"integer\",\"description\":\"Where to go on from in a long one. Optional.\"}", false,
         ) { args ->
             val doc = find(args)
@@ -142,9 +142,9 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
             val from = maxOf(1, args.text("from")?.toDoubleOrNull()?.toInt() ?: 1)
             val shown = work(doc) {
                 when (kind) {
-                    DocumentKind.WORD -> WordEdit(OfficePackage(doc.bytes)).show(from)
-                    DocumentKind.SLIDES -> SlidesEdit(OfficePackage(doc.bytes)).show(from)
-                    DocumentKind.SHEET -> lines(SheetsEdit(OfficePackage(doc.bytes)).about() + "\n\n" + documentText(doc.name, doc.bytes, pdf)!!, from)
+                    DocumentKind.WORD -> WordEdit(OfficePackage(doc.bytes)).run { listOf(show(from), showPictures()).filter { it.isNotEmpty() }.joinToString("\n\n") }
+                    DocumentKind.SLIDES -> SlidesEdit(OfficePackage(doc.bytes)).run { listOf(show(from), showPictures()).filter { it.isNotEmpty() }.joinToString("\n\n") }
+                    DocumentKind.SHEET -> lines(SheetsEdit(OfficePackage(doc.bytes)).run { about() + showPictures().let { if (it.isEmpty()) "" else "\n$it" } } + "\n\n" + documentText(doc.name, doc.bytes, pdf)!!, from)
                     DocumentKind.PDF -> {
                         val fields = (pdf ?: throw ChatException("This device can't read PDFs.")).fields(doc.bytes)
                         val form = if (fields.isEmpty()) "It has no form to fill in.\n\n" else fields.joinToString("\n", "Form fields:\n", (if (fields.size >= MAX_FIELDS) "\n[Only the first $MAX_FIELDS are shown. Tell the person.]" else "") + "\n\n") { f ->
@@ -157,6 +157,32 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
             seen[doc.key] = doc.mark
             ToolResult(shown)
         },
+        tool(
+            "look_at_pictures", "Look at a document's pictures",
+            "Shows you the pictures in a Word, PowerPoint or Excel file, or the pages of a PDF, if you can see pictures. Use it before you say what one shows, and before swapping one. The words around pictures come from open_document.",
+            "\"pictures\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"description\":\"Their numbers from open_document, or a PDF's pages. Leave out for the first ones.\"}", false,
+        ) { args ->
+            val doc = find(args)
+            val kind = kind(doc)
+            val numbers = args.list("pictures").mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toInt() }.distinct()
+            val (looks, not) = work(doc) {
+                when (kind) {
+                    DocumentKind.WORD -> WordEdit(OfficePackage(doc.bytes)).looks(numbers)
+                    DocumentKind.SLIDES -> SlidesEdit(OfficePackage(doc.bytes)).looks(numbers)
+                    DocumentKind.SHEET -> SheetsEdit(OfficePackage(doc.bytes)).looks(numbers)
+                    DocumentKind.PDF -> {
+                        val reader = pdf ?: throw ChatException("This device can't read PDFs.")
+                        val count = reader.count(doc.bytes)
+                        val wanted = numbers.ifEmpty { (1..count).toList() }
+                        val here = wanted.filter { it in 1..count }.take(MAX_PAGES)
+                        val some = if (here.isEmpty()) emptyList() else reader.pictures(reader.arrange(listOf(doc.bytes), here.map { PdfPick(0, it - 1) }), here.size)
+                        some.mapIndexed { i, page -> Look("page ${here[i]}", "image/jpeg", page) } to wanted - here.take(some.size).toSet()
+                    }
+                }
+            }
+            if (looks.isEmpty()) return@tool ToolResult("There's nothing there that can be shown.", failed = true)
+            ToolResult("To look at: ${looks.joinToString { it.name }}." + if (not.isEmpty()) "" else " Not shown, as there are too many, or they aren't there or aren't ordinary pictures: ${not.take(50).joinToString()}${if (not.size > 50) " and more" else ""}.", looks = looks)
+        },
         if (words) tool(
             "edit_document", "Change a document",
             "Changes a Word or PowerPoint file and keeps its formatting. Prefer it to making the file again. Edits happen in order, and if one fails none are made. What each can do:\n" +
@@ -167,7 +193,9 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
                 "insert_row: add a row to a table, after or before the row paragraph after or before is in, with cells. delete_row: take out the row that at is in.\n" +
                 "format: change the look of paragraph at, or of the words in find.\n" +
                 "add_slide: copy slide like to after slide after, and put texts in its boxes, title first. Pick one whose layout suits. delete_slide and move_slide: slide, and after (0 for the front).\n" +
-                "Paragraph numbers come from open_document and stay as they were throughout one call. Text is plain, not Markdown. It can't add or swap pictures, or change charts or SmartArt.",
+                PICTURES +
+                "add_picture: put image in, on its own line after or before a paragraph, width cm wide. On a slide say slide, left, top and width instead.\n" +
+                "Paragraph and picture numbers come from open_document and stay as they were throughout one call. Text is plain, not Markdown. It can't change charts or SmartArt.",
             EDITS.replace("FIELDS", WORDS), true,
         ) { args -> office(args, setOf(DocumentKind.WORD, DocumentKind.SLIDES), "edit_spreadsheet or edit_pdf") } else null,
         if (sheets) tool(
@@ -179,7 +207,8 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
                 "insert_columns: add count columns after column after. Fill them in with set. delete_rows and delete_columns: at, or at up to to.\n" +
                 "format: change the look of cells.\n" +
                 "add_sheet: a new sheet with rows.\n" +
-                "It can't make charts or pivot tables.",
+                PICTURES +
+                "It can't make charts or pivot tables, or add pictures.",
             EDITS.replace("FIELDS", CELLS), true,
         ) { args -> office(args, setOf(DocumentKind.SHEET), "edit_document or edit_pdf") } else null,
         if (pdfs) tool(
@@ -257,6 +286,8 @@ internal fun pageNumbers(text: String, count: Int): List<Int> {
 private fun markOf(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 private const val MAX_EDITS = 200
+private const val MAX_PAGES = 10
+private const val PICTURES = "swap_picture: put image, a PNG or JPEG in this chat by its name (also one you just made), in place of picture. It keeps the place and size. Set all if it's used in several places. about says what it shows. delete_picture: take out picture.\n"
 private val MACROS = mapOf(
     "docm" to "application/vnd.ms-word.document.macroEnabled.12", "xlsm" to "application/vnd.ms-excel.sheet.macroEnabled.12", "pptm" to "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
     "dotx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
@@ -266,17 +297,18 @@ private const val EDITS = """"edits":{"type":"array","items":{"type":"object","p
 "bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"strike":{"type":"boolean"},
 "color":{"type":"string","description":"Of the letters, like 1F3A5F"},"fill":{"type":"string","description":"Behind them, like FFFF00"},
 "size":{"type":"number","description":"In points"},"font":{"type":"string"},"align":{"type":"string","enum":["left","center","right","justify"]}},"required":["do"]}}"""
-private const val WORDS = """"do":{"type":"string","enum":["replace","rewrite","insert","delete","insert_row","delete_row","format","add_slide","delete_slide","move_slide"]},
+private const val WORDS = """"do":{"type":"string","enum":["replace","rewrite","insert","delete","insert_row","delete_row","format","add_slide","delete_slide","move_slide","add_picture","swap_picture","delete_picture"]},
 "at":{"type":"integer"},"to":{"type":"integer"},"after":{"type":"integer"},"before":{"type":"integer"},"like":{"type":"integer"},"slide":{"type":"integer"},
 "find":{"type":"string","description":"Exact words, within one paragraph"},"with":{"type":"string"},"all":{"type":"boolean"},"text":{"type":"string"},
 "cells":{"type":"array","items":{"type":"string"}},"texts":{"type":"array","items":{"type":["string","null"]},"description":"One for each box, a line for each bullet. null keeps what it says."},
-"style":{"type":"string","description":"A Word style, like Heading 2"}"""
-private const val CELLS = """"do":{"type":"string","enum":["set","replace","insert_rows","delete_rows","insert_columns","delete_columns","format","add_sheet"]},
+"style":{"type":"string","description":"A Word style, like Heading 2"},"picture":{"type":"integer"},"image":{"type":"string"},"about":{"type":"string"},
+"left":{"type":"number"},"top":{"type":"number"},"width":{"type":"number","description":"In cm, as are left and top"}"""
+private const val CELLS = """"do":{"type":"string","enum":["set","replace","insert_rows","delete_rows","insert_columns","delete_columns","format","add_sheet","swap_picture","delete_picture"]},
 "sheet":{"type":"string","description":"Its name. Can be left out if there's only one."},"cell":{"type":"string","description":"Like B4"},"value":{"type":["string","number","boolean","null"]},
 "rows":{"type":"array","items":{"type":"array","items":{"type":["string","number","boolean","null"]}}},"cells":{"type":"string","description":"Like B2:D9, B:B or 3:3"},
 "after":{"type":["integer","string"],"description":"A row's number or a column's letter"},"at":{"type":["integer","string"]},"to":{"type":["integer","string"]},"like":{"type":["integer","string"]},
 "column":{"type":"string","description":"Letter of the column new rows start in. A unless you say."},"count":{"type":"integer"},
-"find":{"type":"string"},"with":{"type":"string"},"all":{"type":"boolean"},
+"find":{"type":"string"},"with":{"type":"string"},"all":{"type":"boolean"},"picture":{"type":"integer"},"image":{"type":"string"},"about":{"type":"string"},
 "number":{"type":"string","description":"How to show numbers: date, time, currency, percent, number, whole, text, or a code of Excel's like 0.000"}"""
 private const val PAGES = """"fields":{"type":"object","description":"Answers by field name, from open_document, one of its choices where it has some. For a box to tick, yes or no.","additionalProperties":{"type":"string"}},
 "pages":{"type":"array","description":"Which pages the result has, in order. Leave out to keep them all.","items":{"type":"object","properties":{

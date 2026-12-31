@@ -34,7 +34,17 @@ internal class Looks(edit: Edit) {
 }
 
 /** Changes the words of a Word or PowerPoint file, paragraph by paragraph. */
-internal abstract class WordsEdit(protected val file: OfficePackage, protected val flavour: Flavour) {
+internal abstract class WordsEdit(protected val file: OfficePackage, protected val flavour: Flavour, private val find: (String) -> ByteArray?) {
+    protected val pictures by lazy { PictureEdit(file, places.map { it.part }.plus(pictured()).distinct().map { it to whose(it) }, find) }
+    /** Parts that can have pictures, even without any words. */
+    protected abstract fun pictured(): List<String>
+    /** What the model knows a part as. */
+    protected abstract fun whose(part: String): String
+
+    /** What pictures there are, to go with [show]. */
+    fun showPictures(): String = pictures.show { pic -> generateSequence(pic.parent) { it.parent }.firstNotNullOfOrNull { e -> places.indexOfFirst { it.element === e }.takeIf { it >= 0 } }?.plus(1) }
+    fun looks(numbers: List<Int>) = pictures.looks(numbers)
+
     /** [where] says what it's part of, for the model. */
     class Place(val part: String, val element: Element, val where: String, var gone: Boolean = false)
 
@@ -82,6 +92,7 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
     /** Makes every one of [edits], or throws and the file is not to be used. Returns what each did. */
     fun make(edits: List<Edit>): List<String> {
         numbered = places.size
+        pictures
         edits.forEach { edit ->
             said += "${edit.number}. " + when (edit.what) {
                 "replace" -> replace(edit)
@@ -97,7 +108,7 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
                 "insert_row" -> insertRow(edit)
                 "delete_row" -> deleteRow(edit)
                 "format" -> format(edit)
-                else -> other(edit)
+                else -> pictures.make(edit) ?: other(edit)
             }
         }
         return said
@@ -142,13 +153,17 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
         val anchor = after ?: spot(edit, "before") ?: edit.wrong("say where, with the number of a paragraph in after or before")
         val make = like(edit, anchor, spot(edit, "like"))
         val new = edit.need("text").trimEnd('\n').split('\n').map(make)
+        place(anchor, new, after != null)
+        return "Added ${if (new.size == 1) "a paragraph" else "${new.size} paragraphs"}."
+    }
+
+    protected fun place(anchor: Place, new: List<Element>, after: Boolean) {
         var last: Element = behind(anchor.element)
-        if (after != null) added.getOrPut(anchor.element) { HashSet() } += new
-        new.forEach { p -> if (after != null) last = last.addAfter(p) else anchor.element.addBefore(p) }
+        if (after) added.getOrPut(anchor.element) { HashSet() } += new
+        new.forEach { p -> if (after) last = last.addAfter(p) else anchor.element.addBefore(p) }
         // At the end, so numbers the model has stay right.
         new.forEach { places += Place(anchor.part, it, anchor.where) }
         touch(anchor)
-        return "Added ${if (new.size == 1) "a paragraph" else "${new.size} paragraphs"}."
     }
 
     private fun delete(edit: Edit): String {
@@ -322,7 +337,39 @@ internal abstract class WordsEdit(protected val file: OfficePackage, protected v
     }
 }
 
-internal class WordEdit(file: OfficePackage) : WordsEdit(file, Flavour.WORD) {
+internal class WordEdit(file: OfficePackage, find: (String) -> ByteArray? = { null }) : WordsEdit(file, Flavour.WORD, find) {
+    override fun pictured() = listOf(MAIN) + file.links(MAIN).filter { !it.outside && it.kind in setOf("header", "footer") && it.target in file }.map { it.target }
+    override fun whose(part: String) = part.substringAfterLast('/').substringBefore('.').trimEnd { it.isDigit() }
+
+    override fun other(edit: Edit): String {
+        if (edit.what != "add_picture") return super.other(edit)
+        val after = spot(edit, "after")
+        val anchor = after ?: spot(edit, "before") ?: edit.wrong("say where, with the number of a paragraph in after or before")
+        return pictures.add(edit, anchor.part, roomAt(anchor.element), 20 * PictureEdit.CM) { new, id, width, height ->
+            val w = anchor.element.prefix
+            val number = 1 + (file.tree(anchor.part).let { root -> val ids = mutableListOf(0L); root.walk { e -> if (e.name == "docPr" || e.name == "cNvPr") e["id"]?.toLongOrNull()?.takeIf { it < Int.MAX_VALUE - 1L }?.let(ids::add); true }; ids }.max())
+            val size = "cx=\"$width\" cy=\"$height\""
+            val p = Element.of(
+                "<${w}p><${w}r><${w}drawing><wp:inline xmlns:wp=\"$DRAWING/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent $size/><wp:docPr id=\"$number\" name=\"Picture $number\" descr=\"${xml(new.about)}\"/>" +
+                    "<a:graphic xmlns:a=\"$DRAWING/main\"><a:graphicData uri=\"$DRAWING/picture\"><pic:pic xmlns:pic=\"$DRAWING/picture\"><pic:nvPicPr><pic:cNvPr id=\"$number\" name=\"${xml(new.name)}\" descr=\"${xml(new.about)}\"/><pic:cNvPicPr/></pic:nvPicPr>" +
+                    "<pic:blipFill><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"$id\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>" +
+                    "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext $size/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></${w}drawing></${w}r></${w}p>",
+            )
+            place(anchor, listOf(p), after != null)
+        }
+    }
+
+    /** How wide things can be where [p] is. */
+    private fun roomAt(p: Element): Long {
+        val twips = 635L
+        p.up("tc")?.child("tcPr")?.child("tcW")?.takeIf { it["type"] == "dxa" }?.get("w")?.toLongOrNull()?.takeIf { it > 400 }?.let { return (it - 220) * twips }
+        val page = file.tree(MAIN).all("sectPr").lastOrNull()
+        fun of(name: String, attribute: String) = page?.child(name)?.get(attribute)?.toLongOrNull()
+        val width = (of("pgSz", "w") ?: 11906) - (of("pgMar", "left") ?: 1440) - (of("pgMar", "right") ?: 1440)
+        val columns = page?.child("cols")?.get("num")?.toLongOrNull()?.coerceIn(1, 10) ?: 1
+        return maxOf(567, width / columns - if (columns > 1) 360 else 0) * twips / if (p.up("tc") != null) 3 else 1
+    }
+
     /** The names people see, by the ids files use. */
     private val styles = LinkedHashMap<String, String>()
     private val tracked = MAIN.replace("document", "settings").let { it in file && file.tree(it).child("trackRevisions").let { t -> t != null && t["val"] !in setOf("0", "false", "off") } }
@@ -456,6 +503,7 @@ internal class WordEdit(file: OfficePackage) : WordsEdit(file, Flavour.WORD) {
     private companion object {
         const val MAIN = "word/document.xml"
         const val STYLES = "word/styles.xml"
+        const val DRAWING = "http://schemas.openxmlformats.org/drawingml/2006"
         val HEADING = listOf("heading", "title", "subtitle", "toc heading")
         val MARKS = mapOf("bookmarkStart" to "bookmarkEnd", "commentRangeStart" to "commentRangeEnd", "permStart" to "permEnd", "moveToRangeStart" to "moveToRangeEnd", "moveFromRangeStart" to "moveFromRangeEnd")
         val LETTERS = "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath rPrChange".split(' ')

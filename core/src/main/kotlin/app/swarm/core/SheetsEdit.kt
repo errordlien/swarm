@@ -12,7 +12,11 @@ import java.util.TreeMap
  * or columns go in or out, everything that names cells follows, as it does in
  * Excel: formulas on every sheet, tables, charts, names, rules and pictures.
  */
-internal class SheetsEdit(private val file: OfficePackage) {
+internal class SheetsEdit(private val file: OfficePackage, private val find: (String) -> ByteArray? = { null }) {
+    private val pictures by lazy { PictureEdit(file, tabs.flatMap { tab -> file.links(tab.part).filter { it.kind == "drawing" && !it.outside && it.target in file }.map { it.target to "sheet ${tab.name}" } }.distinctBy { it.first }, find) }
+    fun showPictures(): String = pictures.show()
+    fun looks(numbers: List<Int>) = pictures.looks(numbers)
+
     private inner class Row(val element: Element) {
         val cells: TreeMap<Int, Element> by lazy {
             var last = 0
@@ -117,6 +121,7 @@ internal class SheetsEdit(private val file: OfficePackage) {
     private fun change(tab: Tab): Tab { file.change(tab.part); tab.tree.child("dimension")?.remove(); tab.used = true; return tab }
 
     fun make(edits: List<Edit>): List<String> {
+        pictures
         val said = edits.map { edit ->
             "${edit.number}. " + when (edit.what) {
                 "set" -> set(edit)
@@ -127,7 +132,8 @@ internal class SheetsEdit(private val file: OfficePackage) {
                 "delete_columns" -> shift(edit, Shift(false, columnNumber(edit, "at"), 0, false))
                 "format" -> format(edit)
                 "add_sheet" -> addSheet(edit)
-                else -> edit.wrong("there's no such thing to do")
+                "add_picture" -> edit.wrong("pictures can be swapped and taken out of a sheet here, but not added")
+                else -> pictures.make(edit) ?: edit.wrong("there's no such thing to do")
             }
         }
         tabs.filter { it.used }.forEach(::nameColumns)
