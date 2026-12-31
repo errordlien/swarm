@@ -195,6 +195,20 @@ or delete them. Notes go to whichever model you're using, cloud ones included,
 so there's a switch to turn memory off. Once a chat has files, web pages or
 other tool results in it, Swarm asks you before a model changes a note.
 
+There's room for 2,000 notes. Once they're more than a model should read each
+time, about 300 ordinary ones, a chat gets the notes marked **Use in every
+chat**, then those to do with what you're talking about, then the newest. Models
+that can use tools can search the rest.
+
+Swarm also goes back over finished chats for things nobody noted. Once a chat has
+been quiet for half an hour, the model that wrote its last reply reads what you
+typed, so nothing goes to a provider that didn't already have it. Each note says
+which chat it came from. It skips files, web pages and tool results, anything
+that looks like a password, key or address, and chats from while memory was off.
+It only runs while Swarm is open, and stops at 100,000 tokens a day. You can
+change that, or switch it off, for each device. The assistant on Honeycomb
+doesn't do this.
+
 To bring over what ChatGPT, Claude, Gemini or Copilot remembers, choose Import
 from another AI in the same place. Copy the prompt it shows, send it to that
 assistant, paste its answer back and tick what to keep. It can also read the memories in Claude's data

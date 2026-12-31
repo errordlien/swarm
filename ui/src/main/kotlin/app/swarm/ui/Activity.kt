@@ -210,7 +210,7 @@ private fun Limits(state: SwarmState, swarm: SwarmController, platform: Platform
     }
 }
 
-private fun tokens(n: Long) = if (n >= 1_000_000) "${n / 1_000_000} million" else "${"%,d".format(n)}"
+internal fun tokens(n: Long) = if (n >= 1_000_000) "${n / 1_000_000} million" else "${"%,d".format(n)}"
 
 @Composable
 private fun Hour(name: String, now: Int, onPick: (Int) -> Unit) {
