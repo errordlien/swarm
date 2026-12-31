@@ -56,6 +56,25 @@ class ChatClientTest {
         assertEquals("/v1/chat/completions", sent.url.encodedPath)
     }
 
+    @Test fun `waits when the provider says how long`() {
+        fun slower(after: String?) = server.enqueue(MockResponse.Builder().code(429).apply { after?.let { setHeader("Retry-After", it) } }.body("{\"error\":{\"message\":\"Slow down\"}}").build())
+        slower("0")
+        slower("0")
+        reply("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        assertEquals(ChatEvent.Text("Hi"), chat().first())
+        assertEquals(3, server.requestCount)
+        // Out of credit, or a wait nobody would sit through.
+        slower(null)
+        assertTrue("Slow down" in error())
+        slower("3600")
+        assertTrue("Slow down" in error())
+        assertEquals(5, server.requestCount)
+        // It doesn't go on for ever.
+        repeat(5) { slower("0") }
+        assertTrue("Slow down" in error())
+        assertEquals(10, server.requestCount)
+    }
+
     @Test fun `follows a move on the same server, but takes nothing elsewhere`() {
         fun moved(code: Int, to: String) = server.enqueue(MockResponse.Builder().code(code).setHeader("Location", to).build())
         moved(307, "/v2/chat/completions?a=b")

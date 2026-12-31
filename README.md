@@ -83,7 +83,7 @@ that changes something.
 
 ## Folders in projects
 
-Edit a project and choose **Link a folder on this device**, on Windows or
+Open a project's **Files** and add a folder **On this device**, on Windows or
 Android. Every chat in the project can then list, read and search its folders,
 and asks before changing a file. Link a folder as read only and it can't.
 
@@ -97,7 +97,7 @@ and asks before changing a file. Link a folder as read only and it can't.
   the work and only in folders that aren't read only, can go anywhere you can.
 - If a file changed since the AI read it, it has to read it again first.
 
-**Link a network folder** does the same for folders on a NAS or server:
+**On your network** does the same for folders on a NAS or server:
 
 - **SMB**, for shares from Windows, Unraid, Synology or Samba, like
   `tower/photos`. Outside your own network, only encrypted SMB is used.
@@ -106,7 +106,7 @@ and asks before changing a file. Link a folder as read only and it can't.
   time, and won't sign in if it ever changes.
 - **WebDAV**, for Nextcloud, ownCloud and others.
 
-**Link a cloud folder** does it for OneDrive, Google Drive and Dropbox. You sign
+**In the cloud** does it for OneDrive, Google Drive and Dropbox. You sign
 in on their own page. Each only lets in apps it knows, so you make one there
 once, and Swarm shows the steps. Google Docs, Sheets and Slides can be read but
 not changed.
@@ -117,14 +117,15 @@ go through it, or can be set up to reach the folder themselves.
 ## Projects
 
 A project keeps chats together, with instructions and files that every chat in it
-gets. Tap its icon in **New project** or **Edit project** to pick a symbol, any
-emoji and a colour. Give projects a group, like Work or Personal, and the sidebar
+gets. Open one to see its threads and chats, start another, or change its files and
+settings. Tap its icon in **New project** or its settings to pick a symbol, any emoji
+and a colour. Give projects a group, like Work or Personal, and the sidebar
 puts them under that heading, which you can close. Icons and groups follow the
 project to your other devices. Which groups are closed stays on each one.
 
 ### Threads and the coordinator
 
-Every project has a **Coordinator**, at the top when you open the project. Give it
+Every project has a **Coordinator**. Choose it above the message box and give it
 something big and it can split the work into threads: separate chats that work side
 by side and report back to it. It then tells you what came of them.
 
@@ -133,8 +134,11 @@ by side and report back to it. It then tells you what came of them.
 - Tools ask you before they change something, in threads as anywhere else. A hand
   shows which thread needs you. Neither the coordinator nor a thread can say yes
   for you, and both are told which messages aren't yours.
-- Three threads work at once on a device. The rest wait. Change that, and what
-  threads run on, in **Edit project**. A thread can use another model than the
+- Swarm works out how many threads to run at once, up to a maximum you set (8 to
+  start with, 20 at most). Models on your own hardware take one thread at a time,
+  since most home servers do. Turn **Automatic** off if yours can do more. If a
+  cloud provider asks Swarm to slow down, it waits and carries on.
+- Change that, and what threads run on, in the project's **Settings**. A thread can use another model than the
   coordinator, on this device or a linked one.
 - **Stop all** stops everything in the project. After ten threads or twenty
   answers in a row, the coordinator waits for you to say something.

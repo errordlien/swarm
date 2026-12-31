@@ -2,7 +2,6 @@ package app.swarm.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -25,25 +25,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.MenuOpen
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Topic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,16 +62,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +93,13 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.launch
 
+/** What fills the window beside the sidebar. On a phone these are the tabs along the bottom. */
+enum class Screen(val title: String, val icon: ImageVector) {
+    CHAT("Chat", Icons.Outlined.ChatBubbleOutline),
+    PROJECTS("Projects", Icons.Outlined.Topic),
+    SETTINGS("Settings", Icons.Outlined.Settings),
+}
+
 @Composable
 fun SwarmApp(swarm: SwarmController, platform: Platform) {
     val state by swarm.state.collectAsState()
@@ -96,11 +108,20 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     val messages = remember { SnackbarHostState() }
     // What's typed in each chat, kept while moving around the app. "" is the new chat.
     val drafts = remember { mutableStateMapOf<String, Draft>() }
-    var settings by remember { mutableStateOf(false) }
+    // Turning the phone keeps the place.
+    var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    // The project whose page is open. Null is the list of them.
+    var looking by rememberSaveable { mutableStateOf<String?>(null) }
     // Which part of Settings is open. Null is the list of them, on a phone.
     var page by remember { mutableStateOf<SettingsPage?>(null) }
     var folded by remember { mutableStateOf(false) }
-    fun openSettings(at: SettingsPage?) { page = at; settings = true }
+    fun openSettings(at: SettingsPage?) { page = at; screen = Screen.SETTINGS }
+    fun openProject(id: String) { swarm.openProject(id); looking = id; screen = Screen.PROJECTS }
+    // Whatever opened a chat, that's what to show.
+    val chatting = state.openId != null || state.meeting
+    val chat = state.openId ?: if (state.meeting) "meeting" else null
+    var before by rememberSaveable { mutableStateOf(chat) }
+    LaunchedEffect(chat) { if (chat != before) { before = chat; if (chat != null) screen = Screen.CHAT } }
     // Here, so it stays open when turning the phone switches between the two layouts.
     var artifact by remember { mutableStateOf<OpenArtifact?>(null) }
     LaunchedEffect(state.openId) { artifact = null }
@@ -126,21 +147,31 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
                 return@BoxWithConstraints
             }
+            val shown = looking?.let(state::project)
+            fun closeDrawer() { scope.launch { drawer.close() } }
             val sidebar: @Composable () -> Unit = {
-                Sidebar(state, swarm, platform, settings, onFold = if (wide) ({ folded = true }) else null, onSettings = { openSettings(null); scope.launch { drawer.close() } }, onOpened = { settings = false; scope.launch { drawer.close() } })
-            }
-            val content: @Composable () -> Unit = {
-                if (settings) {
-                    SettingsScreen(state, swarm, platform, page, { page = it }, onClose = { settings = false })
-                } else {
-                    ChatScreen(state, swarm, platform, drafts, artifact, { artifact = it }, onMenu = if (!wide) ({ scope.launch { drawer.open() } }) else if (folded) ({ folded = false }) else null, onSettings = ::openSettings)
+                Sidebar(state, swarm, platform, screen, shown?.id.takeIf { screen == Screen.PROJECTS }, onFold = if (wide) ({ folded = true }) else null, onProject = { openProject(it); closeDrawer() }) { to ->
+                    if (to == Screen.PROJECTS) looking = null
+                    if (to == Screen.SETTINGS) page = null
+                    screen = to
+                    closeDrawer()
                 }
             }
-            platform.OnBack(settings) { settings = false }
+            val onMenu = if (!wide) ({ scope.launch { drawer.open() }; Unit }) else if (folded) ({ folded = false }) else null
+            val content: @Composable () -> Unit = {
+                when (screen) {
+                    Screen.CHAT -> ChatScreen(state, swarm, platform, drafts, artifact, { artifact = it }, onMenu, ::openSettings, ::openProject)
+                    Screen.PROJECTS ->
+                        if (shown == null) ProjectList(state, swarm, onMenu, ::openProject)
+                        else key(shown.id) { ProjectScreen(shown, state, swarm, platform, drafts, onBack = { looking = null }, onSettings = ::openSettings) { screen = Screen.CHAT } }
+                    Screen.SETTINGS -> SettingsScreen(state, swarm, platform, page, { page = it }, onClose = { screen = Screen.CHAT })
+                }
+            }
+            platform.OnBack(screen != Screen.CHAT) { if (screen == Screen.PROJECTS && shown != null) looking = null else screen = Screen.CHAT }
             if (wide) {
                 Row(Modifier.fillMaxSize()) {
                     // Settings has no button to bring it back.
-                    if (!folded || settings) {
+                    if (!folded || screen == Screen.SETTINGS) {
                         Box(Modifier.width(284.dp).fillMaxHeight().background(Look.sidebar)) { sidebar() }
                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
@@ -150,9 +181,20 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 ModalNavigationDrawer(
                     drawerState = drawer,
                     // Dragging something in a page isn't reaching for the chats.
-                    gesturesEnabled = drawer.isOpen || settings || artifact == null,
+                    gesturesEnabled = drawer.isOpen || screen != Screen.CHAT || artifact == null,
                     drawerContent = { ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = Look.sidebar, windowInsets = WindowInsets(0, 0, 0, 0)) { sidebar() } },
-                    content = content,
+                    content = {
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f)) { content() }
+                            // Out of the way of a chat, and of the keyboard.
+                            if ((screen != Screen.CHAT || !chatting) && WindowInsets.ime.getBottom(LocalDensity.current) == 0) Tabs(screen) { to ->
+                                // Pressing the one that's on goes back to its start.
+                                if (to == Screen.PROJECTS && screen == to) looking = null
+                                if (to == Screen.SETTINGS) page = null
+                                screen = to
+                            }
+                        }
+                    },
                 )
                 platform.OnBack(drawer.isOpen) { scope.launch { drawer.close() } }
             }
@@ -163,8 +205,26 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     }
 }
 
+/** The bar along the bottom of a phone. */
+@Composable
+private fun Tabs(now: Screen, onPick: (Screen) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.background(Look.sidebar)) {
+        HorizontalDivider(color = colors.outlineVariant)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Screen.entries.forEach { one ->
+                val on = one == now
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).selectable(on, role = Role.Tab) { onPick(one) }.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Box(Modifier.clip(CircleShape).background(if (on) colors.primaryContainer else Color.Transparent).padding(horizontal = 16.dp, vertical = 4.dp)) { Icon(one.icon, null, Modifier.size(21.dp), tint = if (on) colors.primary else colors.onSurfaceVariant) }
+                    Text(one.title, style = MaterialTheme.typography.labelMedium, color = if (on) colors.onSurface else colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
 /** Chats under the day they were last used, newest first. */
-private fun byAge(chats: List<Conversation>): Map<String, List<Conversation>> {
+internal fun byAge(chats: List<Conversation>): Map<String, List<Conversation>> {
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     return chats.groupBy {
@@ -180,85 +240,70 @@ private fun byAge(chats: List<Conversation>): Map<String, List<Conversation>> {
 }
 
 @Composable
-private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platform, inSettings: Boolean, onFold: (() -> Unit)?, onSettings: () -> Unit, onOpened: () -> Unit) {
+private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platform, screen: Screen, shown: String?, onFold: (() -> Unit)?, onProject: (String) -> Unit, onScreen: (Screen) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val project = state.project
-    val hits = remember(state.chats, project?.id, query) { searchChats(state.list, query) }
-    var editing by remember(project?.id) { mutableStateOf(false) }
+    val all = remember(state.chats) { state.chats.values.sortedByDescending { it.updatedAt } }
+    val hits = remember(all, query) { searchChats(all, query) }
     var adding by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    // With Settings open, no chat is what's on screen.
-    val openId = state.openId.takeIf { !inSettings }
-    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val openId = state.openId.takeIf { screen == Screen.CHAT }
+    // The project of what's on screen, which has its team under it.
+    val within = if (screen == Screen.CHAT) state.open?.projectId ?: state.projectId.takeIf { state.openId == null } else shown
+    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.padding(start = 8.dp, top = 10.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
             SwarmMark(28.dp)
             Text("Swarm", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleLarge)
             if (onFold != null) IconButton(onFold) { Icon(Icons.AutoMirrored.Outlined.MenuOpen, "Hide the sidebar", Modifier.size(20.dp), tint = quiet) }
         }
-        if (project != null) Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ swarm.openProject(null) }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "All chats", Modifier.size(20.dp)) }
-            ProjectIcon(project)
-            Text(project.name, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-            IconButton({ editing = true }) { Icon(Icons.Outlined.Tune, "Edit project", Modifier.size(20.dp), tint = quiet) }
-        }
-        SearchBox(query, { query = it }, if (project == null) "Search chats" else "Search this project", Icons.Outlined.Search, Modifier.fillMaxWidth())
-        val shape = RoundedCornerShape(12.dp)
-        Row(
-            Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.background).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                .clickable(role = Role.Button) { swarm.open(null); onOpened() }.heightIn(min = 42.dp).padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-            Text("New chat", style = MaterialTheme.typography.labelLarge)
-        }
+        SearchBox(query, { query = it }, "Search chats", Icons.Outlined.Search, Modifier.fillMaxWidth())
         val synced = state.synced
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             if (query.isBlank()) {
-                if (project == null) {
-                    item(key = "projects") {
-                        Heading("Projects") { IconButton({ adding = true }, Modifier.size(36.dp)) { Icon(Icons.Outlined.Add, "New project", Modifier.size(18.dp), tint = quiet) } }
+                item(key = "new") {
+                    // Lit up while there's a new chat on screen, like the chats below.
+                    val here = screen == Screen.CHAT && state.openId == null && !state.meeting && state.project == null
+                    PlaceRow("New chat", here, { swarm.openProject(null); onScreen(Screen.CHAT) }) {
+                        Box(Modifier.size(22.dp).clip(CircleShape).background(Look.honey), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Add, null, Modifier.size(16.dp), tint = Look.onHoney) }
                     }
-                    state.groups.forEach { group ->
-                        val folded = group.name.isNotEmpty() && group.name.lowercase() in state.settings.foldedGroups
-                        if (group.name.isNotEmpty()) item(key = "group ${group.name.lowercase()}") { GroupRow(group, folded, swarm) }
-                        if (!folded) items(group.projects, key = { it.id }) { ProjectRow(it, state) { swarm.openProject(it.id) } }
-                    }
-                    if (state.projects.isEmpty()) item(key = "no projects") {
-                        Text("Keep a topic's chats, files and instructions together.", Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "New project") { adding = true }.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = quiet)
-                    }
-                } else {
-                    val lead = state.coordinator(project.id)
-                    item(key = "coordinator") {
-                        TeamRow(SwarmController.COORDINATOR, !inSettings && (state.meeting || (lead != null && lead.id == state.openId)), { swarm.openCoordinator(project.id); onOpened() }) {
-                            if (lead?.busy == true) ThreadMark(state.threadState(lead)) else Icon(Icons.Outlined.Hub, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+                item(key = "projects") {
+                    PlaceRow("Projects", screen == Screen.PROJECTS && shown == null, { onScreen(Screen.PROJECTS) }, end = { IconButton({ adding = true }, Modifier.size(38.dp)) { Icon(Icons.Outlined.Add, "New project", Modifier.size(18.dp), tint = quiet) } }) { Icon(Screen.PROJECTS.icon, null, Modifier.size(20.dp), tint = quiet) }
+                }
+                state.groups.forEach { group ->
+                    val folded = group.name.isNotEmpty() && group.name.lowercase() in state.settings.foldedGroups
+                    if (group.name.isNotEmpty()) item(key = "group ${group.name.lowercase()}") { GroupRow(group, folded, swarm) }
+                    if (!folded) group.projects.forEach { project ->
+                        item(key = "project ${project.id}") { ProjectRow(project, state, project.id == shown) { onProject(project.id) } }
+                        if (project.id == within) {
+                            val lead = state.coordinator(project.id)
+                            item(key = "coordinator") {
+                                PlaceRow(SwarmController.COORDINATOR, screen == Screen.CHAT && (state.meeting || (lead != null && lead.id == openId)), { swarm.openCoordinator(project.id); onScreen(Screen.CHAT) }, inside = true) {
+                                    if (lead?.busy == true) ThreadMark(state.threadState(lead)) else Icon(Icons.Outlined.Hub, null, Modifier.size(18.dp), tint = quiet)
+                                }
+                            }
+                            // The rest are on the project's page.
+                            val threads = state.threads(project.id).filter { it.id == openId || state.threadState(it) in setOf(ThreadState.NEEDS_YOU, ThreadState.WORKING, ThreadState.QUEUED) }.take(6)
+                            items(threads, key = { it.id }) { PlaceRow(it.title, it.id == openId, { swarm.open(it.id); onScreen(Screen.CHAT) }, inside = true) { ThreadMark(state.threadState(it)) } }
                         }
                     }
-                    val threads = state.threads(project.id)
-                    if (threads.isNotEmpty()) {
-                        item(key = "threads") { Heading("Threads") }
-                        items(threads, key = { it.id }) { ChatRow(it, it.id == openId, null, synced, emptyList(), swarm, platform, state.threadState(it)) { swarm.open(it.id); onOpened() } }
-                    }
                 }
-                val chats = state.list.filter { !state.onTeam(it) }
-                if (project != null && chats.isEmpty()) {
-                    item(key = "empty") { Text("No chats here yet", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
+                val chats = all.filter { !state.onTeam(it) }
                 byAge(chats).forEach { (age, some) ->
                     item(key = "age $age") { Heading(age) }
                     items(some, key = { it.id }) { chat ->
-                        ChatRow(chat, chat.id == openId, null, synced, state.projects, swarm, platform) { swarm.open(chat.id); onOpened() }
+                        ChatRow(chat, chat.id == openId, null, synced, state.projects, swarm, platform, state.project(chat.projectId)) { swarm.open(chat.id); onScreen(Screen.CHAT) }
                     }
                 }
             } else {
-                if (hits.isEmpty()) item { Text("Nothing found", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (hits.isEmpty()) item { Text("Nothing found", Modifier.padding(12.dp), color = quiet) }
                 items(hits, key = { it.chat.id }) { hit ->
-                    ChatRow(hit.chat, hit.chat.id == openId, hit.snippet, synced, if (state.onTeam(hit.chat)) emptyList() else state.projects, swarm, platform) { swarm.open(hit.chat.id, hit.messageId); onOpened() }
+                    ChatRow(hit.chat, hit.chat.id == openId, hit.snippet, synced, if (state.onTeam(hit.chat)) emptyList() else state.projects, swarm, platform, state.project(hit.chat.projectId)) { swarm.open(hit.chat.id, hit.messageId); onScreen(Screen.CHAT) }
                 }
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp)).background(if (inSettings) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                .clickable(role = Role.Button, onClick = onSettings).heightIn(min = 44.dp).padding(horizontal = 12.dp),
+            Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp)).background(if (screen == Screen.SETTINGS) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .clickable(role = Role.Button) { onScreen(Screen.SETTINGS) }.heightIn(min = 44.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(Icons.Outlined.Settings, null, Modifier.size(20.dp), tint = quiet)
@@ -271,8 +316,7 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
             }
         }
     }
-    if (adding) ProjectDialog(null, state, swarm, platform) { adding = false }
-    if (editing && project != null) ProjectDialog(project, state, swarm, platform) { editing = false }
+    if (adding) NewProject(state, swarm, onMade = onProject) { adding = false }
 }
 
 /** A heading that opens and closes the projects under it. */
@@ -300,36 +344,40 @@ private fun GroupRow(group: ProjectGroup, folded: Boolean, swarm: SwarmControlle
 }
 
 @Composable
-private fun ProjectRow(project: Project, state: SwarmState, onClick: () -> Unit) {
+private fun ProjectRow(project: Project, state: SwarmState, selected: Boolean, onClick: () -> Unit) {
     val busy = state.chats.values.filter { it.projectId == project.id && it.busy }.map(state::threadState)
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        ProjectIcon(project)
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ProjectIcon(project, 26.dp)
         Text(project.name, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         if (busy.isNotEmpty()) ThreadMark(if (ThreadState.NEEDS_YOU in busy) ThreadState.NEEDS_YOU else ThreadState.WORKING)
     }
 }
 
 @Composable
-private fun Heading(text: String, action: @Composable () -> Unit = {}) = Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-    Text(text, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    action()
+private fun Heading(text: String) = Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp).heightIn(min = 32.dp), contentAlignment = Alignment.CenterStart) {
+    Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** Somewhere to go from the sidebar. [inside] is for what belongs to the project above it. */
 @Composable
-private fun TeamRow(title: String, selected: Boolean, onClick: () -> Unit, mark: @Composable () -> Unit) {
+private fun PlaceRow(title: String, selected: Boolean, onClick: () -> Unit, inside: Boolean = false, end: @Composable () -> Unit = {}, mark: @Composable () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-            .clickable(onClick = onClick).padding(12.dp),
+        Modifier.fillMaxWidth().padding(start = if (inside) 26.dp else 0.dp).clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .clickable(role = Role.Button, onClick = onClick).heightIn(min = if (inside) 36.dp else 42.dp).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        mark()
-        Text(title, maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) { mark() }
+        Text(title, Modifier.weight(1f).padding(end = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = if (inside) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.labelLarge)
+        end()
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, mark: ThreadState? = null, onClick: () -> Unit) {
+internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, within: Project? = null, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -344,11 +392,11 @@ private fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, syn
             .clickable(onClick = onClick).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (mark != null) Box(Modifier.padding(end = 10.dp)) { ThreadMark(mark) }
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             if (snippet != null) Text(snippet, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (within != null) Box(Modifier.padding(start = 8.dp)) { ProjectIcon(within, 18.dp) }
         Box {
             IconButton({ menu = true }, Modifier.size(if (platform.isDesktop) 36.dp else 44.dp).alpha(if (dots) 1f else 0f)) { Icon(Icons.Outlined.MoreHoriz, "Options for ${chat.title}", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             DropdownMenu(menu, { menu = false }) {

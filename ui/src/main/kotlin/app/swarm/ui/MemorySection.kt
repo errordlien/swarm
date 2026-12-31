@@ -2,7 +2,6 @@ package app.swarm.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -11,9 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
@@ -93,17 +90,9 @@ internal fun MemorySection(state: SwarmState, swarm: SwarmController, platform: 
 @Composable
 private fun NoteDialog(existing: Note?, swarm: SwarmController, onClose: () -> Unit) {
     var text by remember { mutableStateOf(existing?.text.orEmpty()) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(if (existing == null) "Add a note" else "Change note") },
-        text = {
-            Column {
-                OutlinedTextField(text, { text = it.take(MAX_NOTE) }, Modifier.fillMaxWidth(), placeholder = { Text("I run Unraid at home and prefer short answers.") }, minLines = 3)
-            }
-        },
-        confirmButton = { TextButton({ swarm.saveNote(text, existing?.id); onClose() }, enabled = text.isNotBlank()) { Text("Save") } },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
-    )
+    Popup(if (existing == null) "Add a note" else "Change note", onClose, "Save", text.isNotBlank(), { swarm.saveNote(text, existing?.id); onClose() }, "Cancel", stray = text == existing?.text.orEmpty()) {
+        OutlinedTextField(text, { text = it.take(MAX_NOTE) }, Modifier.fillMaxWidth(), placeholder = { Text("I run Unraid at home and prefer short answers.") }, minLines = 3)
+    }
 }
 
 /** Takes what another assistant remembers: ask it, paste what it says, then pick what to keep. */
@@ -140,51 +129,47 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
         }
     }
     val list = found
-    AlertDialog(
-        onDismissRequest = { if (pasted.isBlank() && list == null) onClose() },
-        title = { Text(if (list == null) "Import memories" else "Choose what to keep") },
-        text = {
-            if (list == null) Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("1. Ask your other assistant what it remembers. This copies the question and opens it, ready for you to paste.")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    memorySources.forEach { (name, address) -> TextButton({ platform.copy(MEMORY_PROMPT); platform.openUrl(address) }) { Text(name) } }
-                    TextButton({ platform.copy(MEMORY_PROMPT) }) { Text("Just copy it") }
+    Popup(
+        if (list == null) "Import memories" else "Choose what to keep", onClose, if (list == null) "Next" else "Keep ${picked.size}",
+        if (list == null) pasted.isNotBlank() && !busy else picked.isNotEmpty() && picked.size <= room,
+        { if (list == null) look { withContext(Dispatchers.Default) { memoriesIn(pasted) } } else { swarm.addNotes(list.filterIndexed { at, _ -> at in picked }); onClose() } },
+        if (list == null) "Cancel" else "Back", { if (list == null) onClose() else found = null }, stray = pasted.isBlank() && list == null, scrolls = list == null,
+    ) {
+        if (list == null) {
+            Text("1. Ask your other assistant what it remembers. This copies the question and opens it, ready for you to paste.")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                memorySources.forEach { (name, address) -> TextButton({ platform.copy(MEMORY_PROMPT); platform.openUrl(address) }) { Text(name) } }
+                TextButton({ platform.copy(MEMORY_PROMPT) }) { Text("Just copy it") }
+            }
+            Text("2. Copy its answer and paste it here.")
+            OutlinedTextField(pasted, { pasted = it }, Modifier.fillMaxWidth().heightIn(max = 220.dp), placeholder = { Text("- I live in Brisbane.\n- I like short answers.") }, minLines = 4)
+            Text("Claude also puts memories in the export from its privacy settings. You can choose that file. If it's over 20 MB, unzip it and choose memories.json.", style = MaterialTheme.typography.bodySmall, color = quiet)
+            TextButton({
+                look {
+                    var all: List<String>? = null
+                    platform.pickFiles { file -> all = all.orEmpty() + withContext(Dispatchers.Default) { memoriesInFile(file.name, file.bytes) } }
+                    all
                 }
-                Text("2. Copy its answer and paste it here.")
-                OutlinedTextField(pasted, { pasted = it }, Modifier.fillMaxWidth().heightIn(max = 220.dp), placeholder = { Text("- I live in Brisbane.\n- I like short answers.") }, minLines = 4)
-                Text("Claude also puts memories in the export from its privacy settings. You can choose that file. If it's over 20 MB, unzip it and choose memories.json.", style = MaterialTheme.typography.bodySmall, color = quiet)
-                TextButton({
-                    look {
-                        var all: List<String>? = null
-                        platform.pickFiles { file -> all = all.orEmpty() + withContext(Dispatchers.Default) { memoriesInFile(file.name, file.bytes) } }
-                        all
-                    }
-                }, enabled = !busy) { Text("Choose a file") }
-                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            } else Column {
-                Text("Every model you chat with will see what you keep.", style = MaterialTheme.typography.bodyMedium, color = quiet)
-                if (cut) Text("That was a lot, so only the first $MAX_FOUND are here.", color = quiet)
-                if (picked.size > room) Text("There's only room for $room more. Untick some first.", color = MaterialTheme.colorScheme.error)
-                Row {
-                    TextButton({ picked = list.indices.toSet() }) { Text("All") }
-                    TextButton({ picked = emptySet() }) { Text("None") }
-                }
-                LazyColumn(Modifier.weight(1f, fill = false)) {
-                    itemsIndexed(list) { at, text ->
-                        if (at == 0 && lookTwice(text)) Text("Check these first. They have an address in them, or may have a password or key.", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleSmall)
-                        else if (at > 0 && lookTwice(list[at - 1]) && !lookTwice(text)) Text("Everything else", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleSmall)
-                        Row(Modifier.fillMaxWidth().toggleable(at in picked, role = Role.Checkbox) { picked = if (it) picked + at else picked - at }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(at in picked, null, Modifier.padding(end = 12.dp))
-                            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        }
+            }, enabled = !busy) { Text("Choose a file") }
+            problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        } else {
+            Text("Every model you chat with will see what you keep.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+            if (cut) Text("That was a lot, so only the first $MAX_FOUND are here.", color = quiet)
+            if (picked.size > room) Text("There's only room for $room more. Untick some first.", color = MaterialTheme.colorScheme.error)
+            Row {
+                TextButton({ picked = list.indices.toSet() }) { Text("All") }
+                TextButton({ picked = emptySet() }) { Text("None") }
+            }
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                itemsIndexed(list) { at, text ->
+                    if (at == 0 && lookTwice(text)) Text("Check these first. They have an address in them, or may have a password or key.", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleSmall)
+                    else if (at > 0 && lookTwice(list[at - 1]) && !lookTwice(text)) Text("Everything else", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().toggleable(at in picked, role = Role.Checkbox) { picked = if (it) picked + at else picked - at }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(at in picked, null, Modifier.padding(end = 12.dp))
+                        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (list == null) TextButton({ look { withContext(Dispatchers.Default) { memoriesIn(pasted) } } }, enabled = pasted.isNotBlank() && !busy) { Text("Next") }
-            else TextButton({ swarm.addNotes(list.filterIndexed { at, _ -> at in picked }); onClose() }, enabled = picked.isNotEmpty() && picked.size <= room) { Text("Keep ${picked.size}") }
-        },
-        dismissButton = { TextButton({ if (list == null) onClose() else found = null }) { Text(if (list == null) "Cancel" else "Back") } },
-    )
+        }
+    }
 }

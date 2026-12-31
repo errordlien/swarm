@@ -5,10 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -167,36 +165,29 @@ private fun SignInDialog(swarm: SwarmController, platform: Platform, onClose: ()
         onClose()
     }
     val home = server
-    AlertDialog(
+    Popup(
+        if (home == null) "Sign in with Matrix" else "Sign in to ${home.name}", ::leave, if (busy) "Waiting…" else if (home == null) "Next" else "Sign in",
+        !busy && if (home == null) address.isNotBlank() else user.isNotBlank() && password.isNotEmpty(), { if (home == null) find() else signIn(home, true) }, "Cancel",
         // A stray tap shouldn't undo a sign-in that's half done.
-        onDismissRequest = { if (!browser) leave() },
-        title = { Text(if (home == null) "Sign in with Matrix" else "Sign in to ${home.name}") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (home == null) {
-                    OutlinedTextField(
-                        address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Matrix ID or homeserver") }, singleLine = true, enabled = !busy,
-                        placeholder = { Text("@you:example.org") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                    )
-                    Text("Swarm uses your account to sync itself. It never reads your chats there.", style = body)
-                } else {
-                    if (home.browser) TextButton({ signIn(home, false) }, enabled = !busy) { Text("Sign in in your browser") }
-                    OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
-                    OutlinedTextField(
-                        password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, enabled = !busy,
-                        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    )
-                }
-                if (browser) Text("Finish signing in in your browser, then come back here.", style = body, color = MaterialTheme.colorScheme.primary)
-                problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
-            }
-        },
-        confirmButton = {
-            if (home == null) TextButton(::find, enabled = !busy && address.isNotBlank()) { Text(if (busy) "Waiting…" else "Next") }
-            else TextButton({ signIn(home, true) }, enabled = !busy && user.isNotBlank() && password.isNotEmpty()) { Text(if (busy) "Waiting…" else "Sign in") }
-        },
-        dismissButton = { TextButton(::leave) { Text("Cancel") } },
-    )
+        stray = !browser && password.isEmpty(),
+    ) {
+        if (home == null) {
+            OutlinedTextField(
+                address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Matrix ID or homeserver") }, singleLine = true, enabled = !busy,
+                placeholder = { Text("@you:example.org") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+            )
+            Text("Swarm uses your account to sync itself. It never reads your chats there.", style = body)
+        } else {
+            if (home.browser) TextButton({ signIn(home, false) }, enabled = !busy) { Text("Sign in in your browser") }
+            OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+            OutlinedTextField(
+                password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, enabled = !busy,
+                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            )
+        }
+        if (browser) Text("Finish signing in in your browser, then come back here.", style = body, color = MaterialTheme.colorScheme.primary)
+        problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
+    }
 }
 
 @Composable
@@ -223,23 +214,15 @@ private fun UnlockDialog(swarm: SwarmController, onClose: () -> Unit) {
             }
         }
     }
-    AlertDialog(
-        onDismissRequest = { if (!checking) onClose() },
-        title = { Text("Recovery key") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("The 48 letters and numbers you saved when you set up encryption in Nectar or Element. If you chose a security phrase in Element, that works too. Swarm uses it once and doesn't keep it.", style = body)
-                OutlinedTextField(
-                    key, { key = it; replaced = false }, Modifier.fillMaxWidth(), label = { Text("Recovery key or phrase") }, enabled = !checking,
-                    visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = { TextButton({ shown = !shown }) { Text(if (shown) "Hide" else "Show") } },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                )
-                problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
-                if (replaced) TextButton({ unlock(true) }, enabled = !checking) { Text("Start over", color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = { TextButton({ unlock(false) }, enabled = !checking && key.isNotBlank()) { Text(if (checking) "Checking…" else "Unlock") } },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
-    )
+    Popup("Recovery key", { if (!checking) onClose() }, if (checking) "Checking…" else "Unlock", !checking && key.isNotBlank(), { unlock(false) }, "Cancel", stray = key.isEmpty()) {
+        Text("The 48 letters and numbers you saved when you set up encryption in Nectar or Element. If you chose a security phrase in Element, that works too. Swarm uses it once and doesn't keep it.", style = body)
+        OutlinedTextField(
+            key, { key = it; replaced = false }, Modifier.fillMaxWidth(), label = { Text("Recovery key or phrase") }, enabled = !checking,
+            visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { TextButton({ shown = !shown }) { Text(if (shown) "Hide" else "Show") } },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        )
+        problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
+        if (replaced) TextButton({ unlock(true) }, enabled = !checking) { Text("Start over", color = MaterialTheme.colorScheme.error) }
+    }
 }

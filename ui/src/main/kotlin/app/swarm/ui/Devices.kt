@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Devices
@@ -106,22 +104,16 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
 @Composable
 private fun LinkDialog(code: String?, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
     var typed by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Link a device") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Scan this with your phone's camera, with Swarm installed there. It works once, for ten minutes. Anyone who has it can read your chats and use this device's models, so don't share it.")
-                if (code == null) CircularProgressIndicator() else {
-                    QrCode(code)
-                    TextButton({ platform.copy(code) }) { Text("Copy the code instead") }
-                }
-                OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), label = { Text("Or paste the other device's code") }, singleLine = true)
+    Popup("Link a device", onClose, "Use pasted code", typed.isNotBlank(), { if (swarm.offered(typed)) onClose() }) {
+        Text("Scan this with your phone's camera, with Swarm installed there. It works once, for ten minutes. Anyone who has it can read your chats and use this device's models, so don't share it.")
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (code == null) CircularProgressIndicator() else {
+            QrCode(code)
+            TextButton({ platform.copy(code) }) { Text("Copy the code instead") }
             }
-        },
-        confirmButton = { TextButton({ if (swarm.offered(typed)) onClose() }, enabled = typed.isNotBlank()) { Text("Use pasted code") } },
-        dismissButton = { TextButton(onClose) { Text("Close") } },
-    )
+        }
+        OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), label = { Text("Or paste the other device's code") }, singleLine = true)
+    }
 }
 
 @Composable

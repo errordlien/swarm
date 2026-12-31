@@ -38,7 +38,6 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -217,6 +216,9 @@ private fun ModelsPage(state: SwarmState, swarm: SwarmController) {
     FilledTonalButton({ adding = true }) { Text("Add a provider") }
     Text("Pictures", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
     Panel { Box(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) { ImageModelRow(state, swarm) } }
+    Text("Threads", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
+    Text("In a project, the coordinator splits big jobs into threads that work side by side.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    ThreadLimit(state, swarm)
     if (adding) ProviderDialog(null, false, swarm) { adding = false }
     editing?.let { ProviderDialog(it, it.id in state.withKey, swarm) { editing = null } }
 }
@@ -333,55 +335,49 @@ private fun ProviderDialog(existing: Provider?, hasKey: Boolean, swarm: SwarmCon
     var unlisted by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     val url = normaliseBaseUrl(address)
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(if (existing == null) "Add a provider" else existing.name) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (existing == null) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        providerPresets.forEach { preset ->
-                            AssistChip({ name = preset.name; address = preset.baseUrl; unlisted = false; hint = preset.hint; problem = null }, { Text(preset.name) })
-                        }
-                    }
-                }
-                hint?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-                OutlinedTextField(
-                    address, { address = it; unlisted = false }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
-                    placeholder = { Text("192.168.1.20:11434") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                )
-                if (url == null && address.isNotBlank()) Text("Type an address like 192.168.1.20:11434 or https://example.com/v1, with no key or question mark in it.", style = MaterialTheme.typography.bodyMedium)
-                val sameAddress = url == existing?.baseUrl
-                OutlinedTextField(
-                    key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(if (hasKey && sameAddress) "API key (saved, type to replace)" else "API key (if it needs one)") },
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                )
-                if (hasKey && !sameAddress) Text("The address changed, so the saved key won't be used. Enter it again if this address needs one.", style = MaterialTheme.typography.bodyMedium)
-                if (url != null && isExposed(url)) Text("This address isn't encrypted. Your chats and key could be read on the way. Use https if you can.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-                if (existing != null) TextButton({ swarm.removeProvider(existing.id); onClose() }) { Text("Remove provider", color = MaterialTheme.colorScheme.error) }
+    fun save() {
+        checking = true
+        problem = null
+        scope.launch {
+            try {
+                val provider = Provider(existing?.id ?: app.swarm.core.newId(), name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }, url!!)
+                swarm.saveProvider(provider, key.ifBlank { null }, unlisted)
+                onClose()
+            } catch (e: ChatException) {
+                problem = e.message
+                unlisted = e is NoModelListException
+            } finally {
+                checking = false
             }
-        },
-        confirmButton = {
-            TextButton(enabled = !checking && url != null, onClick = {
-                checking = true
-                problem = null
-                scope.launch {
-                    try {
-                        val provider = Provider(existing?.id ?: app.swarm.core.newId(), name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }, url!!)
-                        swarm.saveProvider(provider, key.ifBlank { null }, unlisted)
-                        onClose()
-                    } catch (e: ChatException) {
-                        problem = e.message
-                        unlisted = e is NoModelListException
-                    } finally {
-                        checking = false
-                    }
+        }
+    }
+    Popup(
+        if (existing == null) "Add a provider" else existing.name, onClose, if (checking) "Checking…" else if (unlisted) "Save anyway" else "Check and save", !checking && url != null, ::save, "Cancel",
+        stray = address == existing?.baseUrl.orEmpty() && key.isEmpty(),
+    ) {
+        if (existing == null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                providerPresets.forEach { preset ->
+                    AssistChip({ name = preset.name; address = preset.baseUrl; unlisted = false; hint = preset.hint; problem = null }, { Text(preset.name) })
                 }
-            }) { Text(if (checking) "Checking…" else if (unlisted) "Save anyway" else "Check and save") }
-        },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
-    )
+            }
+        }
+        hint?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
+        OutlinedTextField(
+            address, { address = it; unlisted = false }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
+            placeholder = { Text("192.168.1.20:11434") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+        )
+        if (url == null && address.isNotBlank()) Text("Type an address like 192.168.1.20:11434 or https://example.com/v1, with no key or question mark in it.", style = MaterialTheme.typography.bodyMedium)
+        val sameAddress = url == existing?.baseUrl
+        OutlinedTextField(
+            key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(if (hasKey && sameAddress) "API key (saved, type to replace)" else "API key (if it needs one)") },
+            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        )
+        if (hasKey && !sameAddress) Text("The address changed, so the saved key won't be used. Enter it again if this address needs one.", style = MaterialTheme.typography.bodyMedium)
+        if (url != null && isExposed(url)) Text("This address isn't encrypted. Your chats and key could be read on the way. Use https if you can.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        if (existing != null) TextButton({ swarm.removeProvider(existing.id); onClose() }) { Text("Remove provider", color = MaterialTheme.colorScheme.error) }
+    }
 }

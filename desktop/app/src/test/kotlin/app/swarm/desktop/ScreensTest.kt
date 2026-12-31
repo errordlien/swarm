@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
@@ -48,10 +49,15 @@ import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
 import app.swarm.ui.ImportDialog
+import app.swarm.ui.ModelPicker
 import app.swarm.ui.NetworkFolderDialog
+import app.swarm.ui.NewProject
 import app.swarm.ui.OpenArtifact
-import app.swarm.ui.ProjectDialog
+import app.swarm.ui.ProjectList
+import app.swarm.ui.ProjectScreen
 import app.swarm.ui.SearchBox
+import app.swarm.ui.ServerDialog
+import app.swarm.ui.ServerPicker
 import app.swarm.ui.SettingsPage
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
@@ -169,6 +175,13 @@ class ScreensTest {
         draw("settings-tools-phone", 400, 860, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)
         draw("tools-wide", 1180, 900, dark = true, open = "work")
         draw("tools-phone", 400, 860, dark = false, open = "work")
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        val state = runBlocking { swarm.state.first { it.loaded } }
+        draw("pick-model-wide", 1000, 700, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}) {} } }
+        draw("pick-model-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}) {} } }
+        draw("add-tools-wide", 1000, 700, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ServerPicker(state, swarm, DesktopPlatform()) {} } }
+        draw("add-tools-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ServerPicker(state, swarm, DesktopPlatform()) {} } }
+        draw("add-server-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ServerDialog(null, null, state, swarm, DesktopPlatform()) {} } }
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
     }
 
@@ -207,7 +220,8 @@ class ScreensTest {
         ChatStore(folder.root).saveSettings(settings)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default), places = FolderPlaces({ LocalFiles(File(it)) }, network = true))
         val state = SwarmState(loaded = true, settings = settings, reached = mapOf(pc.id to false))
-        draw("project-phone", 400, 900, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(project, state, swarm, DesktopPlatform()) {} } }
+        draw("project-files-phone", 400, 900, dark = true, open = null) { ProjectScreen(project, state, swarm, DesktopPlatform(), mutableMapOf(), 1, {}, {}) {} }
+        draw("project-files-wide", 1000, 860, dark = false, open = null) { ProjectScreen(project, state, swarm, DesktopPlatform(), mutableMapOf(), 1, {}, {}) {} }
         draw("network-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NetworkFolderDialog(FolderKind.SFTP, null, swarm, {}) {} } }
         draw("cloud-folder-phone", 400, 900, dark = false, open = null) { Box(Modifier.fillMaxSize()) { CloudFolderDialog(FolderKind.GOOGLE_DRIVE, null, swarm, DesktopPlatform(), {}) {} } }
     }
@@ -225,7 +239,13 @@ class ScreensTest {
         val scope = CoroutineScope(Dispatchers.Default)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
-        draw("project-dialog", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ProjectDialog(garden, SwarmState(loaded = true), swarm, DesktopPlatform()) {} } }
+        val state = swarm.state.value
+        draw("project-new-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { NewProject(state, swarm, {}) {} } }
+        draw("project-new-wide", 1000, 760, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NewProject(state, swarm, {}) {} } }
+        draw("project-list-wide", 1000, 760, dark = true, open = null) { ProjectList(state, swarm, null) {} }
+        draw("project-list-phone", 400, 860, dark = false, open = null) { ProjectList(state, swarm, {}) {} }
+        draw("project-settings-phone", 400, 1500, dark = true, open = null) { ProjectScreen(garden, state, swarm, DesktopPlatform(), mutableMapOf(), 2, {}, {}) {} }
+        draw("project-settings-wide", 1000, 1200, dark = false, open = null) { ProjectScreen(garden, state, swarm, DesktopPlatform(), mutableMapOf(), 2, {}, {}) {} }
         draw("project-icons", 400, 560, dark = false, open = null) { IconPicker(garden) {} }
         scope.cancel()
     }
@@ -252,6 +272,11 @@ class ScreensTest {
         draw("coordinator-wide", 1180, 900, dark = true, open = lead, before = { it.openProject(project.id); it.open(lead) })
         draw("coordinator-phone", 400, 860, dark = false, open = lead)
         draw("thread-phone", 400, 860, dark = true, open = "thread-000000000001")
+        for (dark in listOf(true, false)) for (wide in listOf(true, false)) draw("project-page-${if (wide) "wide" else "phone"}-${if (dark) "dark" else "light"}", if (wide) 1000 else 400, 900, dark, open = null) {
+            val swarm = remember { SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default)) }
+            val state = swarm.state.collectAsState().value
+            state.project(project.id)?.let { ProjectScreen(it, state, swarm, DesktopPlatform(), mutableMapOf(), 0, {}, {}) {} }
+        }
         draw("meet-coordinator", 400, 860, dark = true, open = null, before = { it.deleteProject(project.id); it.saveProject(Project(id = "new", name = "Shed")); it.openCoordinator("new") })
     }
 
