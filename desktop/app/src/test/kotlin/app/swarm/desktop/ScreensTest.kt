@@ -55,6 +55,7 @@ import app.swarm.ui.CloudFolderDialog
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
+import app.swarm.ui.ImageModelDialog
 import app.swarm.ui.ImportDialog
 import app.swarm.ui.ModelPicker
 import app.swarm.ui.NetworkFolderDialog
@@ -334,6 +335,16 @@ class ScreensTest {
         val emoji = listOf("🐶" to "Dog", "☂️" to "Umbrella", "🔧" to "Spanner", "💡" to "Light Bulb", "👍" to "Thumbs Up", "🚲" to "Bicycle", "⚓" to "Anchor").map { CheckEmoji(it.first, it.second) }
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         draw("emoji-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { DeviceCheckDialog(DeviceCheck("1", DeviceCheck.Step.COMPARE, "Nectar on Pixel", emoji), null, swarm) } }
+    }
+
+    @Test fun `draws picking an image model`() {
+        // Nothing answers at these, so it goes by what they had last time.
+        val providers = listOf(Provider("1", "OpenAI", "http://127.0.0.1:1/v1"), Provider("2", "My PC", "http://127.0.0.1:1/v1"))
+        val settings = Settings(providers = providers, models = mapOf("1" to listOf("gpt-5.5", "gpt-image-2.5", "gpt-image-2.6-flare"), "2" to listOf("my-painter", "qwen3")))
+        ChatStore(folder.root).saveSettings(settings)
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        runBlocking { swarm.state.first { it.loaded } }
+        draw("image-model-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ImageModelDialog(SwarmState(settings = settings), swarm) {} } }
     }
 
     @Test fun `draws importing memories`() {

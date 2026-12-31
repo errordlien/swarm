@@ -70,9 +70,10 @@ that changes something.
   requests need nothing set up. With GitHub added in Settings, private ones work
   too, and the model can post its review, asking you first. Changes to files show
   side by side, also before you allow one.
-- **Pictures**: pick an image model in Settings, such as OpenAI's or OpenRouter's,
-  or one on your own machine that speaks OpenAI's images API. Any chat model can
-  then make pictures and change ones in the chat.
+- **Pictures**: any chat model can make pictures and change ones in the chat, with
+  an image model such as OpenAI's or OpenRouter's, or one on your own machine that
+  speaks OpenAI's images API. If your providers have just one, Swarm uses it.
+  Otherwise pick it from the list in Settings.
 - **Documents**: attach a PDF, Word, Excel or PowerPoint file (not the older .doc,
   .xls and .ppt) to a chat or project. Swarm reads the words on your device and
   sends those to the model, not the file. A scanned PDF goes as pictures of its

@@ -357,8 +357,10 @@ data class Settings(
     val serverTools: Boolean = true,
     /** Whether code may run on this device when no server does it. Only for this device. */
     val localCode: Boolean = true,
-    /** Makes pictures, for any chat model. Null for none. Every picture costs something, so the person picks it, on each device. */
+    /** Makes pictures, for any chat model. Every picture costs something, so the person picks it, on each device. Null until they do: see [pictureModel]. */
     val imageModel: ModelRef? = null,
+    /** They turned pictures off, so none is picked for them. */
+    val noImages: Boolean = false,
     /** The person's other devices. */
     val devices: List<Device> = emptyList(),
     /** What the others call this one. Blank until it's changed from the usual name. */
