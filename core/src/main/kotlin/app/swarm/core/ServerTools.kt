@@ -1,7 +1,9 @@
 package app.swarm.core
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -14,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
+import java.io.IOException
 import java.net.InetAddress
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -23,15 +26,30 @@ import java.util.concurrent.TimeUnit
 class Helper(val address: String, val sign: suspend (Request.Builder) -> Unit)
 
 /** What the person's Honeycomb does for models. Its admin turns these on. */
-data class Offers(val code: Boolean = false, val search: Boolean = false)
+data class Offers(
+    val code: Boolean = false, val search: Boolean = false,
+    /** Whether code there has what's needed to work on documents, and folders that last from one run to the next. */
+    val office: Boolean = false,
+)
 
-internal class ServerTools(http: OkHttpClient, private val helper: suspend () -> Helper?, private val now: () -> Long = System::currentTimeMillis, private val changed: (Offers) -> Unit = {}) {
+/**
+ * For working on documents the way Claude does, a step at a time in one folder
+ * on the server, which goes by [session]. Files can also come from [folders],
+ * and [seen] is told which version of one that was.
+ */
+internal class Workshop(val session: String, val folders: Spots?, val seen: MutableMap<String, String>)
+
+internal class ServerTools(http: OkHttpClient, private val helper: suspend () -> Helper?, private val now: () -> Long = System::currentTimeMillis, private val onChange: (Offers) -> Unit = {}) {
     // It says something every ten seconds while code runs, so silence means it's gone.
     private val http = http.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).stayPut().build()
     private val quick = this.http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build()
     private val turn = Mutex()
     /** The last answer, where it came from, and until when it counts. */
     private var known: Triple<String, Offers, Long>? = null
+
+    /** Something went wrong there since this was last asked, so what it offers may be different now. */
+    @Volatile private var doubted = false
+    fun wentWrong(): Boolean = doubted.also { doubted = false }
 
     /** What's on there now, or was a few minutes ago unless it has to be [fresh]. Nothing if it can't be reached. */
     suspend fun offers(fresh: Boolean = false): Offers = turn.withLock {
@@ -41,22 +59,31 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         val offers = if (helper == null) Offers() else try {
             quick.fetch(Request.Builder().url("${helper.address}/info").build(), WHO) { response ->
                 val body = if (response.isSuccessful) parse(response.source(100_000).readUtf8()) as? JsonObject else null
-                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1") else Offers()
+                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1") else Offers()
             }
         } catch (_: ChatException) {
             null
         }
         // One that didn't answer is asked again soon.
         known = Triple(helper?.address.orEmpty(), offers ?: Offers(), now() + if (offers == null) 60_000 else 600_000)
-        changed(offers ?: Offers())
+        onChange(offers ?: Offers())
         offers ?: Offers()
+    }
+
+    /** Asks again next time, and until then takes it that nothing's there if it didn't even answer. */
+    private suspend fun doubt(helper: Helper, answered: Boolean) = turn.withLock {
+        doubted = true
+        known = if (answered) null else Triple(helper.address, Offers(), now() + 60_000)
+        if (!answered) onChange(Offers())
     }
 
     private suspend fun ask(path: String, change: Request.Builder.() -> Unit = {}): JsonObject {
         val helper = helper() ?: throw ChatException("Sign in with Matrix in Settings first, so Swarm can reach your Honeycomb.")
         val request = Request.Builder().url("${helper.address}/$path".toHttpUrl()).apply(change)
         helper.sign(request)
-        return http.fetch(request.build(), WHO) { response ->
+        var answered = false
+        return try { http.fetch(request.build(), WHO) { response ->
+            answered = true
             val body = try {
                 parse(response.source(MAX_ANSWER).readUtf8()) as? JsonObject
             } catch (e: OutOfMemoryError) {
@@ -69,20 +96,27 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
                 !response.isSuccessful || body == null -> throw ChatException("Your Honeycomb didn't manage that (error ${response.code}).")
                 else -> body
             }
+        } } catch (e: ChatException) {
+            doubt(helper, answered)
+            throw e
         }
     }
 
-    /** Runs code there. The files it needs go with it, and what it makes comes back. Nothing stays. */
-    fun codeTool(files: ChatFiles): Tool = codeTool(
+    /** Runs code there. The files it needs go with it, and what it makes comes back. Nothing stays, except in a [workshop]. */
+    fun codeTool(files: ChatFiles, workshop: Workshop? = null): Tool = codeTool(
         files, "Python has pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, openpyxl, python-docx, python-pptx, pypdf, reportlab and Pillow. There's no internet, and nothing can be installed.",
-        listOf("python", "javascript", "bash"),
-    ) { language, code, seconds, sent ->
-        val answer = ask("sandbox/run") { post(JobBody(language, code, seconds, sent)) }
-        val made = answer.list("files").filterIsInstance<JsonObject>().mapNotNull { file ->
-            val name = file.text("name") ?: return@mapNotNull null
-            try { name to Base64.getDecoder().decode(file.text("data").orEmpty()) } catch (_: IllegalArgumentException) { null }
+        listOf("python", "javascript", "bash"), workshop,
+    ) { language, code, seconds, sent, look ->
+        val answer = ask("sandbox/run") { post(JobBody(language, code, seconds, sent, workshop?.session, look)) }
+        fun files(name: String) = answer.list(name).filterIsInstance<JsonObject>().mapNotNull { file ->
+            val typed = file.text("name") ?: return@mapNotNull null
+            try { typed to Base64.getDecoder().decode(file.text("data").orEmpty()) } catch (_: IllegalArgumentException) { null }
         }
-        Ran(answer.text("output").orEmpty(), answer.text("exitCode")?.toIntOrNull() ?: 0, answer.text("timedOut") == "true", made, answer.list("leftOut").mapNotNull { (it as? JsonPrimitive)?.content })
+        fun names(name: String) = answer.list(name).mapNotNull { (it as? JsonPrimitive)?.content }
+        Ran(
+            answer.text("output").orEmpty(), answer.text("exitCode")?.toIntOrNull() ?: 0, answer.text("timedOut") == "true", files("files"), names("leftOut"),
+            files("looks"), names("notShown"), answer.text("fresh") == "true", answer.text("kept") == "true",
+        )
     }
 
     /** Looks something up, and remembers in [found] which pages came back. */
@@ -112,11 +146,13 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     }
 
     /** Written straight to the connection, because files as text in memory several times over are more than a phone has. */
-    private class JobBody(private val language: String, private val code: String, private val seconds: Int, private val files: Map<String, ByteArray>) : RequestBody() {
+    private class JobBody(private val language: String, private val code: String, private val seconds: Int, private val files: Map<String, ByteArray>, private val session: String?, private val look: List<String>) : RequestBody() {
         override fun contentType() = "application/json".toMediaType()
         override fun writeTo(sink: BufferedSink) {
             fun text(value: String) = JsonPrimitive(value).toString()
-            sink.writeUtf8("{\"language\":${text(language)},\"code\":${text(code)},\"seconds\":$seconds,\"files\":[")
+            sink.writeUtf8("{\"language\":${text(language)},\"code\":${text(code)},\"seconds\":$seconds,")
+            if (session != null) sink.writeUtf8("\"session\":${text(session)},\"look\":${JsonArray(look.map(::JsonPrimitive))},")
+            sink.writeUtf8("\"files\":[")
             files.entries.forEachIndexed { i, (name, bytes) ->
                 sink.writeUtf8("${if (i > 0) "," else ""}{\"name\":${text(name)},\"data\":\"")
                 for (at in bytes.indices step PIECE) sink.write(Base64.getEncoder().encode(bytes.copyOfRange(at, minOf(at + PIECE, bytes.size))))
@@ -130,7 +166,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         const val CODE = "run_code"
         const val SEARCH = "web_search"
         private const val WHO = "Your Honeycomb"
-        private const val MAX_ANSWER = 48L * 1024 * 1024
+        private const val MAX_ANSWER = 64L * 1024 * 1024
         /** Divides by three, so the pieces join up as base64. */
         private const val PIECE = 48 * 1024
         private const val SEARCH_SCHEMA = """{"type":"object","properties":{
@@ -142,42 +178,105 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
 }
 
 /** For running code wherever [run] does that. [about] says what's there. */
-internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, run: suspend (language: String, code: String, seconds: Int, files: Map<String, ByteArray>) -> Ran): Tool = Tool(
+internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, workshop: Workshop? = null, run: suspend (language: String, code: String, seconds: Int, files: Map<String, ByteArray>, look: List<String>) -> Ran): Tool = Tool(
     ServerTools.CODE, "Run code",
     "Runs ${languages.dropLast(1).joinToString().replace("python", "Python").replace("javascript", "JavaScript")} or ${languages.last().replace("javascript", "JavaScript").replace("bash", "shell")} code in a sandbox and returns what it prints. Use it for calculations, working with data, making charts and pictures, converting files, and checking code before you hand it over. " +
-        "$about Files the person attached, or that tools made, can be used by naming them in files; they're then in the current folder. Anything the code saves there goes into the chat for the person, so only save what they should get. " +
+        if (workshop != null) "$about\n$OFFICE" + (if (workshop.folders != null) FROM_FOLDERS else "") else "$about Files the person attached, or that tools made, can be used by naming them in files; they're then in the current folder. Anything the code saves there goes into the chat for the person, so only save what they should get. " +
         "Each run starts afresh: variables are gone, and files from an earlier run have to be named again.",
-    parse(CODE_SCHEMA.replace("LANGUAGES", languages.joinToString(",") { "\"$it\"" })) as JsonObject, asks = false, extra = true,
+    parse(CODE_SCHEMA.replace("LANGUAGES", languages.joinToString(",") { "\"$it\"" }).replace("LOOK", if (workshop != null) LOOK_SCHEMA else "")) as JsonObject, asks = false, extra = true,
 ) { args ->
     val code = args.text("code")?.takeIf { it.isNotBlank() } ?: return@Tool ToolResult("There was no code to run.", failed = true)
     val language = args.text("language")?.lowercase()?.let { ALIASES[it] ?: it } ?: "python"
     val sent = linkedMapOf<String, ByteArray>()
-    for (name in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
+    for (typed in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
+        // Where it is there, as some models write it.
+        val name = if (workshop != null) typed.removePrefix("/work/") else typed
+        val spot = workshop?.folders?.takeIf { files.find(name) == null || '/' in name || '\\' in name }?.orNull(name)
+        if (spot != null) {
+            val content = spot.mount.files.read(spot.path, MAX_SENT)
+            val short = spot.path.substringAfterLast('/').substringAfterLast('\\')
+            if (short in sent) return@Tool ToolResult("Two of those files are called \"$short\". Use them in separate runs, and rename one in between.", failed = true)
+            workshop.seen[spot.id] = content.version
+            sent[short] = content.bytes
+            continue
+        }
         val file = files.find(name) ?: return@Tool ToolResult("There's no file called \"$name\" in this chat. It has: ${files.list().joinToString { it.name }.ifEmpty { "none" }}.", failed = true)
         sent[file.name] = files.bytes(file.name) ?: return@Tool ToolResult("\"$name\" isn't on this device.", failed = true)
     }
     if (sent.values.sumOf { it.size.toLong() } > MAX_SENT) return@Tool ToolResult("Those files are over 24 MB together, which is more than the sandbox takes.", failed = true)
     val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, 300) ?: 60
-    val ran = run(language, code, seconds, sent)
+    val look = args.list("look").mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.take(MAX_LOOKS).takeIf { workshop != null }.orEmpty()
+    val ran = try { run(language, code, seconds, sent, look) } catch (e: ChatException) {
+        if (workshop == null) throw e
+        throw ChatException("${e.message} If you now have tools called open_document and edit_document, use those for documents. They work without the sandbox, and don't know what was in its folder.", e)
+    }
     val left = ran.left.toMutableList()
     val made = ran.files.mapNotNull { (typed, bytes) ->
         val name = madeName(typed)
         if (bytes.size > SwarmController.MAX_FILE) { left += name; null } else MadeFile(name, mimeOf(name), bytes)
     }
+    val looks = ran.looks.mapNotNull { (name, bytes) -> SwarmController.imageType(bytes)?.let { Look(visible(name), it, bytes) } }
+    val unseen = ran.unseen + ran.looks.map { it.first }.filter { name -> looks.none { it.name == visible(name) } }
     ToolResult(
         listOfNotNull(
+            "[The folder was empty when this began, apart from files named in this call.]".takeIf { workshop != null && ran.fresh },
             ran.output.trimEnd().ifEmpty { "[It printed nothing.]" },
             if (ran.late) "[Stopped: it was still running after $seconds seconds.]" else if (ran.exit != 0) "[It ended with error code ${ran.exit}.]" else null,
             made.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[The person now has: ", postfix = "]") { it.name },
             left.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[Too big or too many to keep: ", postfix = "]"),
+            looks.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[To look at: ", postfix = "]") { it.name },
+            unseen.takeIf { it.isNotEmpty() }?.joinToString(prefix = "[Not there, not a picture, or too much to show: ", postfix = "]") { visible(it) },
+            "[The folder has got too big to keep (24 MB packed), so the next run starts with an empty one.]".takeIf { workshop != null && !ran.kept },
         ).joinToString("\n\n"),
-        failed = ran.exit != 0 || ran.late, files = made,
+        failed = ran.exit != 0 || ran.late, files = made, looks = looks,
     )
+}
+
+/** How Claude goes about it. The instructions themselves are on the server, as Anthropic publishes them. */
+private const val OFFICE = """Also use it for everything to do with Word, Excel, PowerPoint and PDF files: reading them closely, changing them and making them.
+The current folder, /work, is kept from one run to the next in this chat, until two hours after the last. Variables and /tmp are not. Files the person attached, or that tools made (pictures from make_image too), are put there when you name them in files. Once is enough. The person gets what you save in /work/outputs, and nothing else, so put finished files there.
+Before you work on such a file, read the instructions for its kind, one at a time and with nothing else in the run, and then follow them: cat /skills/docx/SKILL.md for Word, /skills/pptx/SKILL.md for PowerPoint, /skills/xlsx/SKILL.md for Excel, /skills/pdf/SKILL.md for PDF. Script paths in them start from that folder. What they need is installed. Where they say to view or read images, name the pictures in look: you're shown them after the run. Look at the finished pages this way before you say something is done, and fix what's wrong.
+To change a file the person has, change that file and leave the rest of it as it was. Don't make it again. To put another picture in, swap the picture inside the file, and mind its proportions."""
+private const val FROM_FOLDERS = "\nFiles in linked folders can be named in files too, by their path. To put a finished file in a folder, or back where it was, use save_to_folder afterwards."
+private const val LOOK_SCHEMA = """
+"look":{"type":"array","items":{"type":"string"},"description":"Pictures in the folder to show you once the code has run, like page-*.jpg. PNG or JPEG, at most 20. Optional."},"""
+private const val MAX_LOOKS = 20
+/** Puts a file from the chat into a linked folder, or over the one there. The chat keeps what was there, stored by [keep]. */
+internal fun saveTool(files: ChatFiles, folders: Spots, seen: MutableMap<String, String>, keep: (MadeFile) -> Attachment): Tool = Tool(
+    "save_to_folder", "Save a file in a folder",
+    "Puts a file from this chat into a linked folder, or replaces the one that's there. The chat keeps the one it replaces. Use it when the person wanted a file in a folder changed, or something new put in one.",
+    schema(Triple("file_name", "string", "Name of the file in this chat"), Triple("path", "string", if (folders.named) "Where it goes, starting with the folder's name and ending in the file's" else "Where it goes in the working folder, ending in the file's name")),
+    extra = true, covers = { folders.orNull(it.text("path"))?.mount?.key.orEmpty() }, about = { if (folders.named) folders.orNull(it.text("path"))?.mount?.where else null },
+) { args ->
+    try {
+        val typed = args.text("file_name") ?: throw ChatException("\"file_name\" is missing.")
+        val bytes = files.bytes(typed) ?: throw ChatException("There's no file called \"$typed\" in this chat. It has: ${files.list().joinToString { it.name }.ifEmpty { "none" }}.")
+        val spot = folders.of(args.text("path")?.takeIf { it.isNotBlank() } ?: throw ChatException("\"path\" is missing."))
+        if (spot.mount.readOnly) throw ChatException("\"${spot.mount.name}\" is linked for reading only, so nothing in it can be changed. The person can save the file from the chat.")
+        val short = spot.path.substringAfterLast('/').substringAfterLast('\\')
+        if (short.isEmpty()) throw ChatException("\"${spot.shown}\" is a folder. End the path with a name for the file.")
+        val now = spot.mount.files.version(spot.path)
+        seen[spot.id]?.let { if (it != now) { seen -= spot.id; throw ChatException("\"${spot.shown}\" has changed since you got it. Use run_code to get it again, with its path in files, and redo your change.") } }
+        val old = if (now == null) null else {
+            val there = spot.mount.files.read(spot.path, SwarmController.MAX_FILE.toLong())
+            if (there.version != now) throw ChangedException(spot.shown)
+            val ending = short.substringAfterLast('.', "")
+            val name = (if (ending.isEmpty()) short else short.dropLast(ending.length + 1)) + " (before)" + if (ending.isEmpty()) "" else ".$ending"
+            // Before it's gone.
+            withContext(Dispatchers.IO) { keep(MadeFile(name, mimeOf(short), there.bytes)) }
+        }
+        seen[spot.id] = spot.mount.files.write(spot.path, bytes, now)
+        ToolResult(if (old == null) "Saved as ${spot.shown}." else "Replaced ${spot.shown}. The person can get the one before from the chat.", kept = listOfNotNull(old))
+    } catch (e: ChatException) {
+        ToolResult(e.message!!, failed = true)
+    } catch (e: IOException) {
+        ToolResult("That didn't work: ${e.message ?: e::class.simpleName}", failed = true)
+    }
 }
 
 private const val MAX_SENT = 24L * 1024 * 1024
 private val ALIASES = mapOf("py" to "python", "python3" to "python", "js" to "javascript", "node" to "javascript", "sh" to "bash", "shell" to "bash")
-private const val CODE_SCHEMA = """{"type":"object","properties":{
+private const val CODE_SCHEMA = """{"type":"object","properties":{LOOK
 "code":{"type":"string","description":"What to run. In Python, the value of the last line is shown too, and plt.show() saves the chart."},
 "language":{"type":"string","enum":[LANGUAGES]},
 "files":{"type":"array","items":{"type":"string"},"description":"Names of files in this chat that the code needs. Optional."},

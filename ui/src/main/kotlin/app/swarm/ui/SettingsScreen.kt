@@ -235,7 +235,7 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val line = MaterialTheme.colorScheme.outlineVariant
     if (platform.isDesktop) Text("To let one work with files and run commands on this PC, press + beside the message box and pick a folder.", style = MaterialTheme.typography.bodyMedium, color = quiet)
-    val offers = listOfNotNull("run code".takeIf { state.offers.code }, "search the web".takeIf { state.offers.search }).joinToString(" and ")
+    val offers = listOfNotNull((if (state.offers.office) "run code and work on documents" else "run code").takeIf { state.offers.code }, "search the web".takeIf { state.offers.search }).joinToString(if (state.offers.office) ", and " else " and ")
     Panel {
         SwitchRow("Read web pages", state.settings.webPages, "Asks first for each site, unless a search found it.", swarm::allowWebPages)
         if (offers.isNotEmpty()) {
@@ -243,7 +243,7 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
             SwitchRow(
                 "Use your Honeycomb to $offers", state.settings.serverTools,
                 listOfNotNull(
-                    "Code, and the files it works on, are sent there without the encryption your saved chats have, and deleted afterwards.".takeIf { state.offers.code },
+                    "Code, and the files it works on, are sent there without the encryption your saved chats have, and deleted ${if (state.offers.office) "within two hours of the last use" else "afterwards"}.".takeIf { state.offers.code },
                     "Searches go through it to several search engines.".takeIf { state.offers.search },
                 ).joinToString(" "),
                 swarm::useServerTools,

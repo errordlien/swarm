@@ -38,6 +38,9 @@ class NoModelListException : ChatException("Something answered, but it didn't li
 /** The provider turned the tools down. When [certain], the model has none at all. */
 class NoToolsException(message: String, val certain: Boolean) : ChatException(message)
 
+/** The model can't be shown pictures, or not these. When [certain], it never can. */
+class NoPicturesException(message: String, val certain: Boolean) : ChatException(message)
+
 /** The model takes nothing but questions and answers, so what it's told ahead has to go in the first question. */
 class NoSystemException(message: String) : ChatException(message)
 
@@ -89,7 +92,8 @@ class ChatClient(
         return events.distinctBy { it.first }.sortedBy { it.first.lowercase() }
     }
 
-    fun chat(provider: Provider, key: String?, model: String, messages: List<JsonObject>, tools: List<JsonObject> = emptyList()): Flow<ChatEvent> {
+    /** [withLooks] says some of the pictures are from tools, which it can do without. */
+    fun chat(provider: Provider, key: String?, model: String, messages: List<JsonObject>, tools: List<JsonObject> = emptyList(), withLooks: Boolean = false): Flow<ChatEvent> {
         val body = buildJsonObject {
             put("model", model)
             put("stream", true)
@@ -99,7 +103,7 @@ class ChatClient(
         val request = request("${provider.baseUrl}/chat/completions", key)
             .header("Accept", "text/event-stream")
             .post(body).build()
-        return exchange(request, withTools = tools.isNotEmpty(), patient = true, read = ::readReply)
+        return exchange(request, withTools = tools.isNotEmpty(), withLooks = withLooks, patient = true, read = ::readReply)
     }
 
     /** What a provider has to pick an image model from. Throws a ChatException if it doesn't say. */
@@ -232,7 +236,7 @@ class ChatClient(
     }
 
     /** Runs a call off the main thread. Stopping the collector drops the connection straight away. */
-    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, withTools: Boolean = false, patient: Boolean = false, failed: (String?) -> ChatException? = { null }, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
+    private fun <T : Any> exchange(request: Request, missing: (() -> ChatException)? = null, withTools: Boolean = false, withLooks: Boolean = false, patient: Boolean = false, failed: (String?) -> ChatException? = { null }, read: (Response, (T) -> Unit) -> Unit): Flow<T> = callbackFlow {
         val current = AtomicReference<Call>()
         launch(Dispatchers.IO) {
             try {
@@ -246,7 +250,7 @@ class ChatClient(
                         // Several threads at once can be too fast for a provider. It says how long to wait, unless it's out of credit.
                         val wait = if (patient && response.code == 429 && waits < MAX_WAITS) response.header("Retry-After")?.trim()?.toIntOrNull()?.takeIf { it in 0..MAX_WAIT_SECONDS } else null
                         if (wait == null) {
-                            if (!response.isSuccessful) throw failure(response, withTools, failed)
+                            if (!response.isSuccessful) throw failure(response, withTools, withLooks, failed)
                             read(response) { trySendBlocking(it) }
                         }
                         wait
@@ -263,10 +267,13 @@ class ChatClient(
         awaitClose { current.get()?.cancel() }
     }
 
-    private fun failure(response: Response, withTools: Boolean, own: (String?) -> ChatException?): ChatException {
+    private fun failure(response: Response, withTools: Boolean, withLooks: Boolean, own: (String?) -> ChatException?): ChatException {
         val detail = runCatching { parse(response.peekBody(MAX_ERROR_BYTES).string()) as? JsonObject }.getOrNull()?.let(::errorMessage)
         if (response.code in setOf(400, 422)) own(detail)?.let { return it }
         if (response.code in setOf(400, 404, 422, 500, 501) && detail != null && NO_SYSTEM.containsMatchIn(detail)) throw NoSystemException(detail)
+        if (withLooks && (response.code == 413 || (response.code in setOf(400, 404, 415, 422, 500, 501) && detail != null && PICTURES.containsMatchIn(detail)))) {
+            throw NoPicturesException(detail.orEmpty(), certain = response.code != 413 && detail != null && !TOO_MUCH.containsMatchIn(detail))
+        }
         // Ollama and others say no to the whole request when a model has no tools.
         if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && TOOLS.containsMatchIn(detail)) {
             throw NoToolsException(detail, certain = NO_TOOLS.containsMatchIn(detail))
@@ -291,6 +298,8 @@ class ChatClient(
         val SHAPE = Regex("\\bsize\\b|aspect.?ratio|resolution|dimension", RegexOption.IGNORE_CASE)
         val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)
         val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
+        val PICTURES = Regex("image|vision|multi-?modal|mmproj|picture|content.{0,40}(must be|expected|should be) a? ?(valid )?string", RegexOption.IGNORE_CASE)
+        val TOO_MUCH = Regex("too (many|large|big|much)|at most|exceed|maximum|limit", RegexOption.IGNORE_CASE)
         // Gemma's, OpenAI's early reasoning models' and Mistral's older templates' ways of saying it.
         val NO_SYSTEM = Regex("system (role|message|prompt|instruction)s? (is |are )?(not|n't) (currently )?(supported|allowed|enabled)|(not|n't) support[a-z]* .{0,40}['\"]?system['\"]?( role| message| prompt|['\"])|only user and assistant roles", RegexOption.IGNORE_CASE)
         val SSE_FIELD = Regex("^(event|id|retry):")

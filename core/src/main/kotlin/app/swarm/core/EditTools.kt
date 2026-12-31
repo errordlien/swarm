@@ -40,7 +40,7 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
         if (path != null) {
             val spot = folders!!.of(path)
             val content = spot.mount.files.read(spot.path, MAX_DOCUMENT)
-            return Doc(spot.path.substringAfterLast('/').substringAfterLast('\\'), "${spot.mount.key}\n${spot.path}", content.bytes, spot, content.version)
+            return Doc(spot.path.substringAfterLast('/').substringAfterLast('\\'), spot.id, content.bytes, spot, content.version)
         }
         val typed = args.text("file_name") ?: throw ChatException("\"file_name\" is missing.")
         val file = files.find(typed) ?: throw ChatException("There's no file called \"$typed\" in this chat. It has: ${files.list().joinToString { it.name }.ifEmpty { "none" }}.")
