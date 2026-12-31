@@ -2,24 +2,12 @@ package app.swarm.server
 
 import app.swarm.core.Tool
 import app.swarm.core.ToolResult
+import app.swarm.core.PLAN_FIELDS
+import app.swarm.core.moment
+import app.swarm.core.planIn
 import app.swarm.core.schema
+import app.swarm.core.word
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-
-// Some models send numbers as text, and the other way round.
-private fun JsonObject.word(name: String) = (get(name) as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
-
-private fun plan(args: JsonObject): Plan {
-    val start = args.word("start").orEmpty().replace(' ', 'T').take(16)
-    val repeat = when (val r = args.word("repeat")?.lowercase()) {
-        null, "once", "no", "none", "never" -> Repeat.ONCE
-        else -> Repeat.entries.firstOrNull { it.name.equals(r, ignoreCase = true) } ?: throw IllegalArgumentException("\"repeat\" has to be once, minutes, daily, weekly or monthly.")
-    }
-    val days = args.word("days")?.split(',', ' ')?.filter { it.isNotBlank() }?.map { Plan.day(it) ?: throw IllegalArgumentException("\"$it\" isn't a day.") }.orEmpty()
-    val every = args.word("every")?.let { it.toDoubleOrNull()?.toInt() ?: throw IllegalArgumentException("\"every\" has to be a number.") } ?: if (repeat == Repeat.MINUTES) 60 else 1
-    return Plan(start, repeat, every, days.toSet())
-}
 
 /** What the assistant can do about its own schedule. They ask first once something from outside is in the chat. */
 internal fun taskTools(assistant: Assistant, now: () -> Long): List<Tool> {
@@ -36,14 +24,11 @@ internal fun taskTools(assistant: Assistant, now: () -> Long): List<Tool> {
             schema(
                 Triple("title", "string", "A few words"),
                 Triple("instructions", "string", "What to do each time, and what to tell them. For a reminder, what to remind them of."),
-                Triple("start", "string", "The first time, on the person's clock, like 2026-12-31T07:30"),
-                Triple("repeat?", "string", "once (the default), minutes, daily, weekly or monthly"),
-                Triple("every?", "integer", "Every so many minutes (at least ${Plan.MIN_MINUTES}), days, weeks or months. 1 if left out."),
-                Triple("days?", "string", "For weekly: which days, like MON,WED,FRI"),
+                *PLAN_FIELDS,
             ),
-            asks = false, wary = true, about = { args -> runCatching { plan(args) }.getOrNull()?.takeIf { it.problem() == null }?.words() },
+            asks = false, wary = true, about = { args -> runCatching { planIn(args) }.getOrNull()?.takeIf { it.problem() == null }?.words() },
         ) { args ->
-            val plan = try { plan(args) } catch (e: IllegalArgumentException) { return@Tool ToolResult(e.message!!, failed = true) }
+            val plan = try { planIn(args) } catch (e: IllegalArgumentException) { return@Tool ToolResult(e.message!!, failed = true) }
             val task = Task(title = args.word("title").orEmpty(), instructions = args.word("instructions").orEmpty(), plan = plan)
             assistant.save(task)?.let { return@Tool ToolResult(it, failed = true) }
             ToolResult("Scheduled. " + line(assistant.person.value.tasks.first { it.id == task.id }))

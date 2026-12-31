@@ -52,6 +52,8 @@ data class Device(
     val threads: Boolean = false,
     /** Its Swarm is new enough for folders linked to projects. */
     val projectFolders: Boolean = false,
+    /** It runs watches by itself. */
+    val watches: Boolean = false,
 )
 
 /** What one device asks another. Each goes on its own stream. */
@@ -85,7 +87,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */

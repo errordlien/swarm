@@ -1,10 +1,12 @@
 package app.swarm.android
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import app.swarm.BuildConfig
 import app.swarm.R
 import app.swarm.core.ChatException
@@ -64,6 +67,7 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -76,6 +80,8 @@ class MainActivity : ComponentActivity(), Platform {
 
     private val saver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) keep(uri) else toSave.delete() }
 
+    private val notices = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
     /** What's being saved. Android may close Swarm while the person picks a place, so it waits in a file. */
     private val toSave get() = File(cacheDir, "to-save")
 
@@ -87,7 +93,12 @@ class MainActivity : ComponentActivity(), Platform {
         enableEdgeToEdge()
         val swarm = (application as SwarmApplication).swarm
         // Not again when Android rebuilds the screen from an old intent.
-        if (savedInstanceState == null) takeCode(intent)
+        if (savedInstanceState == null) take(intent)
+        if (Build.VERSION.SDK_INT >= 33) lifecycleScope.launch {
+            // Only once there's something to be told about.
+            swarm.state.first { s -> s.settings.notify && (s.channels + s.projects).any { it.watching.isNotEmpty() } }
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notices.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         setContent {
             // The clock and battery have to stay readable when Swarm isn't as light or dark as the phone.
             SwarmTheme(swarm, fonts, { dark -> SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }.let { enableEdgeToEdge(it, it) } }) { SwarmApp(swarm, this) }
@@ -96,25 +107,29 @@ class MainActivity : ComponentActivity(), Platform {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        takeCode(intent)
+        take(intent)
     }
 
     override fun onStart() {
         super.onStart()
         // Android may have frozen the link while Swarm was in the background.
-        (application as SwarmApplication).swarm.run { showing(true); networkChanged(); refreshDevices() }
+        (application as SwarmApplication).run { front.value = true; swarm.run { looking(true); showing(true); networkChanged(); refreshDevices() } }
     }
 
     override fun onStop() {
         super.onStop()
-        (application as SwarmApplication).swarm.showing(false)
+        (application as SwarmApplication).run { front.value = false; swarm.looking(false); swarm.showing(false) }
     }
 
-    /** A code from another device, scanned with the camera app. */
-    private fun takeCode(intent: Intent) {
+    /** A code from another device, scanned with the camera app, or a notification that was pressed. */
+    private fun take(intent: Intent) {
         // Opening Swarm from recent apps brings the old one back.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (intent.action == Intent.ACTION_VIEW) intent.data?.takeIf { it.host == "link" }?.toString()?.let { (application as SwarmApplication).swarm.offered(it) }
+        val chat = intent.getStringExtra(Notices.CHAT) ?: return
+        val swarm = (application as SwarmApplication).swarm
+        // Swarm may only just be starting.
+        lifecycleScope.launch { swarm.state.first { it.loaded }; swarm.openNews(chat) }
     }
 
     override suspend fun pickFiles(each: suspend (PickedFile) -> Unit) {

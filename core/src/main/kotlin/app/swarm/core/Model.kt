@@ -217,7 +217,13 @@ data class Project(
     /** The heading it's under in the sidebar, like "Work". */
     val group: String = "",
     val groupAt: Long = 0,
+    /** What the AI does here by itself, and what's left of ones taken out. Use [watching]. */
+    val watches: List<Watch> = emptyList(),
 ) {
+    val watching: List<Watch> get() = if (deleted) emptyList() else watches.filter { !it.gone }
+    /** Changes one watch, if it's still here. */
+    fun watch(id: String, edit: (Watch) -> Watch) = copy(watches = watches.map { if (it.id == id && !it.gone) edit(it) else it })
+
     /** Folders its chats can work in, wherever they are. */
     val links: List<ProjectFolder> get() = if (deleted) emptyList() else folders.filter { !it.gone }
 
@@ -274,7 +280,8 @@ data class Project(
         }
         val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
         val folders = (folders + other.folders).groupBy { it.id }.toSortedMap().values.map { copies -> copies.maxWith(compareBy({ it.at }, { it.toString() })) }
-        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt)
+        val watches = (watches + other.watches).groupBy { it.id }.toSortedMap().values.map { it.reduce(Watch::join) }
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches)
     }
 
     companion object {
@@ -385,6 +392,18 @@ data class Settings(
     val threadsAuto: Boolean = true,
     /** What each project's threads may run on, going by this device. The first is the usual one. None means whatever the coordinator runs on. */
     val threadModels: Map<String, List<ModelRef>> = emptyMap(),
+    /** What "always" was said to while a watch worked. It outlasts a restart, as nobody is there to say it again. */
+    val watchGrants: Set<List<String>> = emptySet(),
+    /** Tokens that watches may use here in a day, what they've used, and on which day. */
+    val watchLimit: Long = 500_000,
+    val watchSpent: Long = 0,
+    val watchSpentOn: String = "",
+    /** Null for none. */
+    val quietHours: QuietHours? = QuietHours(),
+    /** Tell the person about things while they aren't looking. */
+    val notify: Boolean = true,
+    /** When the person last looked at each channel, or project's coordinator, on this device. */
+    val seen: Map<String, Long> = emptyMap(),
     /** "light" or "dark", or null to go by the device. */
     val theme: String? = null,
     /** This device's copy of the settings in the person's Matrix account, while signed in to one. */

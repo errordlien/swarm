@@ -126,7 +126,10 @@ import app.swarm.core.ThreadState
 import app.swarm.core.artifacts
 import app.swarm.core.away
 import app.swarm.core.fromTeam
+import app.swarm.core.fromWatch
+import app.swarm.core.isChannel
 import app.swarm.core.isCoordinator
+import app.swarm.core.isWatch
 import app.swarm.core.isThread
 import app.swarm.core.spot
 import app.swarm.core.thread
@@ -144,6 +147,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
     val place = state.openId.orEmpty()
     val draft = drafts[place] ?: Draft()
     val chat = state.open
+    val channel = chat?.takeIf { it.isCoordinator }?.let { state.project(it.projectId) }?.takeIf { it.isChannel }
     val made = open?.let { now -> remember(chat) { artifacts(chat?.path().orEmpty()) }.firstOrNull { it.at(now) != null } }
     platform.OnBack(made != null) { onOpen(null) }
     LaunchedEffect(open != null && made == null) { if (open != null && made == null) onOpen(null) }
@@ -166,9 +170,10 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Header(chat, state, swarm, onMenu, onProject)
+                    Header(chat, state, swarm, platform, onMenu, onProject)
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = if (centred) Alignment.BottomCenter else Alignment.Center) {
                         when {
+                            chat != null && chat.messages.isEmpty() && channel != null && connected -> ChannelStart(channel, state, swarm, platform)
                             chat != null -> Messages(chat, state, swarm, platform, ::show)
                             !connected -> Welcome(onSettings)
                             state.meeting && state.project != null -> MeetCoordinator()
@@ -179,7 +184,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                         }
                     }
                     // Always at this place in the code, so it keeps the cursor when the first message moves it down.
-                    Composer(
+                    if (chat?.isWatch == true) WatchFoot(chat, state, swarm) else Composer(
                         draft, state, swarm, platform, starts, { onSettings(SettingsPage.MODELS) }, change,
                         onSend = {
                             val now = drafts[place] ?: Draft()
@@ -199,19 +204,39 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
 }
 
 @Composable
-private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmController, onMenu: (() -> Unit)?, onProject: (String) -> Unit) {
+private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmController, platform: Platform, onMenu: (() -> Unit)?, onProject: (String) -> Unit) {
     val project = if (chat == null) state.project else state.project(chat.projectId)
     val thread = chat != null && chat.isThread && project != null
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    // Channels have no page. What's in one leads back to its conversation.
+    val channel = project?.takeIf { it.isChannel }
+    val lead = chat != null && chat.isCoordinator
+    var watching by remember(chat?.id) { mutableStateOf(false) }
+    fun up() { if (project != null) if (channel != null) swarm.openChannel(project.id) else if (thread) swarm.openCoordinator(project.id) else onProject(project.id) }
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
-        if (project != null) Box(Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Open the project") { onProject(project.id) }.semantics { contentDescription = "Open ${project.name}" }) { ProjectIcon(project, 32.dp) }
+        if (project != null) Box(Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(enabled = channel == null || !lead, onClickLabel = "Open the project") { if (channel != null) up() else onProject(project.id) }.semantics { contentDescription = "Open ${project.name}" }) { ProjectIcon(project, 32.dp) }
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            val title = chat?.title ?: if (state.meeting) SwarmController.COORDINATOR else if (project != null) "New chat" else ""
+            val title = if (channel != null && lead) channel.name else chat?.title ?: if (state.meeting) SwarmController.COORDINATOR else if (project != null) "New chat" else ""
             if (title.isNotEmpty()) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-            if (project != null) Text(if (thread) "${project.name}, back to the coordinator" else project.name, Modifier.clickable { if (thread) swarm.openCoordinator(project.id) else onProject(project.id) }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (thread) MaterialTheme.colorScheme.primary else quiet)
+            val back = thread || chat?.isWatch == true
+            if (channel != null && lead) channel.instructions.lineSequence().firstOrNull { it.isNotBlank() }?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet) }
+            else if (project != null) Text(if (channel != null) "Back to ${project.name}" else if (thread) "${project.name}, back to the coordinator" else project.name, Modifier.clickable { up() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (back) MaterialTheme.colorScheme.primary else quiet)
         }
+        if (project != null && (lead || (chat == null && state.meeting))) WatchButton(project, state) { watching = true }
+        if (channel != null && lead) EditChannel(channel, state, swarm)
     }
+    if (watching && project != null) WatchList(project, state, swarm, platform) { watching = false }
+}
+
+/** Under a watch's own work, in place of the message box. */
+@Composable
+private fun WatchFoot(chat: Conversation, state: SwarmState, swarm: SwarmController) = Row(
+    Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+) {
+    Text("This is where it works, and only its last few runs are kept. To talk about it, go back to ${state.project(chat.projectId)?.name ?: "its channel"}.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val watch = state.watch(chat)
+    if (chat.busy) TextButton({ swarm.stop() }) { Text("Stop") } else if (watch != null) TextButton({ swarm.runWatch(watch.id) }) { Text("Run now") }
 }
 
 /** What an empty chat says. */
@@ -305,7 +330,8 @@ private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmControll
     ) {
         items(path, key = { it.id }) { message ->
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
-                if (message.fromTeam) TeamMessage(if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
+                if (message.fromWatch) WatchReport(message, state, swarm, platform)
+                else if (message.fromTeam) TeamMessage(if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
                 else if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
                 else Reply(chat, message, state, swarm, platform, onOpen)
             }
@@ -536,7 +562,7 @@ internal fun Composer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { field ->
                 Box {
-                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.open == null) hint else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.open?.messages.isNullOrEmpty()) hint else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     field()
                 }
             },

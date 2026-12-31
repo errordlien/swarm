@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuOpen
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Hub
@@ -86,6 +88,7 @@ import app.swarm.core.ProjectGroup
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
+import app.swarm.core.isWatch
 import app.swarm.core.searchChats
 import java.time.Instant
 import java.time.LocalDate
@@ -96,6 +99,8 @@ import kotlinx.coroutines.launch
 /** What fills the window beside the sidebar. On a phone these are the tabs along the bottom. */
 enum class Screen(val title: String, val icon: ImageVector) {
     CHAT("Chat", Icons.Outlined.ChatBubbleOutline),
+    CHANNELS("Channels", Icons.Outlined.Tag),
+    ACTIVITY("Activity", Icons.Outlined.Bolt),
     PROJECTS("Projects", Icons.Outlined.Topic),
     SETTINGS("Settings", Icons.Outlined.Settings),
 }
@@ -164,6 +169,8 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                     Screen.PROJECTS ->
                         if (shown == null) ProjectList(state, swarm, onMenu, ::openProject)
                         else key(shown.id) { ProjectScreen(shown, state, swarm, platform, drafts, onBack = { looking = null }, onSettings = ::openSettings) { screen = Screen.CHAT } }
+                    Screen.CHANNELS -> ChannelList(state, swarm, onMenu) { swarm.openChannel(it); screen = Screen.CHAT }
+                    Screen.ACTIVITY -> ActivityScreen(state, swarm, platform, onMenu) { if (state.project(it) != null || state.channels.any { c -> c.id == it }) swarm.openChannel(it) else swarm.openNews(it); screen = Screen.CHAT }
                     Screen.SETTINGS -> SettingsScreen(state, swarm, platform, page, { page = it }, onClose = { screen = Screen.CHAT })
                 }
             }
@@ -242,9 +249,10 @@ internal fun byAge(chats: List<Conversation>): Map<String, List<Conversation>> {
 @Composable
 private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platform, screen: Screen, shown: String?, onFold: (() -> Unit)?, onProject: (String) -> Unit, onScreen: (Screen) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val all = remember(state.chats) { state.chats.values.sortedByDescending { it.updatedAt } }
+    val all = remember(state.chats) { state.chats.values.filter { !it.isWatch }.sortedByDescending { it.updatedAt } }
     val hits = remember(all, query) { searchChats(all, query) }
     var adding by remember { mutableStateOf(false) }
+    var addingChannel by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val openId = state.openId.takeIf { screen == Screen.CHAT }
     // The project of what's on screen, which has its team under it.
@@ -265,6 +273,16 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
                     PlaceRow("New chat", here, { swarm.openProject(null); onScreen(Screen.CHAT) }) {
                         Box(Modifier.size(22.dp).clip(CircleShape).background(Look.honey), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Add, null, Modifier.size(16.dp), tint = Look.onHoney) }
                     }
+                }
+                item(key = "activity") {
+                    val asking = state.chats.values.any { it.busy && state.threadState(it) == ThreadState.NEEDS_YOU }
+                    PlaceRow(Screen.ACTIVITY.title, screen == Screen.ACTIVITY, { onScreen(Screen.ACTIVITY) }, end = { if (asking) Box(Modifier.padding(end = 10.dp)) { ThreadMark(ThreadState.NEEDS_YOU) } }) { Icon(Screen.ACTIVITY.icon, null, Modifier.size(20.dp), tint = quiet) }
+                }
+                item(key = "channels") {
+                    PlaceRow(Screen.CHANNELS.title, screen == Screen.CHANNELS, { onScreen(Screen.CHANNELS) }, end = { IconButton({ addingChannel = true }, Modifier.size(38.dp)) { Icon(Icons.Outlined.Add, "New channel", Modifier.size(18.dp), tint = quiet) } }) { Icon(Screen.CHANNELS.icon, null, Modifier.size(20.dp), tint = quiet) }
+                }
+                items(state.channels, key = { "channel ${it.id}" }) { channel ->
+                    PlaceRow(channel.name, state.open?.let { it.projectId == channel.id && it.id == openId } == true, { swarm.openChannel(channel.id); onScreen(Screen.CHAT) }, inside = true, end = { Box(Modifier.padding(end = 10.dp)) { ChannelMark(channel, state) } }) { ProjectIcon(channel, 22.dp) }
                 }
                 item(key = "projects") {
                     PlaceRow("Projects", screen == Screen.PROJECTS && shown == null, { onScreen(Screen.PROJECTS) }, end = { IconButton({ adding = true }, Modifier.size(38.dp)) { Icon(Icons.Outlined.Add, "New project", Modifier.size(18.dp), tint = quiet) } }) { Icon(Screen.PROJECTS.icon, null, Modifier.size(20.dp), tint = quiet) }
@@ -317,6 +335,7 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
         }
     }
     if (adding) NewProject(state, swarm, onMade = onProject) { adding = false }
+    if (addingChannel) ChannelDialog(null, state, swarm, { swarm.openChannel(it); onScreen(Screen.CHAT) }) { addingChannel = false }
 }
 
 /** A heading that opens and closes the projects under it. */
