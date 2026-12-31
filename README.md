@@ -124,7 +124,8 @@ It reports in the channel, and says nothing when there's nothing new. **Activity
 shows what needs you, what's running, what's next and what finished, with quiet
 hours and a daily token limit.
 
-Each watch runs on one device. On Windows, closing the window leaves Swarm beside
+Each watch runs on one device. Best is your assistant on Honeycomb, if it's linked:
+it's always on, and reports in your Matrix chat too. On Windows, closing the window leaves Swarm beside
 the clock while it has something to run; it doesn't start with Windows. On Android
 it runs in the background, at a time Android picks, so it can be late. Anything that
 needs your OK waits for you, up to 12 hours.

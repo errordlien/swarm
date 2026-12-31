@@ -143,15 +143,18 @@ fun WatchRow(project: Project, watch: Watch, state: SwarmState, swarm: SwarmCont
         WatchRun.Outcome.FAILED -> "didn't work ${ago(last.at).lowercase()}: ${last.text}"
         WatchRun.Outcome.STOPPED -> "stopped ${ago(last.at).lowercase()}"
     }
-    val where = here[watch.on].let { if (it == "This device") null else "on ${it ?: "a device that isn't linked"}" }
+    // Without an answer there's no telling a locked assistant from a server that's off.
+    val server = state.settings.devices.firstOrNull { it.id == watch.on && it.server }
+    val locked = server != null && !watch.paused && state.reached[server.id] == false
+    val where = if (locked) "waiting for ${server!!.name}, which isn't answering. If it restarted, unlock it on your assistant's page" else here[watch.on].let { if (it == "This device") null else "on ${it ?: "a device that isn't linked"}" }
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Change it", onClick = onEdit).heightIn(min = 56.dp).padding(start = 14.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (watch.running) ThreadMark(if (how == "needs you") ThreadState.NEEDS_YOU else ThreadState.WORKING)
         else Icon(if (watch.paused) Icons.Outlined.PauseCircle else Icons.Outlined.Schedule, null, Modifier.size(20.dp), tint = if (watch.paused) colors.onSurfaceVariant else colors.primary)
         Column(Modifier.weight(1f)) {
             Text(watch.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-            Text(listOfNotNull(project.name.takeIf { at != null }, watch.plan.words(), if (watch.paused) "paused" else null, how, where).joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (last?.outcome == WatchRun.Outcome.FAILED) colors.error else colors.onSurfaceVariant)
+            Text((if (locked) listOf(where) else listOfNotNull(project.name.takeIf { at != null }, watch.plan.words(), if (watch.paused) "paused" else null, how, where)).joinToString(" · "), maxLines = if (locked) 4 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (locked || last?.outcome == WatchRun.Outcome.FAILED) colors.error else colors.onSurfaceVariant)
         }
-        if (at != null) Text(at, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        if (at != null && !locked) Text(at, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         Box {
             IconButton({ menu = true }) { Icon(Icons.Outlined.MoreHoriz, "Options for ${watch.title}", Modifier.size(18.dp), tint = colors.onSurfaceVariant) }
             DropdownMenu(menu, { menu = false }) {

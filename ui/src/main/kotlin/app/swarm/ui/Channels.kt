@@ -344,7 +344,7 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { devices.forEach { (id, name) -> FilterChip(on == id, { on = id }, { Text(name) }) } }
         }
         Text(
-            (if (devices[on] != "This device") "It runs while Swarm is open there." else if (platform.isDesktop) "It runs while Swarm is open on this PC. Closing the window leaves it beside the clock, so it can carry on." else "It runs in the background. Android picks the exact moment to save battery, so it can be late, more so when the phone hasn't been used for a while.") +
+            (if (state.settings.devices.any { it.id == on && it.server }) "It runs on your server, day and night, and is sent to your Matrix chat too. If your assistant is locked after a restart, it waits until you unlock it." else if (devices[on] != "This device") "It runs while Swarm is open there." else if (platform.isDesktop) "It runs while Swarm is open on this PC. Closing the window leaves it beside the clock, so it can carry on." else "It runs in the background. Android picks the exact moment to save battery, so it can be late, more so when the phone hasn't been used for a while.") +
                 (if (repeat == Repeat.MINUTES && state.settings.quietHours != null) " It waits during your quiet hours." else "") + " Each run uses tokens.",
             style = MaterialTheme.typography.bodySmall, color = quiet,
         )

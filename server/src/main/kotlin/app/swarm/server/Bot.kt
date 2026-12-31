@@ -355,7 +355,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         const val LOCKED = "I've turned on encryption in this chat. What's above stays as it was. $PRIVACY"
         const val MOVED = "I can't turn on encryption in this chat, so please write to me in our own encrypted one instead. If you don't see it, look in your invitations."
         const val MAX_HELD = 50
-        const val RESTARTED = "I've restarted, so I'm locked. Your tasks and my answers wait until you unlock me with one of your devices, on my page. If it wants a link to get in, write anything to me here.\n\n"
+        const val RESTARTED = "I've restarted, so I'm locked. Your tasks, watches and my answers wait until you unlock me with one of your devices, on my page. If it wants a link to get in, write anything to me here.\n\n"
         const val WAITS = "I'm locked until you say it's all right to open what I keep for you. I'll answer what you wrote as soon as you've unlocked me here. The link works once, for ten minutes:\n\n"
         const val FULL = "I'm still locked and can't hold on to any more messages, so please send that again later. This is where you unlock me:\n\n"
         const val PUZZLED = "I couldn't open your message, which happens when I was restarting as you sent it. Please send it again. If it keeps happening, start a new chat with me."

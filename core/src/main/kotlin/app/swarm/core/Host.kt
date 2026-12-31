@@ -28,6 +28,8 @@ internal class Host(
     private val folders: LinkedFolders,
     /** Whether this device runs watches. */
     private val watches: Boolean,
+    /** Whether this is an assistant on a server. */
+    private val server: Boolean,
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
@@ -38,7 +40,7 @@ internal class Host(
 
     fun hi(name: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, settings.sharedFolders, threads = true, projectFolders = true, watches = watches)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, settings.sharedFolders, threads = true, projectFolders = true, watches = watches, server = server)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
