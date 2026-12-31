@@ -487,6 +487,17 @@ class LinkTest {
         pc.swarm.allowFolders(me, false)
         assertTrue(phone.swarm.send("Once more"))
         assertTrue(phone.settled().notice!!.contains("doesn't let this one use its folders"))
+        // Nor by having the PC look for itself. It can be resumed there.
+        val now = phone.swarm.state.value.projects.single()
+        val on = pc.swarm.state.value.settings.held.keys.let { held -> now.links.first { it.id in held }.on.keys.single() }
+        phone.swarm.saveWatch(now.id, Watch(title = "Look", task = "Read it", plan = Plan("2030-01-01T08:00", Repeat.DAILY), zone = "Australia/Brisbane", on = on))
+        pc.until { s -> s.projects.single().watching.singleOrNull()?.paused == true }
+        phone.until { s -> s.projects.single().watching.singleOrNull()?.paused == true }
+        // A new code doesn't undo what was chosen.
+        assertTrue(phone.swarm.offered(code(pc)))
+        phone.swarm.acceptInvitation()
+        pc.until { it.code == null }
+        assertFalse(pc.swarm.state.value.settings.devices.single().folderAccess)
         pc.swarm.allowFolders(me, true)
 
         // One that's away is said to be, and doesn't hide the others.

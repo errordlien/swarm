@@ -35,7 +35,7 @@ internal class Host(
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
-    private class Running(val device: String, val folder: String?, val now: MutableStateFlow<Message>, val job: Job)
+    private class Running(val device: String, val folder: String?, /** Whether it can use any folder here. */ val inFolders: Boolean, val now: MutableStateFlow<Message>, val job: Job)
     private val running = ConcurrentHashMap<String, Running>()
     /** Replies told to stop, in case that got here before the reply itself. */
     private val stopped: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
@@ -94,7 +94,7 @@ internal class Host(
                 now.value = if (it.notice == STOPPED && device to id !in stopped) it.copy(notice = "This was stopped on the device it ran on, before it finished.") else it
             } }
         }
-        val mine = Running(device, ask.folder, now, job)
+        val mine = Running(device, ask.folder, ask.folder != null || linked.isNotEmpty(), now, job)
         running.putIfAbsent(id, mine)?.let { return if (it.device == device) follow(it, wire) else wire.send(GONE) }
         // Either could have changed while the files were arriving.
         if (device to id in stopped || barred() || (ask.folder != null && ask.folder !in settings().sharedFolders)) job.cancel()
@@ -133,6 +133,9 @@ internal class Host(
 
     /** Stops everything a device asked for, once it's no longer linked. */
     fun drop(device: String) = running.values.filter { it.device == device }.forEach { it.job.cancel(CancellationException("Unlinked")) }
+
+    /** Stops what a device has working in folders, once it may not. The rest carries on. */
+    fun dropFolders(device: String) = running.values.filter { it.device == device && it.inFolders }.forEach { it.job.cancel() }
 
     /** Stops whatever is working in a folder that's no longer shared. */
     fun dropFolder(folder: String) = running.values.filter { it.folder == folder }.forEach { it.job.cancel() }

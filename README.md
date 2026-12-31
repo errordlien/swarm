@@ -220,10 +220,12 @@ If you're [signed in with Matrix](#the-same-settings-everywhere), your devices l
 by themselves as soon as each is verified, your assistant on a server included. In
 Settings, under Devices:
 
-- **Hide** a device you don't want to use from this one. The two stop sharing
-  anything, your other devices aren't affected, and you can show it again.
+- **Hide** a device you don't want to use from this one. The two stop
+  using each other, and you can show it again. Your other devices stay linked with
+  both, so chats still reach it through them unless you hide it there too.
 - A device that linked by itself can't use this one's folders until you turn on
-  "Can use this device's folders".
+  "Can use this device's folders". Until then, a watch it adds or changes here, in a
+  project with one of those folders, is paused until you resume it on this device.
 - **Remove** a hidden device you no longer have, and all your devices that linked
   with it by themselves drop it. Signing out of Matrix takes a device off too.
 - "Link my devices automatically" turns all this off for one device.

@@ -68,6 +68,10 @@ data class Device(
 @Serializable
 data class DeviceCard(val id: String, val name: String, val ticket: String)
 
+/** What the person chose for a device, kept while it's hidden or away, so it comes back the same. */
+@Serializable
+data class DeviceChoice(val chats: Boolean, val folderAccess: Boolean, val auto: Boolean)
+
 /** What one device asks another. Each goes on its own stream. */
 @Serializable
 internal sealed interface Ask {

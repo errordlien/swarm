@@ -60,7 +60,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
     OutlinedTextField(name, { name = it; swarm.nameDevice(it) }, Modifier.fillMaxWidth(), label = { Text("This device's name") }, singleLine = true, shape = RoundedCornerShape(14.dp))
     if (state.settings.hive != null) Panel {
         SwitchRow(
-            "Link my devices automatically", state.settings.autoLink,
+            "Link my devices automatically", state.settings.linksItself,
             if (state.settings.hive?.sealed == true) "Every Swarm that's verified in your Matrix account links with this one, with no code to scan. Your assistant on a server counts too."
             else "This starts once this device is verified. See Account and sync.",
         ) { swarm.linkByItself(it) }
@@ -115,9 +115,9 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
 
     if (linking) {
         // The other device has used the code, so there's nothing left to show.
-        val before = remember { state.settings.devices.size }
+        var shown by remember { mutableStateOf(false) }
         fun close() { linking = false; swarm.endInvite() }
-        LaunchedEffect(state.settings.devices.size) { if (state.settings.devices.size > before) close() }
+        LaunchedEffect(state.code) { if (state.code != null) shown = true else if (shown) close() }
         LinkDialog(state.code, swarm, platform, ::close)
     }
     removing?.let { card ->
@@ -134,7 +134,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
         AlertDialog(
             onDismissRequest = { unlinking = null },
             title = { Text("${if (hide) "Hide" else "Unlink"} ${visible(device.name)}?") },
-            text = { Text(if (hide) "This device and that one stop sharing chats, models and folders. Your other devices stay linked with both. You can show it again any time, under Hidden devices. Chats already on each one stay." else "The two devices won't be able to share chats, models or folders until you link them again. Chats already on each one stay.") },
+            text = { Text(if (hide) "This device and that one stop using each other. Your other devices stay linked with both, so chats can still reach it through them, unless you hide it there too. You can show it again any time, under Hidden devices. Chats already on each one stay." else "The two devices won't be able to share chats, models or folders until you link them again. Chats already on each one stay.") },
             confirmButton = { TextButton({ swarm.unlink(device.id); unlinking = null }) { Text(if (hide) "Hide" else "Unlink", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ unlinking = null }) { Text("Cancel") } },
         )

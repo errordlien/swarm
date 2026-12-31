@@ -158,6 +158,6 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     }
     putAll("devices", set.devices.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)); put("chats", d.chats); put("reached", s.reached[d.id]); put("listed", set.known.any { it.id == d.id }) } })
     putAll("hidden", set.known.filter { it.id in set.hidden }.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)) } })
-    put("autoLink", set.autoLink)
+    put("autoLink", set.linksItself)
     s.code?.let { code -> put("code", code); put("qr", texts(qrCode(code).map { row -> row.joinToString("") { if (it) "1" else "0" } })) }
 }

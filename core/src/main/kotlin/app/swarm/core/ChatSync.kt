@@ -21,7 +21,7 @@ internal class ChatSync(
     private val prints = ConcurrentHashMap<String, Pair<Conversation, String>>()
 
     /** Asks the device at the other end of [wire] to compare. [me] is this device. Stops once chats aren't [shared] any more. */
-    suspend fun ask(me: String, wire: Wire, shared: () -> Boolean) {
+    suspend fun ask(me: String, wire: Wire, trusted: () -> Boolean, shared: () -> Boolean) {
         wire.send(Ask.Compare(overview(me), projects(), notes()))
         val told = when (val answer = wire.told()) {
             is Told.Differ -> answer
@@ -29,7 +29,7 @@ internal class ChatSync(
             else -> throw ChatException("That device gave an odd answer.")
         }
         bury(told.deleted)
-        adopt(told.projects, told.notes)
+        adopt(told.projects, told.notes, me.takeIf { !trusted() })
         repeat(told.coming.size) { check(shared); receive(me, wire) }
         told.want.forEach { check(shared); send(me, it, wire) }
         wire.send(Ask.Buried(buried(told.coming), if (told.sameProjects) emptyList() else state.value.settings.projects, if (told.sameNotes) emptyList() else state.value.settings.notes))
@@ -37,7 +37,7 @@ internal class ChatSync(
         wire.told()
     }
 
-    suspend fun serve(me: String, ask: Ask.Compare, wire: Wire, shared: () -> Boolean) {
+    suspend fun serve(me: String, ask: Ask.Compare, wire: Wire, trusted: () -> Boolean, shared: () -> Boolean) {
         val gone = buried(ask.chats.keys)
         val mine = overview(me)
         fun differs(id: String) = mine[id] != ask.chats[id] && mine[id] != BUSY && ask.chats[id] != BUSY
@@ -49,7 +49,7 @@ internal class ChatSync(
         wire.send(Told.Differ(want, coming, gone, if (same) emptyList() else state.value.settings.projects, same, if (sameNotes) emptyList() else state.value.settings.notes, sameNotes))
         coming.forEach { check(shared); send(me, it, wire) }
         repeat(want.size) { check(shared); receive(me, wire) }
-        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats); adopt(it.projects, it.notes) }
+        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats); adopt(it.projects, it.notes, me.takeIf { !trusted() }) }
         wire.send(Told.Ok)
     }
 
@@ -125,11 +125,21 @@ internal class ChatSync(
 
     private fun notes() = print(json.encodeToString(state.value.settings.notes.sortedBy { it.id }))
 
-    /** Joins their projects and notes with the ones here. */
-    suspend fun adopt(theirs: List<Project>, noted: List<Note>) {
+    /**
+     * Joins their projects and notes with the ones here. [barred] is this device's id if they
+     * come from one that may not use its folders. A watch could get at those just the same, so
+     * one that's new or changed waits for the person to resume it here.
+     */
+    suspend fun adopt(theirs: List<Project>, noted: List<Note>, barred: String? = null) {
         var news = false
+        fun Project.checked(s: Settings): Project {
+            if (barred == null || links.none { it.id in s.held }) return this
+            val before = s.projects.firstOrNull { it.id == id }?.watches.orEmpty().associateBy { it.id }
+            fun Watch.asked() = copy(last = null, at = 0, wanted = 0)
+            return copy(watches = watches.map { w -> if (w.on != barred || w.paused || w.gone || before[w.id]?.asked() == w.asked()) w else w.copy(paused = true, at = maxOf(w.at, w.at + 1)) })
+        }
         state.update { s ->
-            val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { it.reduce(Project::join) }
+            val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { it.reduce(Project::join).checked(s.settings) }
             val notes = (s.settings.notes + noted).groupBy { it.id }.values.map { it.reduce(Note::join) }
             news = joined != s.settings.projects || notes != s.settings.notes
             if (news) s.copy(settings = s.settings.copy(projects = joined, notes = notes)) else s

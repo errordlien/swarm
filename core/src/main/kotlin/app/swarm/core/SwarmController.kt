@@ -244,7 +244,7 @@ class SwarmController(
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { id -> state.value.settings.devices.any { it.id == id && it.folderAccess } }, runsWatches, watchKeeper != null) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
@@ -269,6 +269,9 @@ class SwarmController(
                 var problem: String? = null
                 val chats = store.loadChats()
                 val settings = store.loadSettings().let { it.copy(servers = it.servers.map(ToolServer::named)) }.let { s ->
+                    // Signed in when that didn't yet share anything else with a server, so the person has to turn it on there.
+                    if (watchKeeper != null && s.hive != null && s.autoLink == null) s.copy(autoLink = false) else s
+                }.let { s ->
                     // Before chats were synced, every folder in one was picked here.
                     if (s.pickedFolders != null) s else s.copy(pickedFolders = chats.filter { it.model?.device == null }.mapNotNull { it.folder }.toSet())
                 }
@@ -1343,10 +1346,7 @@ class SwarmController(
     fun unlink(id: String) = links.unlink(id)
 
     /** Links again with one that was hidden here. */
-    fun showDevice(id: String) {
-        mutable.update { it.copy(settings = it.settings.copy(hidden = it.settings.hidden - id)) }
-        saveSettings()
-    }
+    fun showDevice(id: String) = links.show(id)
 
     /** Takes a device off the account's list, so those that linked with it by themselves drop it. */
     fun removeDevice(id: String) {
@@ -1457,10 +1457,10 @@ class SwarmController(
             var new = emptyList<DeviceCard>()
             mutable.update { s ->
                 val set = s.settings
-                val wanted = if (set.autoLink) set.known.filter { it.id != me && it.id !in set.hidden } else emptyList()
+                val wanted = if (set.linksItself) set.known.filter { it.id != me && it.id !in set.hidden } else emptyList()
                 gone = set.devices.filter { d -> d.auto && wanted.none { it.id == d.id } }
                 new = wanted.filter { w -> set.devices.none { it.id == w.id } }
-                if (new.isEmpty()) s else s.copy(settings = set.copy(devices = set.devices + new.map { Device(it.id, it.name, it.ticket, chats = true, auto = true, folderAccess = false) }))
+                if (new.isEmpty()) s else s.copy(settings = set.copy(devices = set.devices + new.map { it.linked(set) }))
             }
             gone.forEach { drop(it.id) }
             if (new.isEmpty()) return
@@ -1469,9 +1469,28 @@ class SwarmController(
             new.forEach { scope.launch { hello(it.id) } }
         }
 
+        /** As it was before it was hidden or went away. The first time, it shares chats but not folders. */
+        private fun DeviceCard.linked(s: Settings): Device {
+            val chosen = s.choices[id] ?: DeviceChoice(chats = true, folderAccess = false, auto = true)
+            // The person asked for this one, if they don't have the others link by themselves.
+            return Device(id, name, ticket, chats = chosen.chats, folderAccess = chosen.folderAccess, auto = chosen.auto && s.linksItself)
+        }
+
+        fun trusts(id: String) = device(id)?.folderAccess == true
+
+        fun show(id: String) {
+            mutable.update { s ->
+                val set = s.settings
+                val card = set.known.firstOrNull { it.id == id }?.takeIf { set.devices.none { d -> d.id == id } }
+                s.copy(settings = set.copy(hidden = set.hidden - id, devices = set.devices + listOfNotNull(card?.linked(set))))
+            }
+            saveSettings()
+            scope.launch { hello(id) }
+        }
+
         private suspend fun enlist() {
-            fun due(s: Settings, me: String) = s.autoLink && s.hive?.sealed == true && !leaving && s.known.none { it.id == me && it.name == deviceName }
-            if (state.value.settings.let { !it.autoLink || it.hive?.sealed != true }) return
+            fun due(s: Settings, me: String) = s.linksItself && s.hive?.sealed == true && !leaving && s.known.none { it.id == me && it.name == deviceName }
+            if (state.value.settings.let { !it.linksItself || it.hive?.sealed != true }) return
             val me = identity()
             if (!due(state.value.settings, me)) return
             // Only a hint, for the first time they talk. The others can mostly find it without.
@@ -1484,7 +1503,7 @@ class SwarmController(
 
         fun allowFolders(id: String, on: Boolean) {
             edit(id) { it.copy(folderAccess = on) }
-            if (!on) host.drop(id)
+            if (!on) host.dropFolders(id)
         }
 
         private fun device(id: String) = state.value.settings.devices.firstOrNull { it.id == id }
@@ -1519,7 +1538,7 @@ class SwarmController(
                 ask is Ask.Compare || ask is Ask.File -> {
                     val shared = { device(from)?.chats == true }
                     if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
-                    if (ask is Ask.Compare) sync.serve(link().id, ask, wire, shared)
+                    if (ask is Ask.Compare) sync.serve(link().id, ask, wire, { trusts(from) }, shared)
                     if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
                 }
                 else -> host.serve(from, ask, wire)
@@ -1530,7 +1549,7 @@ class SwarmController(
         private fun add(device: Device) {
             mutable.update { s ->
                 val before = s.settings.devices.firstOrNull { it.id == device.id }
-                s.copy(settings = s.settings.copy(devices = s.settings.devices - setOfNotNull(before) + device.copy(chats = before?.chats ?: device.chats), hidden = s.settings.hidden - device.id))
+                s.copy(settings = s.settings.copy(devices = s.settings.devices - setOfNotNull(before) + device.copy(chats = before?.chats ?: device.chats, folderAccess = before?.folderAccess ?: device.folderAccess), hidden = s.settings.hidden - device.id))
             }
             saveSettings()
         }
@@ -1594,6 +1613,11 @@ class SwarmController(
 
         private fun drop(id: String) {
             greeted -= id
+            // One that isn't in the account only comes back with a new code, which starts afresh.
+            mutable.update { s ->
+                val device = s.settings.devices.firstOrNull { it.id == id && (it.auto || s.settings.known.any { k -> k.id == id }) } ?: return@update s
+                s.copy(settings = s.settings.copy(choices = s.settings.choices + (id to DeviceChoice(device.chats, device.folderAccess, device.auto))))
+            }
             mutable.update { s ->
                 val drafted = (s.draftModel ?: s.settings.model)?.device == id
                 s.copy(draftFolder = s.draftFolder.takeIf { !drafted }, draftModel = s.draftModel?.takeIf { it.device != id }, settings = s.settings.copy(devices = s.settings.devices.filter { it.id != id }, model = s.settings.model?.takeIf { it.device != id }), reached = s.reached - id)
@@ -1643,7 +1667,7 @@ class SwarmController(
                         try {
                             val device = device(id)?.takeIf { it.chats } ?: return@withLock
                             val link = link()
-                            link.call(id, device.ticket) { wire -> sync.ask(link.id, wire) { device(id)?.chats == true } }
+                            link.call(id, device.ticket) { wire -> sync.ask(link.id, wire, { trusts(id) }) { device(id)?.chats == true } }
                             mutable.update { it.copy(reached = it.reached + (id to true)) }
                             withContext(Dispatchers.IO) { sync.missingFiles() }.forEach { file ->
                                 // One that won't come mustn't hold up the rest.

@@ -282,6 +282,7 @@ class SettingsSyncTest {
         // Hidden on one, not on the third.
         val tablet = joined("tablet")
         eventually("all linked") { pc.linked == setOf("phone", "tablet") && phone.linked == setOf("pc", "tablet") && tablet.linked == setOf("pc", "phone") }
+        phone.swarm.syncChats(phone.id("pc"), false)
         phone.swarm.unlink(phone.id("pc"))
         eventually("hidden") { phone.linked == setOf("tablet") && phone.settings.hidden == setOf(phone.id("pc")) }
         kotlinx.coroutines.delay(1_000)
@@ -292,13 +293,25 @@ class SettingsSyncTest {
         phone.swarm.showDevice(phone.id("pc"))
         phone.until("back") { s -> s.settings.devices.any { it.name == "pc" && it.offers.isNotEmpty() } }
 
+        assertFalse("what was chosen is forgotten", phone.settings.devices.single { it.name == "pc" }.chats)
+        // The same with automatic linking off, though the others go.
+        phone.swarm.unlink(phone.id("pc"))
+        phone.swarm.linkByItself(false)
+        phone.until("all gone") { it.settings.devices.isEmpty() }
+        phone.swarm.showDevice(phone.id("pc"))
+        kotlinx.coroutines.delay(300)
+        assertEquals(setOf("pc"), phone.linked)
+        phone.swarm.linkByItself(true)
+        phone.until("both again") { it.settings.devices.size == 2 }
+        eventually("listed again") { pc.settings.known.size == 3 && pc.linked == setOf("phone", "tablet") }
+
         // A new name goes round without anything coming apart.
         tablet.swarm.nameDevice("slate")
         pc.until("renamed") { s -> s.settings.known.any { it.name == "slate" } && s.settings.known.size == 3 }
 
         // Taken off the list by another one, it stays off.
         pc.swarm.removeDevice(pc.id("slate"))
-        tablet.until("off") { !it.settings.autoLink && it.settings.devices.isEmpty() && it.alert != null }
+        tablet.until("off") { !it.settings.linksItself && it.settings.devices.isEmpty() && it.alert != null }
         phone.until("dropped there too") { s -> s.settings.known.size == 2 && s.settings.devices.size == 1 }
         tablet.swarm.linkByItself(true)
         phone.until("asked back in") { s -> s.settings.devices.size == 2 }
@@ -307,11 +320,11 @@ class SettingsSyncTest {
         phone.swarm.unlink(phone.id("slate"))
         tablet.swarm.signOutOfMatrix()
         pc.until("gone") { it.settings.known.size == 2 && it.settings.devices.size == 1 }
-        tablet.until("unlinked") { it.settings.hive == null && it.settings.devices.isEmpty() && it.settings.autoLink }
+        tablet.until("unlinked") { it.settings.hive == null && it.settings.devices.isEmpty() && it.settings.linksItself }
         tablet.signIn()
         tablet.unlock()
         pc.until("here again") { it.settings.devices.size == 2 }
-        assertTrue(tablet.settings.autoLink)
+        assertTrue(tablet.settings.linksItself)
         phone.until("listed again") { s -> s.settings.known.any { it.name == "slate" } }
         assertEquals(setOf("pc"), phone.linked)
     }

@@ -150,7 +150,7 @@ internal class SettingsSync(
             s.copy(
                 settings = old.copy(
                     hive = old.paused?.takeIf { it.userId == new.userId } ?: HiveCopy(new.userId), paused = null, lastAccount = new.userId,
-                    known = if (same) old.known else emptyList(),
+                    known = if (same) old.known else emptyList(), autoLink = old.autoLink ?: true,
                     apart = if (same) old.apart else mine(old).mapValues { fingerprint(it.value) },
                 ),
                 sync = SyncStatus(),
@@ -573,7 +573,7 @@ internal class SettingsSync(
                     val gone = now.known.firstOrNull { cardName(it.id) == name }
                     val me = gone != null && gone.id == host.ownDevice()
                     // At once, or this device would put itself back.
-                    if (gone != null) set { copy(known = known.filter { it.id != gone.id }, autoLink = autoLink && !me) }
+                    if (gone != null) set { copy(known = known.filter { it.id != gone.id }, autoLink = if (me) false else autoLink) }
                     if (me) host.delisted()
                     true
                 }
