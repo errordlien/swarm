@@ -494,6 +494,46 @@ class SettingsSyncTest {
         assertTrue(pc.settings.servers.single().mailboxes.isEmpty())
     }
 
+    @Test fun `what tools may do follows the person, and an older Swarm can't loosen it`() = runBlocking {
+        recoverable()
+        val name = "server/mail"
+        val mail = ToolServer(id = "mail", name = "Mail", url = "https://mail.invalid/mcp", asks = false)
+        val pc = Device("pc", Settings(servers = listOf(mail)))
+        pc.signIn(); pc.unlock()
+        eventually("stored") { entry(name) != null }
+        val phone = Device("phone")
+        phone.signIn(); phone.unlock()
+        phone.until("has it") { s -> s.settings.servers.singleOrNull()?.asks == false }
+        pc.swarm.permit("mail", Permission.OFF, listOf("wipe"))
+        val rules = ToolRules(Permission.ALLOW, mapOf("wipe" to Permission.OFF))
+        phone.until("has the rules") { s -> s.settings.servers.single().let { it.rules == rules && it.asks } }
+
+        // The phone was a Swarm that didn't know them. After an update they come in, and it sends nothing.
+        eventually("saved") { phone.store.loadSettings().let { it.hive?.seen?.containsKey(name) == true && it.servers == phone.settings.servers } }
+        val before = entry(name)
+        phone.close()
+        val saved = phone.store.loadSettings()
+        val without = JsonObject(mapOf("name" to JsonPrimitive("Mail"), "url" to JsonPrimitive(mail.url), "asks" to JsonPrimitive(true), "on" to JsonPrimitive(true)))
+        val hive = saved.hive!!
+        phone.store.saveSettings(saved.copy(servers = listOf(mail.copy(asks = true)), hive = hive.copy(seen = hive.seen + (name to hive.seen.getValue(name).copy(print = fingerprint(without))))))
+        val old = phone.open()
+        assertNotNull(withTimeoutOrNull(10_000) { old.state.first { it.settings.servers.singleOrNull()?.rules == rules } })
+        assertEquals(before, entry(name))
+
+        // An older Swarm that renames it leaves them out, and that takes nothing away.
+        val key = SettingsKey(bytes64((Json.parseToJsonElement(pc.secrets.text!!) as JsonObject).text(SettingsSync.KEY)!!)!!)
+        fun older(called: String, asks: Boolean) = store(SettingsSync.SWARM, HiveSection.with(stored["ada ${SettingsSync.SWARM}"]!!, name, System.currentTimeMillis()) { at, by ->
+            key.seal(JsonObject(without + mapOf("name" to JsonPrimitive(called), "asks" to JsonPrimitive(asks))), pc.settings.hive!!.userId, SettingsSync.SWARM, name, at, by)
+        })
+        older("Post", asks = true)
+        pc.until("renamed") { s -> s.settings.servers.single().let { it.name == "Post" && it.rules == rules } }
+        // Having every tool ask is something it can say.
+        pc.swarm.permit("mail", Permission.ALLOW)
+        eventually("sent") { entry(name)?.let { key.open(it, pc.settings.hive!!.userId, SettingsSync.SWARM, name) as? JsonObject }?.text("asks") == "false" }
+        older("Mail", asks = true)
+        pc.until("asks") { s -> s.settings.servers.single().let { it.name == "Mail" && it.permission("send") == Permission.ASK } }
+    }
+
     @Test fun `waits when the server can't be trusted to answer`() = runBlocking {
         broken = true
         val pc = Device("pc")

@@ -359,7 +359,7 @@ def main():
     do('model', first['models'][0])
     assert 'sk-very-secret' not in json.dumps(state())
     do('server', {'name': 'Mail', 'url': f'{fakes}/mcp', 'asks': True})
-    assert state()['servers'][0]['tools'] == 1
+    assert state()['servers'][0]['may'] == {'ASK': 1}
 
     step('Talking, and asking first')
     errol.say(room, 'What is **bold**?')

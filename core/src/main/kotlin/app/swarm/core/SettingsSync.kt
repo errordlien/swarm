@@ -441,6 +441,7 @@ internal class SettingsSync(
                 t.preset?.let { put("preset", it) }
                 t.client?.let { c -> putJsonObject("client") { put("id", c.id); c.tenant?.let { put("tenant", it) } } }
                 if (t.mailboxes.isNotEmpty()) put("mailboxes", JsonArray(t.mailboxes.map(::JsonPrimitive)))
+                t.rules?.let { r -> putJsonObject("rules") { put("all", r.all.name); putJsonObject("each") { r.each.forEach { (tool, may) -> put(tool, may.name) } } } }
             })
         }
     }
@@ -523,8 +524,19 @@ internal class SettingsSync(
         return Read(value?.takeIf { it != JsonNull })
     }
 
-    /** Whether [name] may have been read by a Swarm from before shared mailboxes, which left them out. */
-    private fun mayHaveMailboxes(name: String) = name.startsWith(SERVER) && mutable.value.settings.servers.any { SERVER + it.id == name && it.url == Microsoft365.URL && it.mailboxes.isEmpty() }
+    /** What a Swarm from before shared mailboxes, or before permissions for each tool, may have left out when it read [name]. */
+    private fun mayLack(name: String): List<String> {
+        val server = (if (name.startsWith(SERVER)) mutable.value.settings.servers.firstOrNull { SERVER + it.id == name } else null) ?: return emptyList()
+        return listOfNotNull("mailboxes".takeIf { server.url == Microsoft365.URL && server.mailboxes.isEmpty() }, "rules".takeIf { server.rules == null })
+    }
+
+    private fun rules(value: JsonObject): ToolRules? {
+        val said = value["rules"] as? JsonObject ?: return null
+        // One this version doesn't know is safest as a question.
+        fun may(text: String?) = Permission.entries.firstOrNull { it.name == text } ?: Permission.ASK
+        val all = may(said.text("all"))
+        return ToolRules(all, (said["each"] as? JsonObject).orEmpty().mapValues { may((it.value as? JsonPrimitive)?.content) }.filterValues { it != all })
+    }
 
     /** Joins what the server has into the copy, uses what's new, and gives the result. Null if the person signed out. */
     @Synchronized private fun takeIn(user: String, stored: Map<String, JsonObject>): Map<String, JsonObject>? {
@@ -537,9 +549,10 @@ internal class SettingsSync(
         for ((type, section) in joined) for ((name, entry) in HiveSection.entries(section)) {
             if (!isKnown(type, name) || (isSealed(name) && key == null)) continue
             val known = before.seen[name]?.entry == mark(entry)
-            if (known && !mayHaveMailboxes(name)) continue
+            val lacks = if (known) mayLack(name) else emptyList()
+            if (known && lacks.isEmpty()) continue
             val read = read(entry, user, type, name, key) ?: continue
-            if (known && ((read.value as? JsonObject)?.get("mailboxes") as? JsonArray).isNullOrEmpty()) continue
+            if (known && lacks.none { (read.value as? JsonObject)?.get(it).let { had -> had is JsonObject || (had is JsonArray && had.isNotEmpty()) } }) continue
             marks[name] = mark(entry)
             if (!isOnlyHere(mutable.value.settings, name)) news[name] = read.value
         }
@@ -621,6 +634,9 @@ internal class SettingsSync(
                         val old = mutable.value.settings.servers.firstOrNull { it.id == id }
                         val same = old?.url == new.url && secrets[id] == key && old.client == new.client
                         if (same) new = new.copy(tools = old.tools)
+                        // An older Swarm changed something about it, and left these out. All it can say is that every tool should ask.
+                        val kept = old?.rules?.takeIf { old.url == new.url }?.let { if (new.asks && !old.asks) ToolRules(Permission.ASK) else it }
+                        (rules(value) ?: kept)?.let { new = new.ruled(it) }
                         if (!same) secrets.remove(id)
                         set { copy(servers = if (old == null) this.servers + new else this.servers.map { if (it.id == id) new else it }) }
                         if (key != null) secrets[id] = key

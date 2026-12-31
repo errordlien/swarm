@@ -240,12 +240,48 @@ function server(s, preset) {
       field('Name', 'name', { value: s?.name || x?.name || '', required: true, maxLength: 60 }),
       field('Address', 'url', { value: s?.url || x?.url || '', required: true, placeholder: x?.example || 'https://example.com/mcp', inputMode: 'url' }),
       x?.access !== 'OPEN' && x?.access !== 'SIGN_IN' && field('Key or token', 'key', { type: 'password', autocomplete: 'new-password', placeholder: s?.key ? 'Saved. Leave empty to keep it.' : x ? '' : 'If it needs one' }),
-      h('label.switch', {}, h('input', { type: 'checkbox', name: 'asks', checked: s ? s.asks : true }), 'Ask me before each use in our chat'),
-      h('p.quiet', {}, 'Scheduled tasks and watches always ask, unless you\'ve said always for that one.')],
-    work: f => connect('server', { id: s?.id, preset: preset?.id, name: f.get('name'), url: f.get('url'), key: f.get('key') || undefined, asks: f.get('asks') === 'on' }),
+      !s && h('p.quiet', {}, 'I ask before each use of its tools. Once it\'s connected, press Tools to change that for each one.')],
+    work: f => connect('server', { id: s?.id, preset: preset?.id, name: f.get('name'), url: f.get('url'), key: f.get('key') || undefined }),
   })
   return form
 }
+
+const MAY = { ALLOW: 'Allow', ASK: 'Ask me', OFF: 'Off' }
+
+/** What a server offers, and what each tool may do, some of them, or all. Every change is saved at once. */
+async function tools(id) {
+  const s = { ...state.servers.find(x => x.id === id), ...await send('server/tools', { id }) }
+  const problem = h('p.bad', { role: 'alert' }, s.problem && `I couldn't check for new tools. ${s.problem}`)
+  const picks = []
+  const select = (label, value, names, change) => h('select', { 'aria-label': label, async onchange() {
+    problem.textContent = ''
+    const may = this.value
+    try { await send('server/permit', { id, may, tools: names }); change(may) } catch (e) { problem.textContent = e.message }
+    show()
+  } }, h('option', { value: '', hidden: true }, 'Mixed'), Object.entries(MAY).map(([v, text]) => h('option', { value: v, selected: v === value }, text)))
+  const now = Object.fromEntries(s.tools.map(t => [t.name, t.may]))
+  const show = () => picks.forEach(([e, names]) => { const all = new Set(names.map(n => now[n])); e.value = all.size === 1 ? [...all][0] : '' })
+  const row = (title, about, names, sent = names) => {
+    const e = select(title, '', sent, may => names.forEach(n => { now[n] = may }))
+    picks.push([e, names])
+    return h('.row.tool', {}, h('.grow', {}, title, about && h('p.quiet', {}, about)), e)
+  }
+  const each = list => list.map(t => row(t.title, t.about, [t.name]))
+  const names = list => list.map(t => t.name)
+  const looks = s.tools.filter(t => t.reads), others = s.tools.filter(t => !t.reads)
+  const SAYS = "That's what the service says about them. I can't check."
+  dialog.replaceChildren(h('form', { method: 'dialog' }, h('h2', {}, s.name), problem,
+    row(h('b', {}, `All ${s.tools.length} tools`), 'And those it adds later.', names(s.tools), null),
+    h('p.quiet', {}, '"Allow" runs a tool without asking. "Off" hides it from me. Scheduled tasks and watches always ask, unless you\'ve said always for that one. A web page or file I read could trick me into misusing what\'s allowed.'),
+    looks.length && others.length
+      ? [row(h('b', {}, 'Only look things up'), SAYS, names(looks)), each(looks), row(h('b', {}, 'May change things'), 'Also those the service says nothing about.', names(others)), each(others)]
+      : [others.length === 0 && h('p.quiet', {}, SAYS), each(s.tools)],
+    h('.end', {}, h('button.main', {}, 'Done'))))
+  show()
+  if (!dialog.open) dialog.showModal()
+}
+
+const mayLine = s => [count(s.tools, 'tool'), s.may.ALLOW && `${s.may.ALLOW} allowed`, s.may.ASK && `${s.may.ASK} ask first`, s.may.OFF && `${s.may.OFF} off`].filter(Boolean).join(', ')
 
 const matrixIntro = () => ask({
   title: 'Use your Swarm settings and devices here?', yes: 'Sign in with Matrix',
@@ -311,8 +347,8 @@ function connectionsView() {
 
     h('h2', {}, 'Tools'),
     h('p.quiet', {}, 'Services I can look things up in or do things with, through MCP.'),
-    state.servers.map(s => h('.card', {}, h('.row', {}, h('h3.grow', {}, s.name), toggle('On', s.on, on => send('server/switch', { id: s.id, on }))), h('p.quiet', {}, `${s.url} · ${count(s.tools, 'tool')}`),
-      h('.row', {}, h('button', { onclick: () => server(s) }, 'Change'), s.signedIn && h('button', { onclick: async () => { try { await connect('server', { ...s, key: undefined, again: true }) && dialog.showModal() } catch (e) { tell(e.message) } } }, 'Sign in again'),
+    state.servers.map(s => h('.card', {}, h('.row', {}, h('h3.grow', {}, s.name), toggle('On', s.on, on => send('server/switch', { id: s.id, on }))), h('p.quiet', {}, `${s.url} · ${mayLine(s)}`),
+      h('.row', {}, s.tools > 0 && h('button', { onclick: async e => { const b = e.currentTarget; b.disabled = true; try { await tools(s.id) } catch (e) { tell(e.message) } finally { b.disabled = false } } }, 'Tools'), h('button', { onclick: () => server(s) }, 'Change'), s.signedIn && h('button', { onclick: async () => { try { await connect('server', { ...s, key: undefined, again: true }) && dialog.showModal() } catch (e) { tell(e.message) } } }, 'Sign in again'),
         h('button.danger', { onclick: confirm(`Disconnect ${s.name}?`, 'Its key or sign-in is deleted from this server.', 'Disconnect', 'server/remove', { id: s.id }) }, 'Disconnect')))),
     h('details', { open: state.servers.length === 0 || opened.has('presets'), ontoggle() { this.open ? opened.add('presets') : opened.delete('presets') } }, h('summary', {}, 'Connect a service'),
       state.presets.servers.filter(x => !state.servers.some(s => s.preset === x.id)).map(x => h('.row', { style: 'padding:.5rem 0' }, h('.grow', {}, h('h3', {}, x.name), h('p.quiet', {}, x.about)), h('button', { onclick: () => server(null, x) }, 'Connect'))),

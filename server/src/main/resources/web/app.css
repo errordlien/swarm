@@ -71,6 +71,9 @@ dialog h2 { margin: 0; }
 .arguments { background: var(--bg); border-radius: 10px; padding: .7rem .9rem; margin: 0; max-height: 40vh; overflow: auto; }
 .arguments dt { color: var(--quiet); font-size: .85rem; }
 .arguments dd { margin: 0 0 .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool { flex-wrap: nowrap; align-items: flex-start; }
+.tool .grow { min-width: 0; overflow-wrap: anywhere; }
+.tool select { width: 7rem; flex: none; }
 details > summary { cursor: pointer; color: var(--quiet); }
 .emoji { display: grid; grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr)); gap: .6rem; text-align: center; }
 .emoji b { display: block; font-size: 2rem; font-weight: 400; }

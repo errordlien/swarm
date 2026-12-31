@@ -1,16 +1,13 @@
 package app.swarm.ui
 
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,9 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -76,12 +71,14 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     // The same one each try, as it may have been saved with a mailbox that needs fixing.
     val fresh = remember { ToolServer(name = "", url = "", preset = preset?.id) }
     var shared by remember { mutableStateOf(existing?.mailboxes.orEmpty().joinToString("\n")) }
-    var asks by remember { mutableStateOf(existing?.asks ?: true) }
+    var added by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf<SwarmController.Connecting?>(null) }
     var copied by remember { mutableStateOf(false) }
     var browser by remember { mutableStateOf(false) }
     var ownApp by remember { mutableStateOf((preset?.access == ServerAccess.OWN_APP && preset.app == null) || existing?.client != null) }
+    // Straight on to what it brought.
+    added?.let { id -> state.settings.servers.firstOrNull { it.id == id } }?.let { return ToolPermissions(it, state, swarm, platform, onClose) }
     val url = normaliseServerUrl(address)
     val same = url == existing?.url
     val takesKey = preset == null || preset.access == ServerAccess.KEY
@@ -92,14 +89,14 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         val boxes = try { if (preset?.mailboxes == true) mailboxes(shared) else emptyList() } catch (e: ChatException) { problem = e.message; return }
         val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
         val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
-        val server = (existing ?: fresh).copy(name = named, url = url!!, asks = asks, client = client, mailboxes = boxes)
+        val server = (existing ?: fresh).copy(name = named, url = url!!, client = client, mailboxes = boxes)
         val now = swarm.connect(server, key.ifBlank { null }, again) { page -> browser = true; platform.openUrl(page) }
         connecting = now
         scope.launch {
             val failed = now.result()
             connecting = null
             browser = false
-            if (failed == null) return@launch onClose()
+            if (failed == null) return@launch if (existing == null) added = server.id else onClose()
             problem = failed.message
             if (failed is NeedsClientException) ownApp = true
         }
@@ -162,11 +159,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         }
         if (!ownApp && preset?.app != null && !browser) TextButton({ ownApp = true }) { Text("Use my organisation's own app") }
         if (url != null && isExposed(url)) Text("This address isn't encrypted. What's sent, and your key, could be read on the way. Use https if you can.", color = MaterialTheme.colorScheme.error, style = body)
-        Row(Modifier.fillMaxWidth().toggleable(asks, role = Role.Switch) { asks = it }, verticalAlignment = Alignment.CenterVertically) {
-            Text("Ask before using its tools", Modifier.weight(1f))
-            Switch(asks, null)
-        }
-        if (!asks) Text("Models will use these tools on their own. A web page or file a model reads could trick it into misusing them.", style = body, color = MaterialTheme.colorScheme.error)
+        if (existing == null) Text("Its tools ask you before each use. You can change that for each one once it's added.", style = body)
         if (browser) Text("Finish signing in in your browser, then come back here.", style = body, color = MaterialTheme.colorScheme.primary)
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = body) }
         // Some let anyone see their tools, and only ask when one is used.
