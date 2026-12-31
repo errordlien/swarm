@@ -508,6 +508,9 @@ internal class SettingsSync(
         return Read(value?.takeIf { it != JsonNull })
     }
 
+    /** Whether [name] may have been read by a Swarm from before shared mailboxes, which left them out. */
+    private fun mayHaveMailboxes(name: String) = name.startsWith(SERVER) && mutable.value.settings.servers.any { SERVER + it.id == name && it.url == Microsoft365.URL && it.mailboxes.isEmpty() }
+
     /** Joins what the server has into the copy, uses what's new, and gives the result. Null if the person signed out. */
     @Synchronized private fun takeIn(user: String, stored: Map<String, JsonObject>): Map<String, JsonObject>? {
         notice()
@@ -517,8 +520,11 @@ internal class SettingsSync(
         val news = LinkedHashMap<String, JsonElement?>()
         val marks = HashMap<String, String>()
         for ((type, section) in joined) for ((name, entry) in HiveSection.entries(section)) {
-            if (!isKnown(type, name) || (isSealed(name) && key == null) || before.seen[name]?.entry == mark(entry)) continue
+            if (!isKnown(type, name) || (isSealed(name) && key == null)) continue
+            val known = before.seen[name]?.entry == mark(entry)
+            if (known && !mayHaveMailboxes(name)) continue
             val read = read(entry, user, type, name, key) ?: continue
+            if (known && ((read.value as? JsonObject)?.get("mailboxes") as? JsonArray).isNullOrEmpty()) continue
             marks[name] = mark(entry)
             if (!isOnlyHere(mutable.value.settings, name)) news[name] = read.value
         }
@@ -588,8 +594,7 @@ internal class SettingsSync(
                         if (!same) secrets.remove(id)
                         set { copy(servers = if (old == null) this.servers + new else this.servers.map { if (it.id == id) new else it }) }
                         if (key != null) secrets[id] = key
-                        // Its tools say which mailboxes there are.
-                        if (!same || old.mailboxes != new.mailboxes) servers += new
+                        if (!same) servers += new
                         true
                     }
                 }

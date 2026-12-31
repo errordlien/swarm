@@ -73,6 +73,8 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     var key by remember { mutableStateOf("") }
     var clientId by remember { mutableStateOf(existing?.client?.id.orEmpty()) }
     var tenant by remember { mutableStateOf(existing?.client?.tenant.orEmpty()) }
+    // The same one each try, as it may have been saved with a mailbox that needs fixing.
+    val fresh = remember { ToolServer(name = "", url = "", preset = preset?.id) }
     var shared by remember { mutableStateOf(existing?.mailboxes.orEmpty().joinToString("\n")) }
     var asks by remember { mutableStateOf(existing?.asks ?: true) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -90,7 +92,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         val boxes = try { if (preset?.mailboxes == true) mailboxes(shared) else emptyList() } catch (e: ChatException) { problem = e.message; return }
         val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
         val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
-        val server = (existing ?: ToolServer(name = named, url = url!!, preset = preset?.id)).copy(name = named, url = url!!, asks = asks, client = client, mailboxes = boxes)
+        val server = (existing ?: fresh).copy(name = named, url = url!!, asks = asks, client = client, mailboxes = boxes)
         val now = swarm.connect(server, key.ifBlank { null }, again) { page -> browser = true; platform.openUrl(page) }
         connecting = now
         scope.launch {

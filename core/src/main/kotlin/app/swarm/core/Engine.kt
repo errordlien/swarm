@@ -96,10 +96,10 @@ internal class Engine(
     private val withoutSystem: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
     /** Checks a tool server answers, and returns what it offers. */
-    /** [open], and checks everything the person named for it can be reached. */
-    suspend fun check(server: ToolServer, key: String?): List<ServerTool> = open(server, key).also { builtIns[server.url]?.check(key, server.mailboxes) }
+    /** Checks everything the person named for [server] can be reached. */
+    suspend fun check(server: ToolServer, key: String?) = builtIns[server.url]?.check(key, server.mailboxes)
 
-    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key, server.mailboxes) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
+    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
 
     fun forget(serverId: String) = sessions.keys.removeAll { it.first == serverId }
 
@@ -290,12 +290,12 @@ internal class Engine(
         settings.servers.filter { it.on }.forEach { server ->
             // Taken now, so a key typed in later can't go to an address it wasn't meant for.
             val key = key(server.id)
-            server.tools.forEach { offered ->
+            (builtIns[server.url]?.offer(server.tools, server.mailboxes) ?: server.tools).forEach { offered ->
                 val base = "${server.name}_${offered.name}".replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(60)
                 val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first(names::add)
                 // OpenAI turns down a schema with no "properties" at all.
                 val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-                tools += Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.asks || work.alone != null, covers = { "${server.id} ${server.url}" }) { callServer(server, key, offered, it) }
+                tools += Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.asks || work.alone != null, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() }) { callServer(server, key, offered, it) }
             }
         }
         return tools.take(MAX_TOOLS)

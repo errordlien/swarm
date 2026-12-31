@@ -93,9 +93,9 @@ class BuiltInTest {
         val boxes = listOf("support@x.org")
         fun shared(tool: String, json: String) = runBlocking { office.call("tok", tool, args(json), boxes).text }
         answers["/v1.0/me"] = MockResponse(body = """{"mail":"sam@x.org"}""")
-        val tools = runBlocking { office.open("tok", boxes) }.associateBy { it.name }
+        val tools = office.offer(runBlocking { office.open("tok") }, boxes).associateBy { it.name }
         assertTrue("support@x.org" in tools.getValue("search_mail").description && "support@x.org" in tools.getValue("read_mail_attachment").schema.toString())
-        assertFalse("mailbox" in tools.getValue("list_events").schema.toString() || "mailbox" in runBlocking { office.open("tok") }.joinToString { it.schema.toString() })
+        assertFalse("mailbox" in tools.getValue("list_events").schema.toString() || "mailbox" in office.offer(Microsoft365.TOOLS, emptyList()).joinToString { it.schema.toString() })
 
         val at = "/v1.0/users/support@x.org"
         val mail = """{"id":"BB=","subject":"Help","receivedDateTime":"2026-12-30T22:30:00Z","hasAttachments":true,"body":{"contentType":"text","content":"Printer"}}"""

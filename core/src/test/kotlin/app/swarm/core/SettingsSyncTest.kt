@@ -351,7 +351,19 @@ class SettingsSyncTest {
         phone.signIn()
         phone.unlock()
         phone.until("has the mailboxes") { s -> s.settings.servers.singleOrNull()?.mailboxes == office.mailboxes }
-        Unit
+
+        // An older Swarm read the entry without them. After an update, they come in, and aren't taken away from the others.
+        val name = "server/office"
+        eventually("the phone has saved it") { phone.store.loadSettings().let { it.hive?.seen?.containsKey(name) == true && it.servers == phone.settings.servers } }
+        val without = JsonObject(mapOf("name" to JsonPrimitive("Work"), "url" to JsonPrimitive(office.url), "asks" to JsonPrimitive(true), "on" to JsonPrimitive(true), "preset" to JsonPrimitive(office.preset)))
+        val saved = phone.store.loadSettings()
+        val hive = saved.hive!!
+        assertFalse(hive.seen.getValue(name).print == fingerprint(without))
+        val before = entry(name)
+        phone.store.saveSettings(saved.copy(servers = listOf(office.copy(mailboxes = emptyList())), hive = hive.copy(seen = hive.seen + (name to hive.seen.getValue(name).copy(print = fingerprint(without))))))
+        val updated = phone.open()
+        assertNotNull(withTimeoutOrNull(10_000) { updated.state.first { it.settings.servers.singleOrNull()?.mailboxes == office.mailboxes } })
+        assertEquals(before, entry(name))
     }
 
     @Test fun `waits when the server can't be trusted to answer`() = runBlocking {

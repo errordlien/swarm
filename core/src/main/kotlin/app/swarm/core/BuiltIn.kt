@@ -10,8 +10,11 @@ import okhttp3.OkHttpClient
  * known by its exact address.
  */
 internal interface BuiltIn {
-    /** Checks it answers, and returns its tools. [mailboxes] are the server's own. */
-    suspend fun open(access: String?, mailboxes: List<String> = emptyList()): List<ServerTool>
+    /** Checks it answers, and returns its tools. */
+    suspend fun open(access: String?): List<ServerTool>
+
+    /** [tools] from [open], as models should see them now that the person has named [mailboxes]. */
+    fun offer(tools: List<ServerTool>, mailboxes: List<String>): List<ServerTool> = tools
 
     /** Checks each of [mailboxes] can be read, or says which can't. */
     suspend fun check(access: String?, mailboxes: List<String>) {}

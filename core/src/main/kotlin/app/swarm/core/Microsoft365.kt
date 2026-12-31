@@ -29,16 +29,15 @@ internal class Microsoft365(http: OkHttpClient, private val base: HttpUrl = URL.
     private val still = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     /** Checks the sign-in works, and returns the tools, which say whose account it is. */
-    override suspend fun open(access: String?, mailboxes: List<String>): List<ServerTool> {
+    override suspend fun open(access: String?): List<ServerTool> {
         val me = get(access, url("me") { addQueryParameter("\$select", "displayName,mail,userPrincipalName") })
         val who = visible(me.text("mail") ?: me.text("userPrincipalName") ?: me.text("displayName").orEmpty()).take(200)
-        return TOOLS.map { tool ->
-            val shared = mailboxes.isNotEmpty() && tool.name in MAIL_TOOLS
-            tool.copy(
-                description = tool.description + (if (who.isEmpty()) "" else " Account: $who.") + if (shared) " Can also read these shared mailboxes, one at a time: ${mailboxes.joinToString()}." else "",
-                schema = if (shared) withMailbox(tool.schema, mailboxes) else tool.schema,
-            )
-        }
+        return if (who.isEmpty()) TOOLS else TOOLS.map { it.copy(description = "${it.description} Account: $who.") }
+    }
+
+    override fun offer(tools: List<ServerTool>, mailboxes: List<String>): List<ServerTool> = if (mailboxes.isEmpty()) tools else tools.map { tool ->
+        if (tool.name !in MAIL_TOOLS) tool
+        else tool.copy(description = "${tool.description} Can also read these shared mailboxes, one at a time: ${mailboxes.joinToString()}.", schema = withMailbox(tool.schema, mailboxes))
     }
 
     override suspend fun check(access: String?, mailboxes: List<String>) = mailboxes.forEach { box ->

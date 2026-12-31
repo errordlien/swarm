@@ -1771,13 +1771,13 @@ class SwarmController(
                 mutable.update { it.copy(signingIn = it.signingIn - 1) }
             }
             tokens = new
-            return try { engine.check(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
+            return try { engine.open(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
         }
         val tools = if (again || (!moved && use == null && signIn.lacks(server))) signedIn(SignInNeeded(null)) else {
             // If renewing doesn't work, signing in from scratch may.
             val access = if (use != null || moved) null else try { signIn.access(server) } catch (_: ChatException) { null }
             try {
-                engine.check(server, use ?: access)
+                engine.open(server, use ?: access)
             } catch (e: SignInNeeded) {
                 if (use != null) throw ChatException("${server.name} didn't accept that key.", e)
                 signedIn(e)
@@ -1807,6 +1807,12 @@ class SwarmController(
             saveKeys()
         }
         saveSettings()
+        // Only now, so one mailbox that won't open doesn't undo a sign-in or take the rest away.
+        if (server.mailboxes.isNotEmpty()) try {
+            engine.check(server, use ?: signIn.access(server))
+        } catch (e: ChatException) {
+            throw ChatException("${server.name} is saved, but there's a problem with its shared mailboxes. ${e.message}", e)
+        }
     }
 
     /** Work that takes the person to their browser, and carries on if the screen that asked goes away meanwhile. */
