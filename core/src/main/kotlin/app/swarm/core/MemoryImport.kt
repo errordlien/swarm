@@ -14,7 +14,7 @@ val memorySources = listOf("ChatGPT" to "https://chatgpt.com/", "Claude" to "htt
 
 /** What the person asks the other assistant. */
 const val MEMORY_PROMPT = "I'm setting up another assistant and want to take what you know about me with me. " +
-    "List everything you've remembered about me: saved memories, how I like you to answer, and lasting facts from our past chats, such as my work, projects, interests, tools and preferences. " +
+    "List everything you've remembered about me: saved memories, how I like you to answer, and lasting facts from our past chats, such as my work, projects, interests, tools and preferences. Don't sum them up or leave any out. " +
     "Write one fact on each line, starting with \"- \", in one short sentence of its own, in my words where you can. " +
     "Put all of it in a single code block, with no headings or dates. Leave out passwords, keys and anything that only mattered in one chat. " +
     "If there's more than fits, stop at the end of a line and I'll ask you to go on."
@@ -95,9 +95,9 @@ private val HEADING = Regex("^(?:#{1,6}\\s.*|\\*\\*[^*]+\\*\\*)$")
 private val SPACE = Regex("\\s+")
 private val SENTENCE = Regex("(?<=[.!?。！？])\\s+")
 
-/** The separate facts in what another assistant wrote. */
+/** The separate facts in what another assistant wrote. The question may have been copied along with it. */
 fun memoriesIn(answer: String): List<String> {
-    val lines = answer.take(MAX_MEMORIES).lines()
+    val lines = answer.take(MAX_MEMORIES).replace(MEMORY_PROMPT, "").lines()
     var inside = false
     // Outside a code block, only a list is facts. The rest is the assistant talking.
     val inBlock = lines.map { line -> if (line.trimStart().startsWith("```")) { inside = !inside; false } else inside }

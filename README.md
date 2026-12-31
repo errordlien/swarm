@@ -186,9 +186,9 @@ or delete them. Notes go to whichever model you're using, cloud ones included,
 so there's a switch to turn memory off. Once a chat has files, web pages or
 other tool results in it, Swarm asks you before a model changes a note.
 
-To bring over what ChatGPT, Claude, Gemini or Copilot remembers, choose Import in
-the same place. Swarm copies a question for you to ask that assistant; paste its
-answer back and tick what to keep. It can also read the memories in Claude's data
+To bring over what ChatGPT, Claude, Gemini or Copilot remembers, choose Import
+from another AI in the same place. Copy the prompt it shows, send it to that
+assistant, paste its answer back and tick what to keep. It can also read the memories in Claude's data
 export. It doesn't bring over past chats.
 
 ## Linking devices

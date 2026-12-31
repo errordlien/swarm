@@ -23,6 +23,8 @@ class MemoryImportTest {
         assertEquals(listOf("Has 2 dogs"), memoriesIn("Here:\n```\n- Has 2 dogs"))
         assertEquals(listOf("Has 2 dogs", "Likes tea"), memoriesIn("Here:\n```\nHas 2 dogs\n```\nAnd more:\n- Likes tea"))
         assertEquals(emptyList<String>(), memoriesIn("```\n```"))
+        assertEquals(emptyList<String>(), memoriesIn(MEMORY_PROMPT))
+        assertEquals(listOf("Has 2 dogs"), memoriesIn("$MEMORY_PROMPT\n\n- Has 2 dogs"))
     }
 
     @Test fun `keeps facts that look alike, short or bold`() {
