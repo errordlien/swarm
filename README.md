@@ -128,7 +128,8 @@ other tools were used in Main, it asks before making a channel itself.
 
 In a channel (or a project's coordinator), press **Watch**, or just ask, to have
 something run by itself: a morning brief, a check-in through the day, an eye on a page
-or price, or a reminder. A watch in Main can look through the other channels too.
+or price, or a reminder. A watch in Main can look through the other channels too. Ask in
+Main for a watch in any channel, and it works and reports there.
 It reports in the channel, and says nothing when there's nothing new. **Activity**
 shows what needs you, what's running, what's next and what finished, with quiet
 hours and a daily token limit.

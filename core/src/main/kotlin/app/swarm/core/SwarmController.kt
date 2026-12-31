@@ -673,7 +673,7 @@ class SwarmController(
     private fun SwarmState.under(chat: Conversation, model: ModelRef?): Pair<List<TeamChannel>?, String?> {
         if (chat.projectId != MAIN_CHANNEL.id) return null to null
         settings.devices.firstOrNull { it.id == model?.device && !it.channels }?.let { return null to it.name }
-        return shared(channels.filter { it.id != MAIN_CHANNEL.id }.map { it to coordinator(it.id) }, { "${it.title}, ${it.plan.words()}, ${it.words()}" }) { moment(it, here) } to null
+        return shared(channels.filter { it.id != MAIN_CHANNEL.id }.map { it to coordinator(it.id) }, { it.forTeam() }) { moment(it, here) } to null
     }
 
     private fun SwarmState.team(coordinator: Conversation): Team? = if (coordinator.isWatch && coordinator.projectId == MAIN_CHANNEL.id) {
@@ -684,12 +684,20 @@ class SwarmController(
         },
         threadModels(coordinator).keys.toList(),
         coordinator.path().takeLastWhile { it.role != Role.USER || it.fromTeam }.sumOf { m -> m.teamChanges().count { it is TeamChange.Start } },
-        project(coordinator.projectId)?.takeIf { runsWatches && !keysUnreadable }?.watching?.map { TeamWatch(it.id, it.title, it.plan.words(), it.words(), it.task, it.last?.text.orEmpty()) },
+        project(coordinator.projectId)?.takeIf { runsWatches && !keysUnreadable }?.watching?.map { it.forTeam() },
         project(coordinator.projectId)?.isChannel == true, "${moment(now(), here)} in ${here.id}", LocalDateTime.ofInstant(Instant.ofEpochMilli(now()), here).toString().take(16),
         channels, behind = behind,
     ) }
 
     private val here: ZoneId get() = watchKeeper?.zone ?: ZoneId.systemDefault()
+
+    private fun Watch.forTeam() = TeamWatch(id, title, plan.words(), words(), task, last?.text.orEmpty())
+
+    /** Where a coordinator's [channel] is: Main can reach those under it, and the rest only themselves. Null if it isn't there. */
+    private fun SwarmState.placeFor(coordinator: Conversation, channel: String?): String? {
+        if (channel == null || coordinator.projectId != MAIN_CHANNEL.id) return coordinator.projectId
+        return (channels.firstOrNull { it.id == channel } ?: channels.firstOrNull { it.name.equals(channel, ignoreCase = true) })?.id
+    }
 
     private fun Watch.words(): String {
         val next = next(now(), state.value.settings.quietHours)
@@ -715,13 +723,13 @@ class SwarmController(
                 if (change.id in s.chats) s else s.copy(chats = s.chats + (chat.id to chat)).posting(Mail(mailId(chat.id), chat.id, change.task, now()))
             }
             is TeamChange.Tell -> if (s.chats[change.thread]?.let { it.isThread && it.projectId == coordinator.projectId } == true) s.posting(Mail(change.id, change.thread, change.text, now())) else s
-            is TeamChange.AddWatch -> s.withProject(coordinator.projectId) { p ->
+            is TeamChange.AddWatch -> s.withProject(s.placeFor(coordinator, change.channel)) { p ->
                 val at = now()
                 val watch = Watch(change.id, change.title, change.task, change.plan, here.id, watches.me, at = at, wanted = if (change.plan.repeat == Repeat.MINUTES) at else 0)
                 if (p.watches.any { it.id == watch.id } || p.watching.size >= Watch.MOST) p else p.copy(watches = p.watches + watch)
             }
             is TeamChange.Channel -> if (change.made && coordinator.projectId == MAIN_CHANNEL.id) s.adding(change.idea, coordinator.model) else s
-            is TeamChange.ChangeWatch -> s.withProject(coordinator.projectId) { it.watch(change.id) { w -> w.doing(change.action) } }
+            is TeamChange.ChangeWatch -> s.withProject(s.channels.firstOrNull { p -> coordinator.projectId == MAIN_CHANNEL.id && p.watching.any { it.id == change.id } }?.id ?: coordinator.projectId) { it.watch(change.id) { w -> w.doing(change.action) } }
             is TeamChange.Stop -> if (s.chats[change.thread]?.let { it.isThread && it.projectId == coordinator.projectId } == true) s.shelving(change.thread) else s
         }
     }

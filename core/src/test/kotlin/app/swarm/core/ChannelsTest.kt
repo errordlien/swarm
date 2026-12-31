@@ -154,9 +154,39 @@ class ChannelsTest {
         assertEquals(setOf(READ_CHANNEL, SEARCH_CHANNELS), tools(asked.last()).filterTo(HashSet()) { it in TEAM_TOOLS })
     }
 
+    @Test fun `Main sets up and changes watches in any channel, also one it just made`() = runBlocking {
+        val when_ = """"start":"2099-01-01T07:00","repeat":"daily""""
+        script["Watch"] = {
+            uses(
+                "add_watch" to """{"title":"Bills","task":"Check the bills","channel":"house",$when_}""",
+                "create_channel" to """{"name":"Car","purpose":"Selling the car."}""",
+                "add_watch" to """{"title":"Ads","task":"Check the ads","channel":"Car",$when_}""",
+                "add_watch" to """{"title":"Here","task":"Check here",$when_}""",
+                "add_watch" to """{"title":"Lost","task":"Check nothing","channel":"Boat",$when_}""",
+            )
+        }
+        val calls = say(MAIN_CHANNEL.id, "Watch it all").steps.single().calls
+        assertEquals(calls.map { it.result }.toString(), listOf(true, true, true, true, false), calls.map { it.state == CallState.DONE })
+        fun watches(name: String) = swarm.state.value.channels.first { it.name == name }.watching
+        assertEquals(listOf("Here", "Ads", "Bills", null), listOf("Main", "Car", "House", "Work").map { watches(it).singleOrNull()?.title })
+
+        val id = watches("House").single().id
+        script["Pause the bills"] = { uses("list_watches" to "{}", "change_watch" to """{"watch":"$id","action":"pause"}""") }
+        val (list, change) = say(MAIN_CHANNEL.id, "Pause the bills").steps.single().calls
+        assertTrue(list.result!!, "[$id] In House: Bills" in list.result!!)
+        assertEquals("Bills, in House", change.about)
+        assertTrue(watches("House").single().paused && !watches("Main").single().paused)
+    }
+
+    @Test fun `a channel sets up its own watches, and only there`() = runBlocking {
+        script["Watch"] = { uses("add_watch" to """{"title":"Bills","task":"Check the bills","channel":"Work","start":"2099-01-01T07:00","repeat":"daily"}""") }
+        say(house.id, "Watch the bills")
+        assertEquals(listOf(house.id), swarm.state.value.channels.filter { it.watching.isNotEmpty() }.map { it.id })
+    }
+
     @Test fun `long channels are read a part at a time`() = runBlocking {
         val said = (1..60).map { Message("m$it", if (it == 1) null else "m${it - 1}", if (it % 2 == 1) Role.USER else Role.ASSISTANT, "Number $it. ".padEnd(1_000, 'x'), createdAt = it.toLong()) }
-        val all = shared(listOf(house to Conversation(house.coordinatorId, "House", 1, 1, said, "m60", projectId = house.id)), { "" }) { "then" }
+        val all = shared(listOf(house to Conversation(house.coordinatorId, "House", 1, 1, said, "m60", projectId = house.id)), { TeamWatch(it.id, it.title, "", "", it.task, "") }) { "then" }
         val read = channelTools(all, true, { _, _ -> null }) {}.first { it.name == READ_CHANNEL }
         suspend fun page(before: Int?) = read.run(parse("""{"channel":"House"${before?.let { ",\"before\":$it" }.orEmpty()}}""") as JsonObject).text
         val first = page(null)

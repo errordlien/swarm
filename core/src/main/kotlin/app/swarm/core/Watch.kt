@@ -163,49 +163,58 @@ private fun JsonObject.watch() = word("watch")?.trim('[', ']')
 internal fun watchChange(key: String, name: String, args: JsonObject): TeamChange? = when (name) {
     ADD_WATCH -> runCatching { planIn(args) }.getOrNull()?.takeIf { it.problem() == null }?.let { plan ->
         val task = args.word("task") ?: return null
-        TeamChange.AddWatch(digest(key).take(8), (args.word("title") ?: task).replace(Regex("\\s+"), " ").take(Watch.MAX_TITLE), task, plan)
+        TeamChange.AddWatch(digest(key).take(8), (args.word("title") ?: task).replace(Regex("\\s+"), " ").take(Watch.MAX_TITLE), task, plan, args.word("channel")?.trim('"', '[', ']', '#')?.trim()?.ifEmpty { null })
     }
     CHANGE_WATCH -> args.watch()?.let { id -> WatchAction.entries.firstOrNull { it.name.equals(args.word("action"), ignoreCase = true) }?.let { TeamChange.ChangeWatch(id, it) } }
     else -> null
 }
 
-/** [take] works out the change a call makes, and [done] counts it once it's allowed. */
-internal fun watchTools(team: Team, watches: List<TeamWatch>, take: (String, JsonObject) -> TeamChange?, done: () -> Unit): List<Tool> {
-    val known = watches.associateByTo(LinkedHashMap()) { it.id }
+/** A watch, and the channel it's in, or null for the one this is about. */
+private class Placed(val channel: String?, val watch: TeamWatch)
+
+/** [take] works out the change a call makes, and [done] counts it once it's allowed. For Main, [channels] are those under it by now. */
+internal fun watchTools(team: Team, watches: List<TeamWatch>, channels: () -> List<TeamChannel>, take: (String, JsonObject) -> TeamChange?, done: () -> Unit): List<Tool> {
+    val main = team.channels != null
+    val known = LinkedHashMap<String, Placed>()
+    watches.forEach { known[it.id] = Placed(null, it) }
+    channels().forEach { channel -> channel.watching.forEach { known[it.id] = Placed(channel.name, it) } }
     fun no(why: String) = ToolResult(why, failed = true)
     return listOf(
         Tool(
             ADD_WATCH, "Set up a watch",
-            "Sets up something for you to do by yourself, once or regularly, and report in this chat: keeping an eye on something, a morning brief, a check-in, a reminder. " +
+            "Sets up something for you to do by yourself, once or regularly, and report in this chat${if (main) ", or in a channel under it" else ""}: keeping an eye on something, a morning brief, a check-in, a reminder. " +
                 "You'll get only the task then, not this chat, so write down everything you'd need, and when it's worth telling the person. Tools that ask first still do, so the first run may wait for them. It's ${team.clock}.",
-            schema(Triple("title", "string", "A few words"), Triple("task", "string", "What to do each time, and what to tell the person or when to leave them alone"), *PLAN_FIELDS),
+            schema(Triple("title", "string", "A few words"), Triple("task", "string", "What to do each time, and what to tell the person or when to leave them alone"), *(if (main) arrayOf(Triple("channel?", "string", "The name of the channel it's for, which it then reports in. Leave it out for Main")) else emptyArray()), *PLAN_FIELDS),
             asks = false, wary = true, about = { args -> runCatching { planIn(args) }.getOrNull()?.takeIf { it.problem() == null }?.words() },
         ) { args ->
             val plan = try { planIn(args) } catch (e: IllegalArgumentException) { return@Tool no(e.message!!) }
             plan.problem()?.let { return@Tool no(it) }
             val add = take(ADD_WATCH, args) as? TeamChange.AddWatch ?: return@Tool no("Say what to do each time.")
+            val place = if (!main || add.channel == null || add.channel.equals(MAIN_CHANNEL.name, ignoreCase = true) || add.channel == MAIN_CHANNEL.id) null
+            else channels().named(args) ?: return@Tool no("There's no channel called ${add.channel}. The channels are: ${channels().joinToString { it.name }.ifEmpty { "none yet" }}. One you only suggested isn't there until the person takes it.")
             when {
                 add.task.length > Watch.MAX_TASK -> no("That task is too long. Keep it under ${Watch.MAX_TASK} characters.")
-                known.size >= Watch.MOST -> no("There are already ${Watch.MOST} watches here. Delete one first.")
+                known.values.count { it.channel == place?.name } >= Watch.MOST -> no("There are already ${Watch.MOST} watches there. Delete one first.")
                 plan.repeat == Repeat.ONCE && team.time.isNotEmpty() && plan.start < team.time -> no("That time has already gone. It's ${team.clock}.")
                 else -> {
                     done()
-                    known[add.id] = TeamWatch(add.id, add.title, plan.words(), "just set up", add.task, "")
-                    ToolResult("Set up as ${add.id}: ${plan.words()}." + if (plan.repeat == Repeat.MINUTES) " The first run starts now." else "")
+                    known[add.id] = Placed(place?.name, TeamWatch(add.id, add.title, plan.words(), "just set up", add.task, ""))
+                    ToolResult("Set up${place?.let { " in ${it.name}" }.orEmpty()} as ${add.id}: ${plan.words()}." + if (plan.repeat == Repeat.MINUTES) " The first run starts now." else "")
                 }
             }
         },
-        Tool(LIST_WATCHES, "See the watches", "Lists what's set up to run by itself in this chat, with ids and how it last went.", schema(), asks = false) {
-            ToolResult(if (known.isEmpty()) "There are none." else known.values.joinToString("\n\n") { w ->
-                "[${w.id}] ${w.title}: ${w.plan}, ${w.state}\nTask: ${w.task.take(500)}" + if (w.last.isEmpty()) "" else "\nLast time: ${w.last.take(500)}"
-            })
+        Tool(LIST_WATCHES, "See the watches", "Lists what's set up to run by itself in this chat${if (main) " and in the channels under it" else ""}, with ids and how it last went.", schema(), asks = false) {
+            ToolResult(if (known.isEmpty()) "There are none." else known.values.joinToString("\n\n") { it.watch.let { w ->
+                // What came of one elsewhere is for reading that channel, which counts as something from outside.
+                "[${w.id}] ${it.channel?.let { name -> "In $name: " }.orEmpty()}${w.title}: ${w.plan}, ${w.state}\nTask: ${w.task.take(500)}" + if (it.channel != null || w.last.isEmpty()) "" else "\nLast time: ${w.last.take(500)}"
+            } })
         },
         Tool(
             CHANGE_WATCH, "Change a watch", "Pauses, resumes, deletes or runs a watch now. To change what it does or when, delete it and set up a new one.",
             schema(Triple("watch", "string", "Its id, from $LIST_WATCHES"), Triple("action", "string", "pause, resume, delete or run_now")),
-            asks = false, wary = true, about = { args -> known[args.watch()]?.title },
+            asks = false, wary = true, about = { args -> known[args.watch()]?.let { it.watch.title + it.channel?.let { name -> ", in $name" }.orEmpty() } },
         ) { args ->
-            val watch = known[args.watch()] ?: return@Tool no("There's no watch with that id. Use $LIST_WATCHES.")
+            val watch = known[args.watch()]?.watch ?: return@Tool no("There's no watch with that id. Use $LIST_WATCHES.")
             val change = take(CHANGE_WATCH, args) as? TeamChange.ChangeWatch ?: return@Tool no("\"action\" has to be pause, resume, delete or run_now.")
             done()
             if (change.action == WatchAction.DELETE) known -= watch.id
@@ -213,7 +222,7 @@ internal fun watchTools(team: Team, watches: List<TeamWatch>, take: (String, Jso
                 WatchAction.PAUSE -> "Paused."
                 WatchAction.RESUME -> "Resumed."
                 WatchAction.DELETE -> "Deleted."
-                WatchAction.RUN_NOW -> "It's about to run. If there's something to tell, it comes to this chat by itself."
+                WatchAction.RUN_NOW -> "It's about to run. If there's something to tell, it comes to its chat by itself."
             })
         },
     )
