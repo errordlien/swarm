@@ -968,7 +968,7 @@ class SwarmController(
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, history, "", if (turn?.alone != null) null else state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, team = team, folders = folders.mounts(linked))
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, history, "", if (turn?.alone != null) null else state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, team = team, folders = folders.mounts(linked), shelf = project?.files.orEmpty())
         start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }

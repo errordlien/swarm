@@ -22,7 +22,7 @@ private fun unescape(text: String): String = if ('&' !in text) text else REFEREN
 }
 
 /** Where the tag that starts at [open] ends. A quoted value may have a > in it. */
-private fun endOfTag(text: String, open: Int): Int {
+internal fun endOfTag(text: String, open: Int): Int {
     var quote = ' '
     for (i in open + 1 until text.length) {
         val c = text[i]

@@ -5,12 +5,19 @@ import org.apache.pdfbox.io.IOUtils
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
+import org.apache.pdfbox.pdmodel.PDResources
 import org.apache.pdfbox.pdmodel.common.PDRectangle
 import org.apache.pdfbox.pdmodel.font.PDType0Font
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary
+import org.apache.pdfbox.pdmodel.interactive.form.PDButton
+import org.apache.pdfbox.pdmodel.interactive.form.PDCheckBox
+import org.apache.pdfbox.pdmodel.interactive.form.PDChoice
+import org.apache.pdfbox.pdmodel.interactive.form.PDPushButton
+import org.apache.pdfbox.pdmodel.interactive.form.PDRadioButton
+import org.apache.pdfbox.pdmodel.interactive.form.PDTextField
 import org.apache.pdfbox.rendering.ImageType
 import org.apache.pdfbox.rendering.PDFRenderer
 import org.apache.pdfbox.text.PDFTextStripper
@@ -35,6 +42,75 @@ object PdfBox : PdfTools {
             // Big enough to read, however large the page says it is.
             val scale = 1500f / maxOf(box.width, box.height, 1f)
             ByteArrayOutputStream().also { ImageIO.write(renderer.renderImage(page, scale, ImageType.RGB), "jpeg", it) }.toByteArray()
+        }
+    }
+
+    /** Opens a file to change it, unless that would undo what its author wanted. */
+    private fun <T> change(bytes: ByteArray, work: (PDDocument) -> T): T = Loader.loadPDF(bytes).use { file ->
+        if (file.isEncrypted) throw ChatException("It's protected against changes.")
+        if (file.signatureDictionaries.isNotEmpty()) throw ChatException("It's signed, and any change would break the signature.")
+        work(file)
+    }
+
+    private fun saved(file: PDDocument) = ByteArrayOutputStream().also(file::save).toByteArray()
+
+    override fun count(bytes: ByteArray): Int = Loader.loadPDF(bytes).use { it.numberOfPages }
+
+    override fun fields(bytes: ByteArray): List<PdfField> = Loader.loadPDF(bytes).use { file ->
+        file.documentCatalog.acroForm?.fieldTree?.asSequence()?.filter { it is PDTextField || it is PDButton && it !is PDPushButton || it is PDChoice }?.take(500)?.map { field ->
+            val options = when (field) {
+                is PDCheckBox -> listOf("yes", "no")
+                is PDRadioButton -> field.exportValues.ifEmpty { field.onValues.toList() }
+                is PDChoice -> field.options
+                else -> emptyList()
+            }
+            PdfField(field.fullyQualifiedName, field.alternateFieldName.orEmpty(), if (field is PDCheckBox) (if (field.isChecked) "yes" else "no") else if (field is PDChoice) field.value.joinToString() else field.valueAsString.orEmpty(), options, field.isReadOnly)
+        }?.toList().orEmpty()
+    }
+
+    override fun fill(bytes: ByteArray, values: Map<String, String>): ByteArray = change(bytes) { file ->
+        val form = file.documentCatalog.acroForm ?: throw ChatException("It has no form to fill in.")
+        if (form.xfaIsDynamic()) throw ChatException("It's a kind of form only Adobe's own programs can fill in.")
+        // The same form again in another shape, which would go on showing the old answers.
+        if (form.hasXFA()) form.xfa = null
+        for ((name, value) in values) {
+            val field = form.getField(name) ?: throw ChatException("There's no field \"$name\" in it.")
+            if (field.isReadOnly) throw ChatException("The field \"$name\" can't be changed.")
+            try {
+                when (field) {
+                    is PDCheckBox -> if (value.trim().lowercase() in setOf("yes", "true", "on", "x", "1", field.onValue.lowercase())) field.check() else field.unCheck()
+                    else -> field.setValue(value)
+                }
+            } catch (e: IllegalArgumentException) {
+                throw ChatException("The field \"$name\" can't hold \"$value\". It only takes certain answers, or its font doesn't have those letters.", e)
+            }
+        }
+        saved(file)
+    }
+
+    override fun arrange(files: List<ByteArray>, pages: List<PdfPick>): ByteArray {
+        // Pages say some things only through the file they're in.
+        fun PDPage.settle() { val (r, m, c, t) = listOf(resources, mediaBox, cropBox, rotation); resources = r as PDResources?; mediaBox = m as PDRectangle; cropBox = c as PDRectangle; rotation = t as Int }
+        if (files.size == 1 && pages.distinctBy { it.page }.size == pages.size) return change(files.single()) { file ->
+            // Within one file, so its form and bookmarks stay.
+            val all = (0 until file.numberOfPages).map(file::getPage)
+            all.forEach { it.settle() }
+            repeat(all.size) { file.removePage(0) }
+            pages.forEach { pick -> file.addPage(all[pick.page].also { it.rotation = Math.floorMod(it.rotation + pick.turn, 360) }) }
+            saved(file)
+        }
+        val open = mutableListOf<PDDocument>()
+        try {
+            files.forEach { bytes -> open += Loader.loadPDF(bytes).also { if (it.isEncrypted) { it.close(); throw ChatException("One of them is protected against changes.") } } }
+            return PDDocument(IOUtils.createMemoryOnlyStreamCache()).use { new ->
+                pages.forEach { pick ->
+                    val old = open[pick.file].getPage(pick.page)
+                    new.importPage(old).also { it.resources = old.resources; it.rotation = Math.floorMod(old.rotation + pick.turn, 360) }
+                }
+                saved(new)
+            }
+        } finally {
+            open.forEach { it.close() }
         }
     }
 

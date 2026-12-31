@@ -85,8 +85,17 @@ that changes something.
   sends those to the model, not the file. A scanned PDF goes as pictures of its
   first ten pages, for models that can see. The model can also make Word, PDF,
   Excel and PowerPoint files. They show in the chat with **Open** and **Save**, and
-  come to your phone when a linked PC made them. Asking for a change makes a new
-  file, so a document you attached keeps its own look only in the original.
+  come to your phone when a linked PC made them.
+- **Changing your own files**: ask for a change to a Word, Excel or PowerPoint
+  file and only that part changes. Fonts, tables, headers, pictures, charts and
+  macros stay. In Excel, formulas, totals, tables and charts follow rows and
+  columns that go in or out. A file from the chat comes back as a changed copy.
+  One in a linked folder is changed where it is, after asking you, and the chat
+  keeps the file as it was. Not possible: adding or swapping pictures, changing
+  charts, pivot tables or SmartArt, tracked changes, and the older .doc, .xls and
+  .ppt. Excel works out formulas when it opens the file, so a preview may show
+  them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
+  pages, but not change the words on a page.
 
 ## Folders in projects
 

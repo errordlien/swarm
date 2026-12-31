@@ -53,7 +53,7 @@ internal fun makeTools(pdf: PdfTools?, files: ChatFiles): List<Tool> {
     return listOf(
         Tool(
             "make_document", if (pdf != null) "Make a Word document or PDF" else "Make a Word document",
-            "Makes a ${if (pdf != null) "Word (.docx) or PDF" else "Word (.docx)"} file from Markdown, with headings, lists, tables, links and code. Use it when the person wants a file to send, print or keep. To change one, make it again in full under the same name. $pictures",
+            "Makes a ${if (pdf != null) "Word (.docx) or PDF" else "Word (.docx)"} file from Markdown, with headings, lists, tables, links and code. Use it when the person wants a file to send, print or keep. To change one, use edit_document if you have it, which keeps how it looks. Otherwise make it again in full under the same name. $pictures",
             schema(name.copy(third = "What to call it, ending in .docx" + if (pdf != null) " or .pdf" else ""), Triple("markdown", "string", "Everything in the document, starting with its title as a # heading")),
             asks = false, extra = true,
         ) { args ->

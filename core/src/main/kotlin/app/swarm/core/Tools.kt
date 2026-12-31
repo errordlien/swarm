@@ -1,6 +1,7 @@
 package app.swarm.core
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -58,8 +59,12 @@ fun schema(vararg fields: Triple<String, String, String>): JsonObject = buildJso
 /** A call's arguments for the person to read: names and plain values, or the raw text if it isn't JSON. */
 fun toolArguments(json: String): List<Pair<String, String>> {
     val all = parse(json) as? JsonObject ?: return listOf("Arguments" to visible(json))
-    return all.map { (name, value) -> visible(name).replace('_', ' ').replaceFirstChar { it.uppercase() } to visible((value as? JsonPrimitive)?.content ?: value.toString()) }
+    return all.map { (name, value) -> visible(name).replace('_', ' ').replaceFirstChar { it.uppercase() } to visible((value as? JsonPrimitive)?.content ?: steps(value) ?: value.toString()) }
 }
+
+/** A list of things to do, one to a line. Text stays in quotes, so what's in one can't pass for another. */
+private fun steps(value: JsonElement): String? = (value as? JsonArray)?.takeIf { it.isNotEmpty() && it.all { step -> step is JsonObject } }
+    ?.mapIndexed { i, step -> "${i + 1}. " + (step as JsonObject).entries.joinToString(", ") { (name, said) -> "${JsonPrimitive(name).toString().removeSurrounding("\"")}: $said" } }?.joinToString("\n")
 
 /** Look like nothing, though Unicode doesn't call them invisible. */
 private val BLANKS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
