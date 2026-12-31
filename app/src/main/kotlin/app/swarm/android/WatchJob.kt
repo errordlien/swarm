@@ -13,6 +13,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -31,7 +32,7 @@ class WatchJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         running++
         val swarm = (application as SwarmApplication).swarm
-        going[params.jobId] = scope.launch {
+        going[params.jobId] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var done = false
             try {
                 swarm.runDue()
@@ -85,8 +86,8 @@ class WatchJob : JobService() {
                 return
             }
             // One that's overdue waits for something, like tomorrow's tokens. Swarm looks again now and then.
-            val time = maxOf(at, System.currentTimeMillis() + SOON)
-            runCatching { jobs.schedule(job(context, ORDINARY).setMinimumLatency(time - System.currentTimeMillis()).setPersisted(true).build()) }.onFailure { Log.w("Swarm", "No job for watches", it) }
+            val time = System.currentTimeMillis().let { if (at > it) at else it + SOON }
+            runCatching { jobs.schedule(job(context, ORDINARY).setMinimumLatency(maxOf(0, time - System.currentTimeMillis())).setPersisted(true).build()) }.onFailure { Log.w("Swarm", "No job for watches", it) }
             alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, alarm)
         }
 
