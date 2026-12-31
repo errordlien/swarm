@@ -44,6 +44,8 @@ class SettingsSyncTest {
     /** The account's data: type to content. */
     private val stored = ConcurrentHashMap<String, JsonObject>()
     private val log = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** How often a device asked for Swarm's settings. */
+    private val reads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var broken = false
     @Volatile private var dead = false
     private val providerKeys = ConcurrentHashMap.newKeySet<String>()
@@ -82,6 +84,7 @@ class SettingsSyncTest {
                     path[path.size - 2] == "account_data" -> {
                         assertEquals("@$user:example.org", path[path.size - 3])
                         val type = path.last()
+                        if (request.method == "GET" && type == SettingsSync.SWARM) reads.incrementAndGet()
                         if (request.method == "GET") stored["$user $type"]?.let { ok(it.toString()) } ?: no(404, "M_NOT_FOUND")
                         else { store(type, parse(request.body!!.utf8()) as JsonObject, user); ok() }
                     }
@@ -332,6 +335,25 @@ class SettingsSyncTest {
         assertTrue(tablet.settings.linksItself)
         phone.until("listed again") { s -> s.settings.known.any { it.name == "slate" } }
         assertEquals(setOf("pc"), phone.linked)
+    }
+
+    @Test fun `signing out takes a device off the list, even while it's waiting its turn to write`() = runBlocking {
+        recoverable()
+        // Slow, so once it finds something to write, it waits at least 3 seconds and up to 15.
+        val phone = Device("phone", links = true, second = 3_000)
+        phone.signIn(); phone.unlock()
+        eventually("listed") { stored["ada ${SettingsSync.SWARM}"] != null && phone.settings.known.size == 1 }
+        // The server loses what's there, so it wants to write it again.
+        val before = reads.get()
+        store(SettingsSync.SWARM, HiveSection.EMPTY)
+        eventually("noticed") { reads.get() > before }
+        kotlinx.coroutines.delay(300)
+        assertEquals(HiveSection.EMPTY, stored["ada ${SettingsSync.SWARM}"])
+        phone.swarm.signOutOfMatrix()
+        assertNotNull("waited for the sync", withTimeoutOrNull(2_000) { phone.swarm.state.first { it.settings.hive == null } })
+        assertTrue("didn't say it left", HiveSection.entries(stored["ada ${SettingsSync.SWARM}"]!!).isNotEmpty())
+        val pc = joined("pc")
+        pc.until("only itself") { s -> s.settings.known.map { it.name } == listOf("pc") }
     }
 
     @Test fun `joins what was set up on both, and keeps accounts apart`() = runBlocking {

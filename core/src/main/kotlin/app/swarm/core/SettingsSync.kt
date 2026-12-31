@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -164,7 +165,9 @@ internal class SettingsSync(
     suspend fun signOut() {
         val old = account
         // The others shouldn't stay linked to a device that left. If this doesn't get through, they can take it off themselves.
-        if (old != null && settingsKey != null) withTimeoutOrNull(5 * second) {
+        if (old != null && settingsKey != null) withTimeoutOrNull((5 * second).coerceAtLeast(5_000)) {
+            // It's about to stop anyway, and can wait for seconds before it writes, with this waiting for it.
+            job?.cancelAndJoin()
             val me = host.ownDevice()
             whole { mutable.update { s -> s.copy(settings = s.settings.copy(known = s.settings.known.filter { it.id != me })) } }
             try { exchange(old) } catch (_: ChatException) { }
