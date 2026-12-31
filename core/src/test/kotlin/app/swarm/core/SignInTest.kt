@@ -130,7 +130,7 @@ class SignInTest {
         good = "gone"
         assertEquals("seen with t2", look())
         assertTrue("t2" in secrets.text!! && "t1" !in secrets.text!!)
-        assertFalse(folder.root.walk().filter { it.isFile }.any { "r2" in it.readText() && it.name == "settings.json" })
+        assertFalse(folder.root.walk().filter { it.isFile }.any { it.name == "settings.json" && "r2" in it.readText() })
 
         // Something in between refused. The sign-in is still good, and works again later.
         good = "gone"
