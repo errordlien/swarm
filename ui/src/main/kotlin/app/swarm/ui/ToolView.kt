@@ -109,7 +109,7 @@ private fun iconOf(tool: String): ImageVector = when {
     tool == "make_image" || tool == "edit_image" -> Icons.Outlined.Image
     tool.endsWith("_thread") -> Icons.Outlined.Hub
     tool.endsWith("_channel") -> Icons.Outlined.Forum
-    tool == "remember" || tool == "forget" -> Icons.Outlined.Bookmark
+    tool in setOf("remember", "forget", "recall") -> Icons.Outlined.Bookmark
     tool.startsWith("list_f") -> Icons.Outlined.FolderOpen
     "mail" in tool -> Icons.Outlined.Mail
     "event" in tool -> Icons.Outlined.CalendarMonth

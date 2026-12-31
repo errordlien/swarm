@@ -72,7 +72,7 @@ fun main() {
     show.delete()
     clearPages()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) }, runsWatches = true)
+    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) }, runsWatches = true, catchesUp = true)
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform() }
         val frame = rememberWindowState(size = DpSize(1180.dp, 800.dp))

@@ -1,8 +1,10 @@
 package app.swarm.desktop
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Search
@@ -31,6 +33,7 @@ import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
+import app.swarm.core.Note
 import app.swarm.core.Offer
 import app.swarm.core.Plan
 import app.swarm.core.Project
@@ -58,6 +61,7 @@ import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
 import app.swarm.ui.ImageModelDialog
 import app.swarm.ui.ImportDialog
+import app.swarm.ui.MemorySection
 import app.swarm.ui.ModelPicker
 import app.swarm.ui.NetworkFolderDialog
 import app.swarm.ui.NewProject
@@ -381,6 +385,14 @@ class ScreensTest {
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         draw("import-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform()) {} } }
         draw("import-choose-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform(), listOf("Sends reports to boss@example.com") + (1..30).map { "Fact number $it about living in Brisbane, long enough to wrap." }) {} } }
+    }
+
+    @Test fun `draws memory`() {
+        val chat = Conversation("c", "Moving house", 1, 1)
+        val notes = listOf(Note("1", "Lives in Brisbane", 5, core = true, from = "c"), Note("2", "Runs Unraid at home, with Honeycomb and Swarm on it", 4, from = "c")) + (3..60).map { Note("$it", "Fact number $it, long enough to wrap onto a second line on a phone.", 1) }
+        val state = SwarmState(loaded = true, chats = mapOf("c" to chat), settings = Settings(notes = notes, learnSpent = 12_400, learnSpentOn = java.time.LocalDate.now().toString()))
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        draw("memory-phone", 400, 1100, dark = true, open = null) { Column(Modifier.fillMaxSize().padding(16.dp), Arrangement.spacedBy(10.dp)) { MemorySection(state, swarm, DesktopPlatform()) } }
     }
 
     /** The Windows half of the Matrix library has to be in the app, and match the other half. */
