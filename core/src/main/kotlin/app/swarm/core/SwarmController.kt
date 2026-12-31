@@ -662,7 +662,16 @@ class SwarmController(
         settings.threadModels[coordinator.projectId].orEmpty().mapNotNull(::usable).ifEmpty { listOfNotNull(usable(coordinator.model)) }
             .groupBy { named(it) }.flatMap { (name, same) -> same.mapIndexed { i, ref -> (if (i == 0) name else "$name (${i + 1})") to ref } }.toMap()
 
-    private fun SwarmState.team(coordinator: Conversation): Team? = if (!coordinator.isCoordinator || !onTeam(coordinator)) null else Team(
+    /** Main reads every other channel, and so do its watches. The rest only see their own. */
+    private fun SwarmState.under(chat: Conversation, model: ModelRef?): Pair<List<TeamChannel>?, String?> {
+        if (chat.projectId != MAIN_CHANNEL.id) return null to null
+        settings.devices.firstOrNull { it.id == model?.device && !it.channels }?.let { return null to it.name }
+        return shared(channels.filter { it.id != MAIN_CHANNEL.id }.map { it to coordinator(it.id) }, { "${it.title}, ${it.plan.words()}, ${it.words()}" }) { moment(it, here) } to null
+    }
+
+    private fun SwarmState.team(coordinator: Conversation): Team? = if (coordinator.isWatch && coordinator.projectId == MAIN_CHANNEL.id) {
+        under(coordinator, coordinator.model).let { (channels, behind) -> if (channels?.isEmpty() == true) null else Team(emptyList(), emptyList(), channels = channels, alone = true, behind = behind) }
+    } else if (!coordinator.isCoordinator || !onTeam(coordinator)) null else under(coordinator, coordinator.model).let { (channels, behind) -> Team(
         threads(coordinator.projectId!!).take(MAX_LISTED).map { chat ->
             TeamThread(chat.id, chat.title, threadState(chat), chat.model?.let { named(it) }.orEmpty(), chat.path().lastOrNull { it.role == Role.ASSISTANT }?.report().orEmpty())
         },
@@ -670,7 +679,8 @@ class SwarmController(
         coordinator.path().takeLastWhile { it.role != Role.USER || it.fromTeam }.sumOf { m -> m.teamChanges().count { it is TeamChange.Start } },
         project(coordinator.projectId)?.takeIf { runsWatches && !keysUnreadable }?.watching?.map { TeamWatch(it.id, it.title, it.plan.words(), it.words(), it.task, it.last?.text.orEmpty()) },
         project(coordinator.projectId)?.isChannel == true, "${moment(now(), here)} in ${here.id}", LocalDateTime.ofInstant(Instant.ofEpochMilli(now()), here).toString().take(16),
-    )
+        channels, behind = behind,
+    ) }
 
     private val here: ZoneId get() = watchKeeper?.zone ?: ZoneId.systemDefault()
 
@@ -703,9 +713,20 @@ class SwarmController(
                 val watch = Watch(change.id, change.title, change.task, change.plan, here.id, watches.me, at = at, wanted = if (change.plan.repeat == Repeat.MINUTES) at else 0)
                 if (p.watches.any { it.id == watch.id } || p.watching.size >= Watch.MOST) p else p.copy(watches = p.watches + watch)
             }
+            is TeamChange.Channel -> if (change.made && coordinator.projectId == MAIN_CHANNEL.id) s.adding(change.idea, coordinator.model) else s
             is TeamChange.ChangeWatch -> s.withProject(coordinator.projectId) { it.watch(change.id) { w -> w.doing(change.action) } }
             is TeamChange.Stop -> if (s.chats[change.thread]?.let { it.isThread && it.projectId == coordinator.projectId } == true) s.shelving(change.thread) else s
         }
+    }
+
+    /** Makes a channel, unless it was made before, even if it's deleted by now. */
+    private fun SwarmState.adding(idea: ChannelIdea, model: ModelRef?): SwarmState {
+        if (settings.projects.any { it.id == idea.id }) return this
+        val at = now()
+        val project = Project(idea.id, "").changed(null, Project(idea.id, idea.name, idea.purpose, icon = idea.icon), at)
+        val note = idea.note(at)
+        val chat = Conversation(project.coordinatorId, project.name, at, at, listOfNotNull(note), note?.id, model, projectId = project.id, projectAt = at)
+        return copy(chats = if (chat.id in chats) chats else chats + (chat.id to chat), settings = settings.copy(projects = settings.projects + project))
     }
 
     private fun SwarmState.withProject(id: String?, edit: (Project) -> Project) = copy(settings = settings.copy(projects = settings.projects.map { if (it.id == id && !it.deleted) edit(it) else it }))
@@ -960,6 +981,7 @@ class SwarmController(
         }
         if (acts.isNotEmpty()) {
             acts.forEach { act ->
+                if (act is TeamChange.Channel && act.made) scope.launch { keep(coordinatorOf(act.idea.id)) }
                 if (act is TeamChange.Start) scope.launch { keep(act.id) }
                 if (act is TeamChange.Stop && state.value.run { chats[act.thread]?.let { it.isThread && it.projectId == chats[chatId]?.projectId } } == true) halt(act.thread)
             }
@@ -979,6 +1001,14 @@ class SwarmController(
         val chat = channelChat(project)
         mutable.update { it.copy(projectId = null) }
         open(chat)
+    }
+
+    /** Makes a channel that Main suggested. */
+    fun makeChannel(idea: ChannelIdea) {
+        mutable.update { it.adding(idea, it.coordinator(MAIN_CHANNEL.id)?.model ?: it.settings.model) }
+        scope.launch { keep(coordinatorOf(idea.id)) }
+        saveSettings()
+        links.changed()
     }
 
     /** Opens what a notification was about. */
@@ -1441,7 +1471,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -1467,7 +1497,7 @@ class SwarmController(
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels) }
                 sendStops()
                 sync(id)
             }
@@ -1654,9 +1684,10 @@ class SwarmController(
     }
 
     /** Models are named from the point of view of the device that gets this. */
+    /** An older Swarm would take a watch for a coordinator, so [team] stays out of that. */
     private fun handover(chat: Conversation, model: ModelRef, instructions: String, reply: Message, history: List<Message>, team: Team?, alone: Boolean = false): Ask.Run {
         fun there(ref: ModelRef?) = ref?.let { if (it.device == model.device) it.copy(device = null) else it.copy(device = it.device ?: "elsewhere") }
-        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team, state.value.project(chat.projectId)?.links.orEmpty())
+        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team?.takeIf { !it.alone || it.behind == null }, state.value.project(chat.projectId)?.links.orEmpty())
     }
 
     /** Trying again won't help. */

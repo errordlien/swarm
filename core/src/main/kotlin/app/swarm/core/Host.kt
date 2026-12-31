@@ -40,7 +40,7 @@ internal class Host(
 
     fun hi(name: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, settings.sharedFolders, threads = true, projectFolders = true, watches = watches, server = server)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, settings.sharedFolders, threads = true, projectFolders = true, watches = watches, server = server, channels = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {

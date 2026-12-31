@@ -49,11 +49,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.swarm.core.ChannelIdea
 import app.swarm.core.ChatException
 import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Message
@@ -64,6 +68,8 @@ import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
 import app.swarm.core.Watch
+import app.swarm.core.channelsRead
+import app.swarm.core.fromMain
 import app.swarm.core.fromWatch
 import app.swarm.core.isChannel
 import app.swarm.core.newChannelId
@@ -75,6 +81,13 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlinx.coroutines.launch
+
+/** Whether there's something new in a channel, or it's busy. */
+internal fun SwarmState.stirs(channel: Project): Boolean = unread(channel) > 0 || chats.values.any { it.projectId == channel.id && it.busy }
+
+/** The line that ties what's under something to it. It adds nothing to the size, and gaps between rows would show in it. */
+@Composable
+internal fun Modifier.branch(at: Dp): Modifier = MaterialTheme.colorScheme.outlineVariant.let { color -> drawBehind { drawLine(color, Offset(at.toPx(), -1.dp.toPx()), Offset(at.toPx(), size.height + 1.dp.toPx()), 1.dp.toPx()) } }
 
 /** What a channel shows at its end: something new to read, or that it's busy. */
 @Composable
@@ -102,12 +115,14 @@ fun ChannelList(state: SwarmState, swarm: SwarmController, onMenu: (() -> Unit)?
     Column(Modifier.fillMaxSize()) {
         PageHead("Channels", onMenu) { Button({ adding = true }, shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(start = 14.dp, end = 18.dp)) { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Text("New", Modifier.padding(start = 6.dp)) } }
         LazyColumn(Modifier.weight(1f).widthIn(max = 760.dp), contentPadding = PaddingValues(horizontal = side, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            item { Text("A channel is one conversation that carries on, about one part of your life or work. The AI can keep an eye on things for it and write to you there first.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item { Text("A channel is one conversation that carries on, about one part of your life or work. The AI can keep an eye on things for it and write to you there first. Every channel sits under Main, which can read them all, so ask there when something spans a few.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             item {
                 Panel {
-                    state.channels.forEachIndexed { i, channel ->
-                        if (i > 0) Line()
-                        OpenRow(channel.name, lastSaid(channel, state) ?: channel.instructions.ifBlank { null }, { onOpen(channel.id) }, start = { ProjectIcon(channel, 38.dp) }) { ChannelMark(channel, state) }
+                    state.channels.forEach { channel ->
+                        val under = channel.id != MAIN_CHANNEL.id
+                        Box(if (under) Modifier.branch(33.dp).padding(start = 40.dp) else Modifier) {
+                            OpenRow(channel.name, lastSaid(channel, state) ?: channel.instructions.ifBlank { null }, { onOpen(channel.id) }, start = { ProjectIcon(channel, if (under) 32.dp else 38.dp) }) { ChannelMark(channel, state) }
+                        }
                     }
                 }
             }
@@ -117,7 +132,7 @@ fun ChannelList(state: SwarmState, swarm: SwarmController, onMenu: (() -> Unit)?
 }
 
 private fun lastSaid(channel: Project, state: SwarmState): String? = state.coordinator(channel.id)?.path()?.lastOrNull { it.fullText.isNotBlank() }?.let { m ->
-    (if (m.fromWatch) m.text.substringBefore('\n') + ": " + m.text.substringAfter('\n').trim() else m.text.ifBlank { m.fullText }).replace(Regex("[*_`#>|]+"), "").replace(Regex("\\s+"), " ").take(200)
+    (if (m.fromMain) "From Main: " + m.text else if (m.fromWatch) m.text.substringBefore('\n') + ": " + m.text.substringAfter('\n').trim() else m.text.ifBlank { m.fullText }).replace(Regex("[*_`#>|]+"), "").replace(Regex("\\s+"), " ").take(200)
 }
 
 /** The top of a page of its own. */
@@ -128,11 +143,11 @@ internal fun PageHead(title: String, onMenu: (() -> Unit)?, end: @Composable () 
     end()
 }
 
-/** Makes a channel, or changes [shown]. */
+/** Makes a channel, from what Main suggested if there's an [idea], or changes [shown]. */
 @Composable
-fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, onOpen: (String) -> Unit, onClose: () -> Unit) {
+fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, onOpen: (String) -> Unit, idea: ChannelIdea? = null, onClose: () -> Unit) {
     val before = remember { shown?.let { state.project(it.id) } }
-    var channel by remember { mutableStateOf(shown ?: Project(newChannelId(), "")) }
+    var channel by remember { mutableStateOf(shown ?: idea?.let { Project(it.id, it.name, it.purpose, icon = it.icon) } ?: Project(newChannelId(), "")) }
     var styling by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     if (deleting) {
@@ -147,7 +162,14 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
     }
     Popup(
         if (shown == null) "New channel" else "Channel", onClose, if (shown == null) "Create" else "Save", channel.name.isNotBlank(),
-        { swarm.saveProject(channel, before); if (shown == null) onOpen(channel.id); onClose() },
+        {
+            if (idea == null) swarm.saveProject(channel, before)
+            else {
+                swarm.makeChannel(idea.copy(name = channel.name.trim(), purpose = channel.instructions, icon = channel.icon))
+                if (channel.color.isNotEmpty()) swarm.saveProject(channel, channel.copy(color = ""))
+            }
+            if (shown == null) onOpen(channel.id); onClose()
+        },
         // Closing by a stray press would lose what was typed.
         stray = false,
     ) {
@@ -192,7 +214,7 @@ fun ChannelStart(channel: Project, state: SwarmState, swarm: SwarmController, pl
     ) {
         ProjectIcon(channel, 60.dp)
         Text(channel.name, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-        Text(channel.instructions.ifBlank { "One conversation that carries on. Ask for anything, or set something up to run by itself and report here." }, Modifier.padding(bottom = 8.dp), maxLines = 4, overflow = TextOverflow.Ellipsis, color = quiet, textAlign = TextAlign.Center)
+        Text(channel.instructions.ifBlank { if (channel.id == MAIN_CHANNEL.id) "Everything starts here. Main can read all your channels, so ask across them, or have it split something out into a channel of its own." else "One conversation that carries on. Ask for anything, or set something up to run by itself and report here." }, Modifier.padding(bottom = 8.dp), maxLines = 4, overflow = TextOverflow.Ellipsis, color = quiet, textAlign = TextAlign.Center)
         Ideas { idea = it }
     }
     idea?.let { WatchDialog(channel, it.start(LocalDateTime.now()), true, state, swarm, platform) { idea = null } }
@@ -203,6 +225,66 @@ private fun Ideas(onPick: (Idea) -> Unit) = Panel {
     Idea.entries.forEachIndexed { i, one ->
         if (i > 0) Line()
         OpenRow(one.title, one.about, { onPick(one) }, start = { Tile(one.icon, 38.dp) })
+    }
+}
+
+/** A channel Main suggests, to make with one tap, or one that's there, to open. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ChannelCard(idea: ChannelIdea, state: SwarmState, swarm: SwarmController) {
+    var changing by remember { mutableStateOf(false) }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val saved = state.settings.projects.firstOrNull { it.id == idea.id }
+    val there = saved?.takeIf { !it.deleted }
+    Panel {
+        if (there != null) OpenRow(there.name, "Channel under Main", { swarm.openChannel(there.id) }, start = { ProjectIcon(there, 34.dp) })
+        else Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ProjectIcon(Project(idea.id, idea.name, icon = idea.icon), 34.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (saved != null) "${idea.name}, deleted" else "New channel: ${idea.name}", style = MaterialTheme.typography.titleSmall)
+                if (saved == null) {
+                    // All of it, as the AI there is told this from then on.
+                    Text(idea.purpose, style = MaterialTheme.typography.bodyMedium)
+                    if (idea.why.isNotEmpty()) Text(idea.why, style = MaterialTheme.typography.bodySmall, color = quiet)
+                    if (idea.notes.isNotEmpty()) Notes(idea.notes)
+                    FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button({ swarm.makeChannel(idea) }) { Text("Create") }
+                        TextButton({ changing = true }) { Text("Change first") }
+                    }
+                }
+            }
+        }
+    }
+    if (changing) ChannelDialog(null, state, swarm, swarm::openChannel, idea) { changing = false }
+}
+
+/** What Main would pass on, for those who want to know. */
+@Composable
+private fun Notes(text: String) {
+    var opened by remember { mutableStateOf(false) }
+    Text(if (opened) "Hide what it's told from this chat" else "See what it's told from this chat", Modifier.clickable { opened = !opened }.padding(vertical = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+    if (opened) SelectionContainer { Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
+/** Which channels Main looked in for an answer, to go there. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LookedIn(message: Message, state: SwarmState, swarm: SwarmController) {
+    val read = remember(message.steps) { message.channelsRead() }
+    val channels = state.channels.filter { it.id in read }
+    if (channels.isEmpty()) return
+    val shape = RoundedCornerShape(10.dp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Looked in", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        channels.forEach { channel ->
+            Row(
+                Modifier.clip(shape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape).clickable(role = Role.Button, onClickLabel = "Open this channel") { swarm.openChannel(channel.id) }.padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ProjectIcon(channel, 20.dp)
+                Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 

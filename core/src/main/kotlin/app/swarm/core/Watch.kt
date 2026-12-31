@@ -13,7 +13,7 @@ import java.time.ZoneId
  * one, a channel is a project, and a watch's report comes from a thread.
  */
 
-private const val CHANNEL = "channel-"
+internal const val CHANNEL = "channel-"
 internal const val WATCH = "watch-"
 private const val FROM_WATCH = "-watch-team"
 

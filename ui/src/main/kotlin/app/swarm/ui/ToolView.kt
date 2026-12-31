@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
@@ -107,6 +108,7 @@ private fun iconOf(tool: String): ImageVector = when {
     tool.startsWith("search") || tool.endsWith("search") -> Icons.Outlined.Search
     tool == "make_image" || tool == "edit_image" -> Icons.Outlined.Image
     tool.endsWith("_thread") -> Icons.Outlined.Hub
+    tool.endsWith("_channel") -> Icons.Outlined.Forum
     tool == "remember" || tool == "forget" -> Icons.Outlined.Bookmark
     tool.startsWith("list_f") -> Icons.Outlined.FolderOpen
     "mail" in tool -> Icons.Outlined.Mail
