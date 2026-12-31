@@ -131,7 +131,7 @@ class CatchUpTest {
 
     @Test fun `only reads what nothing from outside could have written`() {
         val file = Attachment("f", "page.txt", "text/plain", 1, AttachmentKind.TEXT)
-        val talk = arrayOf("I have a question about soil", "Reply one", "Here is a file about it", "Reply two", "And I grow tomatoes", "Reply three")
+        val talk = arrayOf("I have a question about soil", "Reply one", "Here is a file about it", "Reply two", "And I grow tomatoes too", "Reply three")
         fun read(chat: Conversation, files: Boolean = false) = chat.unread(files)!!.text
         assertTrue("Reply three" in read(chat("a", 1000, *talk)))
         val withFile = read(chat("a", 1000, *talk) { i, m -> if (i == 2) m.copy(attachments = listOf(file)) else m })
@@ -142,6 +142,12 @@ class CatchUpTest {
         // A thread's or a watch's report isn't the person.
         val reports = chat("a", 1000, *talk) { i, m -> if (i == 0) m.copy(id = "0" + mailId("x").removePrefix("x")) else m }
         assertTrue(reports.messages[0].fromTeam)
+
+        // A provider that never answered may never have had it.
+        val cloud = ModelRef("cloud", "m2")
+        assertEquals(here, chat("a", 1000, *talk) { i, m -> if (i == 5) m.copy(text = "", model = cloud, state = MessageState.FAILED) else m }.unread()!!.model)
+        val channel = chat(coordinatorOf("x"), 1000, *talk) { i, m -> if (i == 5) m.copy(model = cloud) else m }.copy(projectId = "x")
+        assertEquals("PERSON: And I grow tomatoes too\n\nASSISTANT: Reply three", channel.unread()!!.text)
 
         // A long one goes in parts, with nothing left out.
         val long = chat("b", 1000, *Array(12) { "Message $it " + "x".repeat(7000) })
