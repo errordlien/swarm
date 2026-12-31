@@ -15,6 +15,11 @@ Get **swarm.apk** or **swarm-windows.msi** from the
 [nightly release](https://github.com/errordlien/swarm/releases/tag/nightly). Each
 one installs over the last and keeps your chats.
 
+After that, Swarm looks for a new version every few hours while it's open, and
+in **Settings > Updates** when you ask. Windows downloads it by itself and
+installs it when you press **Restart to update**. Android asks before
+downloading, and the first time you have to allow Swarm to install apps.
+
 Android builds from before 31 December 2026 are a separate app. To bring their
 chats across, install the new one beside it, open both in split screen, choose
 **Link a device** in the old one, copy its code and paste it in the new one. Once
@@ -340,6 +345,10 @@ Every merge to `main` publishes the nightly release. The APK is signed with the
 key in the repository secret `SWARM_SIGNING_KEY`: a PKCS12 file as base64, alias
 `swarm`, password `swarm-release`. Keep a copy somewhere safe. Without it, updates
 stop installing over the app.
+
+The same key signs a small note beside each installer (`swarm.apk.update`,
+`swarm-windows.msi.update`), written by `.github/scripts/SignUpdate.java`. Swarm
+only offers an update whose note has that signature.
 
 New versions of libraries are tested and merged by themselves: see
 [docs/UPDATES.md](docs/UPDATES.md).

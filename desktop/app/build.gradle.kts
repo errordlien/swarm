@@ -54,10 +54,13 @@ dependencies {
 val shownVersion = providers.gradleProperty("swarm.version").getOrElse(libs.versions.swarm.get())
 val build = providers.gradleProperty("swarm.build").getOrElse("0")
 
+// Only the release workflow sets this. A test build would replace itself with the nightly.
+val updates = providers.gradleProperty("swarm.updates").getOrElse("false")
+
 compose.desktop {
     application {
         mainClass = "app.swarm.desktop.MainKt"
-        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-Dswarm.version=$shownVersion")
+        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-Dswarm.version=$shownVersion", "-Dswarm.build=$build", "-Dswarm.updates=$updates")
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Swarm"

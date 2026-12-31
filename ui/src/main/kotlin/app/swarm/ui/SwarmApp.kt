@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -147,11 +148,12 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        // The page about updates says it all already.
+        Below({ UpdateBanner(state, platform, state.loaded && !(screen == Screen.SETTINGS && page == SettingsPage.UPDATES)) { openSettings(SettingsPage.UPDATES) } }) {
             val wide = maxWidth >= 840.dp
             if (!state.loaded) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
-                return@BoxWithConstraints
+                return@Below
             }
             val shown = looking?.let(state::project)
             fun closeDrawer() { scope.launch { drawer.close() } }
@@ -210,6 +212,15 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
             state.trust.check?.let { DeviceCheckDialog(it, state.trust.problem, swarm) }
             SnackbarHost(messages, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
         }
+    }
+}
+
+/** The window, with room for a [banner] over everything else. */
+@Composable
+private fun Below(banner: @Composable () -> Unit, content: @Composable BoxWithConstraintsScope.() -> Unit) {
+    Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        banner()
+        BoxWithConstraints(Modifier.weight(1f), content = content)
     }
 }
 

@@ -59,6 +59,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2  # to see what the pull request changes
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -98,6 +100,24 @@ jobs:
           name: screens
           path: desktop/app/build/screens/*.png
           retention-days: 7
+      - name: Does this touch updates?
+        id: updates
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -E '^(core/.*/Updates(Test)?\.kt|desktop/(app/build\.gradle\.kts|scripts/test-update\.ps1|app/src/main/(resources/install-update\.ps1|kotlin/.*/(Main|DesktopUpdates)\.kt))|\.github/(scripts/SignUpdate\.java|workflows/ci\.yml))$'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Update an installed Swarm
+        if: steps.updates.outputs.changed
+        shell: pwsh
+        env:
+          SWARM_CRYPTO_DIR: ${{ github.workspace }}/crypto
+        run: |
+          Move-Item desktop/app/build/compose/binaries/main/msi/*.msi "$env:RUNNER_TEMP/old.msi"
+          ./gradlew -p desktop :app:packageMsi --stacktrace "-Pswarm.version=0.0.1-ci.65000" "-Pswarm.build=65000"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $new = (Get-Item desktop/app/build/compose/binaries/main/msi/*.msi).FullName
+          desktop/scripts/test-update.ps1 -OldMsi "$env:RUNNER_TEMP/old.msi" -NewMsi $new -NewVersion 0.0.1-ci.65000 -NewBuild 65000
       # The daemon keeps files in ~/.gradle locked, and Windows then refuses to
       # let the cache be saved.
       - name: Stop Gradle so its cache can be saved
