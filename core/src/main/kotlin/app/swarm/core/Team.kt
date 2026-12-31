@@ -81,7 +81,7 @@ internal sealed interface TeamChange {
     data class Start(val id: String, val title: String, val task: String, val model: String?) : TeamChange
     data class Tell(val id: String, val thread: String, val text: String) : TeamChange
     data class Stop(val thread: String) : TeamChange
-    data class AddWatch(val id: String, val title: String, val task: String, val plan: Plan) : TeamChange
+    data class AddWatch(val id: String, val title: String, val task: String, val plan: Plan, /** The name or id of the channel it's for, if that isn't this one. */ val channel: String? = null) : TeamChange
     /** Only once [made] is it there. Until then the person sees it as a suggestion. */
     data class Channel(val idea: ChannelIdea, val made: Boolean) : TeamChange
     data class ChangeWatch(val id: String, val action: WatchAction) : TeamChange
@@ -121,7 +121,9 @@ internal fun teamTools(messageId: String, team: Team): List<Tool> {
     var started = team.started
     fun no(why: String) = ToolResult(why, failed = true)
     fun unknown(args: JsonObject) = no("There's no thread ${args.thread().orEmpty()}. The threads are: ${known.keys.joinToString().ifEmpty { "none yet" }}.")
-    val channels = team.channels?.let { channelTools(it, team.alone, { name, args -> change(messageId, done, name, args) }) { done++ } }.orEmpty()
+    // Channels Main makes while it writes this reply.
+    val made = mutableListOf<TeamChannel>()
+    val channels = team.channels?.let { channelTools(it, team.alone, { name, args -> change(messageId, done, name, args) }, { made += it }) { done++ } }.orEmpty()
     if (team.alone) return channels
     val threadId = Triple("thread", "string", "The thread's id, like ${THREAD}0123456789ab")
     return listOfNotNull(
@@ -174,7 +176,7 @@ internal fun teamTools(messageId: String, team: Team): List<Tool> {
             done++
             ToolResult("Stopped $id.")
         },
-    ) + team.watches?.let { watchTools(team, it, { name, args -> change(messageId, done, name, args) }) { done++ } }.orEmpty() + channels
+    ) + team.watches?.let { watchTools(team, it, { team.channels.orEmpty() + made }, { name, args -> change(messageId, done, name, args) }) { done++ } }.orEmpty() + channels
 }
 
 private fun ThreadState.words() = when (this) {

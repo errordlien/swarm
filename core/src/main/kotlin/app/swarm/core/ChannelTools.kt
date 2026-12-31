@@ -18,7 +18,7 @@ val Message.fromMain: Boolean get() = role == Role.USER && id.endsWith(FROM_MAIN
 
 /** A channel as Main's AI gets it. */
 @Serializable
-internal data class TeamChannel(val id: String, val name: String, val purpose: String, /** What runs by itself there. */ val watches: List<String>, /** The newest part of its chat, oldest first. */ val said: List<TeamSaid>, /** Older ones that aren't in [said]. */ val older: Int = 0)
+internal data class TeamChannel(val id: String, val name: String, val purpose: String, /** What runs by itself there. */ val watches: List<String>, /** The newest part of its chat, oldest first. */ val said: List<TeamSaid>, /** Older ones that aren't in [said]. */ val older: Int = 0, /** The same as [watches], for changing them. */ val watching: List<TeamWatch> = emptyList())
 
 /** [n] counts from the start of the chat, so it stays the same as more is said. */
 @Serializable
@@ -67,13 +67,14 @@ internal fun channelChange(key: String, name: String, args: JsonObject): TeamCha
 internal fun ChannelIdea.note(at: Long): Message? = if (notes.isBlank()) null else Message(digest(id).take(24) + FROM_MAIN, null, Role.USER, notes, createdAt = at)
 
 /** [chats] with the channel each belongs to, and how a time reads. */
-internal fun shared(chats: List<Pair<Project, Conversation?>>, words: (Watch) -> String, time: (Long) -> String): List<TeamChannel> {
+internal fun shared(chats: List<Pair<Project, Conversation?>>, about: (Watch) -> TeamWatch, time: (Long) -> String): List<TeamChannel> {
     val each = MAX_SHARED / chats.size.coerceAtLeast(1)
     return chats.map { (channel, chat) ->
         val all = chat?.path().orEmpty().withIndex().filter { (_, m) -> m.fullText.isNotBlank() }
         var size = 0
         val some = all.map { (i, m) -> TeamSaid(i + 1, m.writer(), time(m.createdAt), shorten(m.fullText.trim(), MAX_SAID), m.createdAt) }.takeLastWhile { size += it.text.length; size <= each }
-        TeamChannel(channel.id, channel.name, channel.instructions.trim(), channel.watching.map(words), some, all.size - some.size)
+        val watching = channel.watching.map(about).map { it.copy(task = it.task.take(500), last = it.last.take(500)) }
+        TeamChannel(channel.id, channel.name, channel.instructions.trim(), watching.map { "${it.title}, ${it.plan}, ${it.state}" }, some, all.size - some.size, watching)
     }
 }
 
@@ -88,13 +89,16 @@ private fun Message.writer() = when {
 private fun TeamChannel.heading() = "## ${name.replace(Regex("\\s+"), " ")} ($id)"
 private fun TeamSaid.line() = "[$n] $who, $at:\n$text"
 
+/** The channel [args] name, by its name or id. */
+internal fun List<TeamChannel>.named(args: JsonObject): TeamChannel? = args.word("channel")?.trim('"', '[', ']', '#')?.trim()?.let { wanted -> firstOrNull { it.id == wanted } ?: firstOrNull { it.name.equals(wanted, ignoreCase = true) } }
+
 /** The first is for anything that looks, and the rest only for Main itself, as [alone] can't make channels. */
-internal fun channelTools(channels: List<TeamChannel>, alone: Boolean, take: (String, JsonObject) -> TeamChange?, done: () -> Unit): List<Tool> {
+internal fun channelTools(channels: List<TeamChannel>, alone: Boolean, take: (String, JsonObject) -> TeamChange?, added: (TeamChannel) -> Unit = {}, done: () -> Unit): List<Tool> {
     val names = (channels.map { it.name } + MAIN_CHANNEL.name).mapTo(HashSet()) { it.lowercase() }
     var made = 0
     var suggested = 0
     fun no(why: String) = ToolResult(why, failed = true)
-    fun find(args: JsonObject) = args.word("channel")?.trim('"', '[', ']', '#')?.trim()?.let { wanted -> channels.firstOrNull { it.id == wanted } ?: channels.firstOrNull { it.name.equals(wanted, ignoreCase = true) } }
+    fun find(args: JsonObject) = channels.named(args)
     fun unknown() = no("There's no channel with that name. The channels are: ${channels.joinToString { it.name }.ifEmpty { "none yet" }}.")
     val look = listOf(
         Tool(
@@ -167,6 +171,7 @@ internal fun channelTools(channels: List<TeamChannel>, alone: Boolean, take: (St
             val idea = when (val checked = check(CREATE_CHANNEL, args)) { is ChannelIdea -> checked; else -> return@Tool checked as ToolResult }
             made++
             names += idea.name.lowercase()
+            added(TeamChannel(idea.id, idea.name, idea.purpose, emptyList(), emptyList()))
             done()
             ToolResult("Made ${idea.name}, as ${idea.id}. The person can open it from here." + if (idea.notes.isEmpty()) "" else " Your notes are in it.")
         },
@@ -191,7 +196,8 @@ internal fun mainHint(channels: List<TeamChannel>, alone: Boolean): String = bui
 
         - When a topic here will clearly go on and has no channel yet, offer one with $SUGGEST_CHANNEL. Not for one-off questions, and only once for a topic, unless the person brings it up.
         - When the person asks for a channel, or to split something out, make it straight away with $CREATE_CHANNEL, and put what's known about it from this chat in the notes.
-        - You can't write in the other channels. If something belongs in one, say so.
+        - You can set up watches in the other channels, also ones you've just made, and change the ones there: $ADD_WATCH takes a channel. It then works for that channel and reports there. Put a watch where its topic is.
+        - You can't write in the other channels yourself. If something else belongs in one, say so.
         """.trimIndent().let { "\n$it" },
     )
     append(if (channels.isEmpty()) "\nThere are no other channels yet." else "\nThe channels:\n" + channels.joinToString("\n") { c ->
