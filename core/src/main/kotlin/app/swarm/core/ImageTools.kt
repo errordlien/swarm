@@ -1,5 +1,6 @@
 package app.swarm.core
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -11,8 +12,22 @@ enum class Shape(val size: String, val ratio: String) { SQUARE("1024x1024", "1:1
 
 private val IMAGE_MODEL = Regex("image|dall-e|flux|stable-?diffusion|sdxl|\\bsd-?[x\\d]|imagen|seedream|recraft|ideogram|hidream|kolors|playground-v", RegexOption.IGNORE_CASE)
 
-/** Whether a model makes pictures, going by its name. Providers' lists don't say. */
+/** Whether a model makes pictures, going by its name. */
 fun makesPictures(model: String): Boolean = IMAGE_MODEL.containsMatchIn(model)
+
+/** The same, going by what a provider's list says [about] it. Most say nothing. */
+internal fun makesPictures(model: String, about: JsonObject): Boolean {
+    val makes = ((about["architecture"] as? JsonObject) ?: about)["output_modalities"] as? JsonArray
+    if (makes != null) return makes.any { (it as? JsonPrimitive)?.content == "image" }
+    return about.text("type") == "image" || makesPictures(model)
+}
+
+/** Models at a provider: the ones that make pictures, and those Swarm can't tell about. [problem] is why there may be more. */
+class PictureModels(val known: List<String>, val others: List<String> = emptyList(), val problem: String? = null)
+
+/** The model that makes pictures: the one the person picked, or the only one there is, unless they turned it off. */
+fun Settings.pictureModel(): ModelRef? = imageModel?.takeIf { ref -> providers.any { it.id == ref.providerId } }
+    ?: if (noImages) null else providers.flatMap { p -> models[p.id].orEmpty().filter(::makesPictures).map { ModelRef(p.id, it) } }.singleOrNull()
 
 /** Each one costs money or minutes, and a model can get carried away. */
 private const val MOST = 10

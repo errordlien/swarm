@@ -16,8 +16,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,56 +27,80 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ModelRef
+import app.swarm.core.PictureModels
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.pictureModel
+import kotlinx.coroutines.launch
 
 /** Which model makes pictures, whatever the chat's own model is. */
 @Composable
 fun ImageModelRow(state: SwarmState, swarm: SwarmController) {
     var picking by remember { mutableStateOf(false) }
-    val picked = state.settings.imageModel
-    val provider = state.settings.providers.firstOrNull { it.id == picked?.providerId }
+    val used = state.settings.pictureModel()
+    val provider = state.settings.providers.firstOrNull { it.id == used?.providerId }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(if (provider != null) "Make pictures with ${picked?.model} at ${provider.name}" else "Make and change pictures", style = MaterialTheme.typography.titleSmall)
+            Text(if (provider != null) "Make pictures with ${used?.model} at ${provider.name}" else "Make and change pictures", style = MaterialTheme.typography.titleSmall)
             Text(
-                if (provider != null) "Any chat can use it. Pictures you ask it to change are sent there." else "Pick an image model from one of your providers, or one of your own. Any chat can then use it.",
+                when {
+                    provider == null -> "Pick an image model from one of your providers. Any chat can then use it."
+                    state.settings.imageModel == null -> "Swarm picked it, as it's the only image model you have. Any chat can use it. Pictures you ask it to change are sent there."
+                    else -> "Any chat can use it. Pictures you ask it to change are sent there."
+                },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         TextButton({ picking = true }, enabled = state.settings.providers.isNotEmpty()) { Text(if (provider != null) "Change" else "Pick") }
     }
-    if (picking) ImageModelDialog(state, swarm, provider != null) { picking = false }
+    if (picking) ImageModelDialog(state, swarm) { picking = false }
 }
 
 @Composable
-private fun ImageModelDialog(state: SwarmState, swarm: SwarmController, some: Boolean, onClose: () -> Unit) {
+fun ImageModelDialog(state: SwarmState, swarm: SwarmController, onClose: () -> Unit) {
     var typed by remember { mutableStateOf("") }
-    val lists by produceState(emptyMap<String, List<String>>(), state.settings.providers) {
-        state.settings.providers.forEach { provider -> value = value + (provider.id to swarm.pictureModels(provider)) }
-    }
-    Popup("Pick an image model", onClose, other = if (some) "Turn off" else null, onOther = { swarm.pickImageModel(null); onClose() }, danger = true, scrolls = false) {
-        SearchBox(typed, { typed = it }, "Search, or type a model's name", Icons.Outlined.Search, Modifier.fillMaxWidth())
+    /** Providers whose other models are shown too. */
+    var opened by remember { mutableStateOf(emptySet<String>()) }
+    val lists = remember { mutableStateMapOf<String, PictureModels>() }
+    LaunchedEffect(state.settings.providers) { state.settings.providers.forEach { provider -> launch { lists[provider.id] = swarm.pictureModels(provider) } } }
+    val used = state.settings.pictureModel()
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall
+    Popup("Pick an image model", onClose, other = if (used != null) "Turn off" else null, onOther = { swarm.pickImageModel(null); onClose() }, danger = true, scrolls = false) {
+        SearchBox(typed, { typed = it }, "Search models", Icons.Outlined.Search, Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
             val wanted = typed.trim()
             state.settings.providers.forEach { provider ->
-                val all = lists[provider.id]
-                val models = all.orEmpty().filter { it.contains(wanted, ignoreCase = true) }
-                item(key = provider.id) {
-                    Text(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (all == null) Text("Looking…", style = MaterialTheme.typography.bodyMedium)
-                    else if (all.isEmpty() && wanted.isEmpty()) Text("No image models that Swarm knows by name. If it has one, type its name above.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                val rows = if (wanted.isNotEmpty() && all.orEmpty().none { it.equals(wanted, ignoreCase = true) }) models + wanted else models
-                items(rows, key = { "${provider.id}/$it" }) { model ->
+                val list = lists[provider.id]
+                val known = list?.known.orEmpty().filter { it.contains(wanted, ignoreCase = true) }
+                val others = list?.others.orEmpty().filter { it.contains(wanted, ignoreCase = true) }
+                fun models(names: List<String>, typed: Boolean = false) = items(names, key = { "${provider.id}/$it" }) { model ->
                     val ref = ModelRef(provider.id, model)
                     Text(
-                        if (model in all.orEmpty()) model else "Use \"$model\"",
+                        if (typed) "Use \"$model\"" else model,
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                            .background(if (ref == state.settings.imageModel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            .background(if (ref == used) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                             .clickable { swarm.pickImageModel(ref); onClose() }.padding(12.dp),
                     )
                 }
+                item(key = provider.id) {
+                    Text(provider.name, Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = quiet)
+                    if (list == null) Text("Looking…", style = MaterialTheme.typography.bodyMedium)
+                    list?.problem?.let { Text(it, Modifier.padding(bottom = 4.dp), style = small, color = quiet) }
+                    if (list != null && list.known.isEmpty()) Text(
+                        if (list.others.isEmpty()) "It didn't list any models. If you know the name of one, type it above."
+                        else "Swarm can't tell which of these make pictures, so pick the one you know does.",
+                        Modifier.padding(bottom = 4.dp), style = small, color = quiet,
+                    )
+                }
+                models(known)
+                if (list != null && list.known.isNotEmpty() && list.others.isNotEmpty() && wanted.isEmpty()) item(key = "${provider.id} others") {
+                    val open = provider.id in opened
+                    TextButton({ opened = if (open) opened - provider.id else opened + provider.id }) { Text(if (open) "Hide other models" else "Show ${list.others.size} other models") }
+                }
+                // They're all there is to go by when none is known, and a search looks through them too.
+                if (list != null && (list.known.isEmpty() || wanted.isNotEmpty() || provider.id in opened)) models(others)
+                if (list != null && wanted.isNotEmpty() && known.isEmpty() && others.isEmpty()) models(listOf(wanted), typed = true)
             }
         }
     }

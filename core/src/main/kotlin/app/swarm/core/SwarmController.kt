@@ -206,6 +206,8 @@ class SwarmController(
     helper: (suspend () -> Helper?)? = null,
     /** Runs code on this device, where that's possible. */
     private val localCode: LocalCode? = null,
+    /** Whether the only image model there is may be used without being picked. Not where nobody can turn it off. */
+    picksImages: Boolean = true,
     /** Whether watches can run here. */
     private val runsWatches: Boolean = false,
     /** Set where there's no screen to follow them on. */
@@ -236,7 +238,7 @@ class SwarmController(
             return true
         }
     }
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, runsWatches, watchKeeper != null) { busy -> mutable.update { it.copy(hosting = busy) } }
@@ -1941,16 +1943,18 @@ class SwarmController(
         saveSettings()
     }
 
-    /** The model that makes pictures, on this device, or null for none. */
+    /** The model that makes pictures, on this device, or null to turn that off. */
     fun pickImageModel(ref: ModelRef?) {
-        mutable.update { it.copy(settings = it.settings.copy(imageModel = ref)) }
+        mutable.update { it.copy(settings = it.settings.copy(imageModel = ref, noImages = ref == null)) }
         saveSettings()
     }
 
-    /** Models that make pictures at a provider, by its own list or their names. */
-    suspend fun pictureModels(provider: Provider): List<String> {
-        val listed = try { client.pictureModels(provider, keys[provider.id]) } catch (_: ChatException) { emptyList() }
-        return listed.ifEmpty { state.value.settings.models[provider.id].orEmpty().filter(::makesPictures) }
+    /** What there is to pick from at a provider. If it can't be asked now, what it had last time. */
+    suspend fun pictureModels(provider: Provider): PictureModels = try {
+        client.pictureModels(provider, keys[provider.id])
+    } catch (e: ChatException) {
+        val (known, others) = state.value.settings.models[provider.id].orEmpty().partition(::makesPictures)
+        PictureModels(known, others, e.message)
     }
 
     fun useServerTools(on: Boolean) {

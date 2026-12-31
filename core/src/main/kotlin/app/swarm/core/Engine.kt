@@ -78,6 +78,8 @@ internal class Engine(
     private val server: ServerTools? = null,
     /** Runs code on this device, when no server does. */
     private val local: LocalCode? = null,
+    /** Whether an image model may be used that nobody picked, because it's the only one. */
+    private val picksImages: Boolean = true,
 ) {
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
@@ -276,7 +278,7 @@ internal class Engine(
         if (settings.webPages) tools += webPageTool(web, pages)
         if (offers?.code == true) tools += server!!.codeTool(files) else if (settings.localCode) local?.let { tools += it.tool(files) }
         tools += makeTools(pdf, files)
-        settings.imageModel?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
+        (if (picksImages) settings.pictureModel() else settings.imageModel)?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
         work.team?.let { tools += teamTools(work.blank.id, it) }
         tools += more(work.chatId)

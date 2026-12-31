@@ -76,4 +76,30 @@ class ImageToolsTest {
         listOf("gpt-image-2.6-sunburst", "black-forest-labs/flux-2", "stable-diffusion-xl", "google/gemini-3-pro-image", "x/z-image-turbo", "sdxl-turbo").forEach { assertTrue(it, makesPictures(it)) }
         listOf("gpt-5.5", "claude-opus-5-6", "llama3.3", "qwen3-vl").forEach { assertFalse(it, makesPictures(it)) }
     }
+
+    private fun list(body: String, code: Int = 200): PictureModels { server.enqueue(MockResponse(code = code, body = body)); return runBlocking { ChatClient(OkHttpClient()).pictureModels(provider, "key") } }
+
+    @Test fun `lists every model, with the ones that make pictures apart`() {
+        val byName = list("""{"data":[{"id":"gpt-5.5"},{"id":"gpt-image-2.5"},{"id":"whisper-1"}]}""")
+        assertEquals(listOf("gpt-image-2.5") to listOf("gpt-5.5", "whisper-1"), byName.known to byName.others)
+        // What the list says counts for more than a name.
+        val told = list("""[{"id":"artist","type":"image"},{"id":"painter","architecture":{"output_modalities":["image"]}},{"id":"image-reader","output_modalities":["text"]}]""")
+        assertEquals(listOf("artist", "painter") to listOf("image-reader"), told.known to told.others)
+        val unknown = list("""{"data":[{"id":"my-model"}]}""")
+        assertEquals(emptyList<String>() to listOf("my-model"), unknown.known to unknown.others)
+        assertTrue(runCatching { list("no", 500) }.exceptionOrNull() is ChatException)
+    }
+
+    @Test fun `picks the only image model, and no other by itself`() {
+        fun settings(vararg models: String) = Settings(providers = listOf(provider), models = mapOf(provider.id to models.toList()))
+        val only = ModelRef(provider.id, "flux")
+        assertEquals(only, settings("flux", "llama").pictureModel())
+        assertEquals(null, settings("flux", "sdxl").pictureModel())
+        assertEquals(null, settings("llama").pictureModel())
+        assertEquals(null, settings("flux").copy(noImages = true).pictureModel())
+        val picked = ModelRef(provider.id, "my-model")
+        assertEquals(picked, settings("flux", "my-model").copy(imageModel = picked).pictureModel())
+        // One that was picked at a provider that's gone doesn't count.
+        assertEquals(only, settings("flux").copy(imageModel = ModelRef("gone", "x")).pictureModel())
+    }
 }

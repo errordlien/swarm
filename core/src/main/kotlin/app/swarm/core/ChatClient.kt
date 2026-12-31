@@ -61,7 +61,10 @@ class ChatClient(
 ) {
     private val http = http.newBuilder().stayPut().build()
 
-    suspend fun models(provider: Provider, key: String?): List<String> {
+    suspend fun models(provider: Provider, key: String?): List<String> = listed(provider, key).map { it.first }
+
+    /** Each model, and whether it makes pictures: by what the list says of it, or else by its name. */
+    private suspend fun listed(provider: Provider, key: String?): List<Pair<String, Boolean>> {
         val claude = provider.baseUrl.startsWith("https://api.anthropic.com/")
         val request = request("${provider.baseUrl}/models" + if (claude) "?limit=1000" else "", key).get().apply {
             // Anthropic's OpenAI-compatible side covers chat only. Its list of models is its own API's.
@@ -70,12 +73,12 @@ class ChatClient(
                 if (!key.isNullOrBlank()) header("x-api-key", key).removeHeader("Authorization")
             }
         }.build()
-        val events = exchange(request, missing = ::NoModelListException) { response, emit ->
+        val events = exchange<Pair<String, Boolean>>(request, missing = ::NoModelListException) { response, emit ->
             val root = parse(response.source(MAX_ANSWER).readUtf8())
             val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray ?: throw NoModelListException()
-            data.forEach { item -> (item as? JsonObject)?.text("id")?.let(emit) }
+            data.forEach { item -> (item as? JsonObject)?.let { model -> model.text("id")?.let { emit(it to makesPictures(it, model)) } } }
         }.toList()
-        return events.distinct().sortedBy { it.lowercase() }
+        return events.distinctBy { it.first }.sortedBy { it.first.lowercase() }
     }
 
     fun chat(provider: Provider, key: String?, model: String, messages: List<JsonObject>, tools: List<JsonObject> = emptyList()): Flow<ChatEvent> {
@@ -91,9 +94,18 @@ class ChatClient(
         return exchange(request, withTools = tools.isNotEmpty(), patient = true, read = ::readReply)
     }
 
-    /** The models that make pictures, where the provider has a list of them. */
-    suspend fun pictureModels(provider: Provider, key: String?): List<String> {
-        if (!isOpenRouter(provider)) return emptyList()
+    /** What a provider has to pick an image model from. Throws a ChatException if it doesn't say. */
+    suspend fun pictureModels(provider: Provider, key: String?): PictureModels {
+        if (isOpenRouter(provider)) {
+            val own = try { openRouterPictures(provider, key) } catch (_: ChatException) { emptyList() }
+            if (own.isNotEmpty()) return PictureModels(own)
+        }
+        val (known, others) = listed(provider, key).partition { it.second }
+        return PictureModels(known.map { it.first }, others.map { it.first })
+    }
+
+    /** It keeps these in a list of their own. */
+    private suspend fun openRouterPictures(provider: Provider, key: String?): List<String> {
         return exchange<String>(request("${provider.baseUrl}/images/models", key).get().build()) { response, emit ->
             ((parse(response.source(MAX_ANSWER).readUtf8()) as? JsonObject)?.get("data") as? JsonArray)?.forEach { item -> (item as? JsonObject)?.text("id")?.let(emit) }
         }.toList().distinct().sortedBy { it.lowercase() }
