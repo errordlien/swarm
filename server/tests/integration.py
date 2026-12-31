@@ -552,8 +552,10 @@ def main():
     errol.hear('You said: By yourself again', 60)
 
     if KEEP:
-        _, answer = anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/ticket", {'user': errol.id}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})
-        print(answer['url'], flush=True)
+        # Sam hasn't picked who keeps the key.
+        for user in (errol.id, sam.id):
+            _, answer = anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/ticket", {'user': user}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})
+            print(user, answer['url'], flush=True)
         threading.Event().wait()
 
     step('Signing out everywhere')

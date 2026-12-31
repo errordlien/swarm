@@ -110,6 +110,7 @@ class ResidentTest {
         assertThrows(LockedException::class.java) { locked.add("Me", secret) }
         assertThrows(LockedException::class.java) { locked.keepHere() }
         assertThrows(LockedException::class.java) { locked.recovery(code) }
+        assertThrows(LockedException::class.java) { locked.remove(id) }
         assertTrue(locked.unlock(id, secret))
         locked.isAllThere()
         locked.remove(id)

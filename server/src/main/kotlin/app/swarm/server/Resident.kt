@@ -122,6 +122,7 @@ class Resident(val userId: String, private val dir: File, private val config: Co
 
     @Synchronized
     fun remove(id: String) {
+        if (key == null) throw LockedException()
         if (id != RECOVERY) save(door.copy(openers = door.openers.filter { it.id != id }))
     }
 
