@@ -1,5 +1,6 @@
 package app.swarm.server
 
+import app.swarm.core.isWatchChat
 import app.swarm.core.moment
 import app.swarm.core.CallState
 import app.swarm.core.Message
@@ -12,6 +13,7 @@ import app.swarm.core.providerPresets
 import app.swarm.core.qrCode
 import app.swarm.core.serverPresets
 import app.swarm.core.visible
+import app.swarm.core.WatchRun
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -94,7 +96,7 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     }
     putAll("questions", a.questions.value.map { q ->
         buildJsonObject {
-            put("key", q.key); put("title", visible(q.what.title)); put("task", q.task?.title)
+            put("key", q.key); put("title", visible(q.what.title)); put("task", q.task)
             putAll("arguments", q.arguments.map { texts(listOf(it.first, it.second)) })
         }
     })
@@ -105,6 +107,15 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
             put("paused", t.paused); put("running", t.running); put("over", t.over)
             t.nextAt?.let { put("next", moment(it, a.zone)) }
             putAll("runs", t.runs.map { r -> buildJsonObject { put("at", moment(r.at, a.zone)); put("outcome", r.outcome.name); put("html", html(r.text)); put("tokens", r.tokens) } })
+        }
+    })
+    // They're changed in the Swarm app, where their channels are. Here they can be seen and stopped.
+    val mine = s.settings.projects.filter { !it.deleted }.flatMap { c -> c.watching.filter { a.swarm.runsHere(it) }.map { c to it } }
+    putAll("watches", mine.map { (c, w) ->
+        buildJsonObject {
+            put("id", w.id); put("title", w.title); put("channel", visible(c.name)); put("when", w.plan.words()); put("paused", w.paused); put("running", w.running)
+            w.next(System.currentTimeMillis(), s.settings.quietHours)?.takeIf { !w.running }?.let { put("next", moment(it, a.zone)) }
+            w.last?.takeIf { it.outcome == WatchRun.Outcome.FAILED }?.let { put("problem", it.text) }
         }
     })
     put("limit", p.limit)
@@ -127,8 +138,8 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     put("webPages", set.webPages)
     put("memory", set.memory)
     putAll("notes", s.notes.map { buildJsonObject { put("id", it.id); put("text", it.text) } })
-    putAll("grants", p.allowed.map { g ->
-        val where = when { g[0] == Assistant.MAIN -> "In our chat"; g[0].startsWith(Assistant.TASK) -> p.tasks.firstOrNull { it.id == g[0].removePrefix(Assistant.TASK) }?.let { "Task: ${it.title}" } ?: "A deleted task"; else -> "A chat in the Swarm app" }
+    putAll("grants", (p.allowed + set.watchGrants).map { g ->
+        val where = when { isWatchChat(g[0]) -> "Watch: ${mine.firstOrNull { it.second.chatId == g[0] }?.let { visible(it.second.title) } ?: "a deleted one"}"; g[0] == Assistant.MAIN -> "In our chat"; g[0].startsWith(Assistant.TASK) -> p.tasks.firstOrNull { it.id == g[0].removePrefix(Assistant.TASK) }?.let { "Task: ${it.title}" } ?: "A deleted task"; else -> "A chat in the Swarm app" }
         // For a web page that's the site. For a tool server it repeats the name.
         buildJsonObject { put("grant", texts(g)); put("where", where); put("title", visible(g[3])); put("what", g[4].takeIf { it.startsWith("http") }) }
     })

@@ -28,7 +28,7 @@ fun newChannelId(): String = CHANNEL + newId().take(8)
 val Project.isChannel: Boolean get() = id.startsWith(CHANNEL)
 /** Where a watch does its work. It stays on the device that runs it. */
 val Conversation.isWatch: Boolean get() = isWatchChat(id)
-internal fun isWatchChat(id: String) = id.startsWith(WATCH)
+fun isWatchChat(id: String) = id.startsWith(WATCH)
 /** What a watch had to say, in its channel. The first line is the watch's name. */
 val Message.fromWatch: Boolean get() = role == Role.USER && id.endsWith(FROM_WATCH)
 
@@ -91,7 +91,7 @@ data class Watch(
         val from = if (plan.repeat == Repeat.ONCE) since else maxOf(since, now - LATE)
         val next = plan.next(Instant.ofEpochMilli(from), clock)?.toEpochMilli() ?: return null
         if (plan.repeat != Repeat.MINUTES || quiet == null) return next
-        val here = ZoneId.systemDefault()
+        val here = clock
         return if (next > now) quiet.after(next, here) else if (quiet.covers(now, here)) quiet.after(now, here) else next
     }
 
@@ -118,6 +118,18 @@ data class QuietHours(val from: Int = 22, val to: Int = 7) {
         val end = then.toLocalDate().atTime(to, 0).atZone(zone)
         return (if (end > then) end else end.plusDays(1)).toInstant().toEpochMilli()
     }
+}
+
+/** For a device without a screen: how it counts what watches use, and who hears of them besides the channel. */
+interface WatchKeeper {
+    /** The person's, which may not be the device's. */
+    val zone: ZoneId
+    /** Whether today's tokens are used up. */
+    val full: Boolean
+    fun spend(tokens: Long)
+    /** What a run here had to say. */
+    fun report(project: Project, watch: Watch, reply: Message)
+    fun problem(project: Project, title: String, text: String)
 }
 
 /** Something to tell the person when they aren't looking. */

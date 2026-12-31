@@ -18,6 +18,7 @@ internal class Watches(
     private val scope: CoroutineScope,
     private val now: () -> Long,
     private val host: Host,
+    private val keeper: WatchKeeper? = null,
 ) {
     interface Host {
         /** Starts a run in the watch's own chat and returns the reply's id, or throws a [ChatException]. */
@@ -42,9 +43,9 @@ internal class Watches(
     /** The day the person was told the limit was reached. */
     @Volatile private var toldOn = ""
 
-    private fun today() = LocalDate.ofInstant(Instant.ofEpochMilli(now()), ZoneId.systemDefault()).toString()
+    private fun today() = LocalDate.ofInstant(Instant.ofEpochMilli(now()), keeper?.zone ?: ZoneId.systemDefault()).toString()
     private fun spent() = state.value.settings.spentOn(today())
-    private fun full() = spent() >= state.value.settings.watchLimit
+    private fun full() = keeper?.full ?: (spent() >= state.value.settings.watchLimit)
 
     private fun find(id: String): Pair<Project, Watch>? = state.value.all.firstNotNullOfOrNull { p -> p.watching.firstOrNull { it.id == id }?.let { p to it } }
     private fun mine() = if (me.isEmpty()) emptyList() else state.value.all.flatMap { p -> p.watching.filter { it.on == me }.map { p to it } }
@@ -90,7 +91,7 @@ internal class Watches(
             if (full()) {
                 if (toldOn != today()) {
                     toldOn = today()
-                    host.problem(project, "Watches have stopped for today", "They've used today's limit of ${"%,d".format(s.settings.watchLimit)} tokens on this device. You can change it under Activity.")
+                    host.problem(project, "Watches have stopped for today", if (keeper != null) "Today's limit for tasks and watches is used up, so they wait until tomorrow. You can change it on your page." else "They've used today's limit of ${"%,d".format(s.settings.watchLimit)} tokens on this device. You can change it under Activity.")
                 }
                 return
             }
@@ -116,6 +117,7 @@ internal class Watches(
     }
 
     private fun spend(tokens: Long) {
+        if (keeper != null) return keeper.spend(tokens)
         val day = today()
         state.update { s -> s.copy(settings = s.settings.copy(watchSpent = s.settings.spentOn(day) + tokens, watchSpentOn = day)) }
         host.save()
@@ -159,6 +161,8 @@ internal class Watches(
     }
 
     private fun asks(id: String) = state.value.chats[WATCH + id]?.messages.orEmpty().any { it.asking().isNotEmpty() }
+
+    val active: Boolean get() = running.isNotEmpty()
 
     /** Whether there's something to do that can go on without the person. */
     val busy: Boolean get() = running.keys.any { !asks(it) } || (!full() && mine().any { (_, watch) -> !watch.running && (watch.next(now(), state.value.settings.quietHours) ?: Long.MAX_VALUE) <= now() })

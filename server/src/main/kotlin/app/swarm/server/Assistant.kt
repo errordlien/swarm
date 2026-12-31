@@ -14,6 +14,11 @@ import app.swarm.core.MessageState
 import app.swarm.core.PdfBox
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
+import app.swarm.core.SwarmState
+import app.swarm.core.Project
+import app.swarm.core.Watch
+import app.swarm.core.WatchKeeper
+import app.swarm.core.isWatch
 import app.swarm.core.ToolCall
 import app.swarm.core.newId
 import app.swarm.core.toolArguments
@@ -83,8 +88,8 @@ data class Question(
     val step: Int,
     val call: Int,
     val what: ToolCall,
-    /** The task it's for, or null in the chat. */
-    val task: Task?,
+    /** The title of the task or watch it's for, or null in the chat. */
+    val task: String?,
     val since: Long,
 ) {
     val arguments: List<Pair<String, String>> get() = listOfNotNull(what.about?.let { "About" to visible(it) }) + toolArguments(what.arguments)
@@ -117,13 +122,33 @@ class Assistant(
         override fun add(element: List<String>): Boolean { if (element in this) return false; change { it.copy(allowed = it.allowed + setOf(element)) }; return true }
     }
 
+    /** Done once everything below is made. Watches can end before that. */
+    private val whole = CompletableDeferred<Unit>()
+
     val doors = Doors(returnTo)
     val swarm = SwarmController(
         ChatStore(folder, sealed::file), sealed.file("keys"), scope, now = now, usualName = "My server",
-        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, pdf = PdfBox,
+        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(),
     )
 
     val zone: ZoneId get() = person.value.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: usualZone
+
+    /** Watches in the person's channels and projects that they gave to this server. */
+    private inner class Keeper : WatchKeeper {
+        override val zone get() = this@Assistant.zone
+        override val full get() = spentToday() >= person.value.limit
+        override fun spend(tokens: Long) = this@Assistant.spend(tokens)
+        override fun report(project: Project, watch: Watch, reply: Message) {
+            val at = now()
+            scope.launch {
+                whole.await()
+                say("**${plain(watch.title)}**, in ${plain(project.name)}\n\n${reply.text.trim()}")
+                give(reply)
+                queue.send(Result("$RAN \"${watch.title}\" from the channel \"${project.name}\" ran on ${moment(at, zone)}, and this was sent:]", reply.text.trim()))
+            }
+        }
+        override fun problem(project: Project, title: String, text: String) { scope.launch { whole.await(); say("**${plain(title)}**, in ${plain(project.name)}\n\n$text") } }
+    }
 
     private sealed interface Item
     private class Heard(val text: String, val files: List<Attachment>, val inRoom: Boolean) : Item
@@ -238,8 +263,8 @@ class Assistant(
         change { it.copy(chatId = newId()) }
     }
 
-    /** Whether it's answering or doing a task. */
-    val busy: Boolean get() = running.isNotEmpty() || swarm.state.value.chats.values.any { it.busy }
+    /** Whether it's answering or doing a task or watch. */
+    val busy: Boolean get() = running.isNotEmpty() || swarm.watchRunning || swarm.state.value.chats.values.any { it.busy }
 
     private fun chat(): Conversation? = swarm.state.value.chats[person.value.chatId]
 
@@ -318,10 +343,12 @@ class Assistant(
 
     // Questions from tools
 
-    private fun ask(chat: Conversation?, tasks: Map<String, Message>, person: Person) {
-        fun of(message: Message, task: Task?) = message.steps.flatMapIndexed { s, step -> step.calls.mapIndexedNotNull { c, call -> if (call.asking) Question("${message.id}/$s/$c", message, s, c, call, task, now()) else null } }
+    private fun ask(s: SwarmState, tasks: Map<String, Message>, person: Person) {
+        val chat = s.chats[person.chatId]
+        fun of(message: Message, task: String?) = message.steps.flatMapIndexed { s, step -> step.calls.mapIndexedNotNull { c, call -> if (call.asking) Question("${message.id}/$s/$c", message, s, c, call, task, now()) else null } }
         val open = chat?.messages.orEmpty().filter { it.state == MessageState.STREAMING }.flatMap { of(it, null) } +
-            tasks.flatMap { (id, message) -> of(message, person.tasks.firstOrNull { it.id == id }) }
+            tasks.flatMap { (id, message) -> of(message, person.tasks.firstOrNull { it.id == id }?.title ?: "A deleted task") } +
+            s.chats.values.filter { it.isWatch && it.busy }.flatMap { c -> of(c.messages.first { it.state == MessageState.STREAMING }, s.watch(c)?.title ?: c.title) }
         val before = questions.value
         if (open.map { it.key } == before.map { it.key }) return
         questions.value = open.map { q -> before.firstOrNull { it.key == q.key } ?: q }
@@ -336,7 +363,7 @@ class Assistant(
     }
 
     private suspend fun put(q: Question) {
-        val start = if (q.task != null) "For your task \"${visible(q.task.title)}\", I'd like to use this:" else "I'd like to use this:"
+        val start = if (q.task != null) "For your task \"${visible(q.task)}\", I'd like to use this:" else "I'd like to use this:"
         val how = if (q.long) "It's too long to show here. Say \"settings\" to read it on your page and answer there. Until then I'll wait." else
             "Reply yes or no, or \"always\" to stop asking about this ${if (q.task != null) "for this task" else "in our chat"}. 👍 and 👎 work too."
         val list = if (q.long) emptyList() else q.arguments.map { (name, value) -> "$name: ${value.replace("\n", "\n    ")}" }
@@ -501,10 +528,11 @@ class Assistant(
 
     // Last, because it uses everything above.
     init {
+        whole.complete(Unit)
         scope.launch {
             swarm.state.first { it.loaded }
             launch { talk() }
-            launch { combine(swarm.state, working, person) { s, w, p -> ask(s.chats[p.chatId], w, p) }.collect {} }
+            launch { combine(swarm.state, working, person) { s, w, p -> ask(s, w, p) }.collect {} }
             recover()
         }
     }

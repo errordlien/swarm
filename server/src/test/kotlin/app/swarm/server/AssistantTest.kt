@@ -1,6 +1,8 @@
 package app.swarm.server
 
+import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Repeat
+import app.swarm.core.Watch
 import app.swarm.core.Plan
 import app.swarm.core.Provider
 import app.swarm.core.ToolServer
@@ -11,6 +13,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -289,6 +292,51 @@ class AssistantTest {
         quiet()
         assertTrue(a.person.value.tasks.single().over)
         assertTrue(File(folder.root, "person").isFile)
+    }
+
+    private suspend fun watch(plan: Plan) = Watch(title = "Bins", task = "Say which bin.", plan = plan, zone = zone.id, on = "").also { a.swarm.openChannel(MAIN_CHANNEL.id); a.swarm.saveWatch(MAIN_CHANNEL.id, it) }
+    private fun kept(id: String) = a.swarm.state.value.project(MAIN_CHANNEL.id)!!.watching.first { it.id == id }
+    private suspend fun ended(id: String) = withTimeout(10_000) { a.swarm.state.first { kept(id).run { last != null && !running } } }
+
+    @Test fun `runs a watch from a channel, asks and reports in the chat, and counts it with the tasks`() = runBlocking {
+        answers += calls("Mail_send_mail", """{"to":"bob"}"""); answers += says("Yellow bin **tonight**", 300)
+        val w = watch(Plan("2026-12-30T10:00", Repeat.DAILY))
+        quiet()
+        now += 3_600_000
+        launch { a.swarm.runDue() }
+        val (id, text) = heard()
+        assertTrue(text, "For your task \"Bins\"" in text && "To: bob" in text)
+        assertTrue(a.busy)
+        // Talking about something else doesn't answer it.
+        answers.clear(); answers += says("Hi")
+        say("Hello")
+        assertEquals("Hi", heard().second)
+        answers += says("Yellow bin **tonight**", 300)
+        say("yes", replyTo = id)
+        assertEquals("**Bins**, in Main\n\nYellow bin **tonight**", heard().second)
+        ended(w.id)
+        assertEquals(1, used.size)
+        assertTrue(a.spentToday() >= 300)
+        assertEquals("Bins\n\nYellow bin **tonight**", a.swarm.state.value.coordinator(MAIN_CHANNEL.id)!!.path().last().text)
+        quiet()
+        a.change { it.copy(limit = 100) }
+        now += 24 * 3_600_000L
+        a.change { it.copy(spent = 200, spentOn = today(now, zone).toString()) }
+        launch { a.swarm.runDue() }
+        assertTrue("used up" in heard().second)
+        quiet()
+    }
+
+    @Test fun `a watch that came due while locked runs once after unlocking`() = runBlocking {
+        val w = watch(Plan("2026-12-30T10:00", Repeat.DAILY))
+        a.close()
+        now += 3 * 24 * 3_600_000L + 3 * 3_600_000L
+        answers += says("Red bin"); answers += says("Again")
+        a = open()
+        assertEquals("**Bins**, in Main\n\nRed bin", heard().second)
+        ended(w.id)
+        quiet()
+        assertEquals(1, answers.size)
     }
 
     @Test fun `with no model it says how to add one, and without a chat tasks wait`() = runBlocking {

@@ -362,9 +362,11 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                     if (b.flag("guess") != true || a.person.value.zone == null) a.moveTo(to)
                 }
             }
+            "watch/pause" -> swarm.pauseWatch(need("id"), on())
+            "watch/run" -> swarm.runWatch(need("id"))
             "note" -> swarm.saveNote(need("text"), b.text("id"))
             "note/remove" -> swarm.deleteNotes(listOf(need("id")))
-            "grant/remove" -> b.list("grant")?.map { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }?.let { grant -> a.change { it.copy(allowed = it.allowed - setOf(grant)) } }
+            "grant/remove" -> b.list("grant")?.map { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }?.let { grant -> a.change { it.copy(allowed = it.allowed - setOf(grant)) }; swarm.revoke(grant) }
 
             "matrix" -> {
                 val home = swarm.findHomeserver(config.publicUrl.toString())

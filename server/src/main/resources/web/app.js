@@ -193,15 +193,24 @@ function taskCard(t) {
 }
 const opened = new Set()
 
+function watchCard(w) {
+  return h('.card', {},
+    h('.row', {}, h('h3.grow', {}, w.title), h('span.quiet', {}, w.running ? 'Running now' : w.paused ? 'Paused' : w.next ? `Next: ${w.next}` : 'Finished')),
+    h('p.quiet', {}, `${w.channel} · ${w.when}`), w.problem && h('p', {}, `Last time it didn't work. ${w.problem}`),
+    state.questions.filter(q => q.task === w.title).map(questionCard),
+    h('.row', {}, h('button', { onclick: act('watch/run', { id: w.id }), disabled: w.running }, 'Run now'), h('button', { onclick: act('watch/pause', { id: w.id, on: !w.paused }) }, w.paused ? 'Resume' : 'Pause')))
+}
+
 const tasksView = () => [
   h('.row', {}, h('p.quiet.grow', {}, "Things I do by myself, then message you about. I ask before I use a tool, unless you've said always. You can also just tell me in our chat."), h('button.main', { onclick: () => editTask() }, 'New task')),
   !state.room && h('.card', {}, h('p', {}, "We don't have a Matrix chat, so I've nowhere to send results and tasks are waiting."), h('.row', {}, h('button.main', { onclick: act('room') }, 'Start a chat with me'))),
   state.tasks.map(taskCard),
+  state.watches.length > 0 && [h('h2', {}, 'From your channels'), h('p.quiet', {}, 'Watches you gave me in the Swarm app. I report in their channel and in our chat. Change or delete them in the app.'), state.watches.map(watchCard)],
   state.tasks.length === 0 && [h('h2', {}, 'Ideas'), IDEAS.map(i => h('.card', {}, h('.row', {}, h('h3.grow', {}, i.title), h('button', { onclick: () => editTask({ ...i, start: nextTime(i.at) }) }, 'Set up')), h('p.quiet', {}, i.instructions)))],
   h('p.quiet', {}, `Tasks have used ${state.spent.toLocaleString()} of today's ${state.limit.toLocaleString()} tokens. `, h('button.text', { onclick: limit }, 'Change limit')),
 ]
 
-const limit = () => ask({ title: 'Daily limit for tasks', body: field('Tokens a day', 'limit', { type: 'number', min: 0, value: state.limit }, 'When tasks reach this, they wait until tomorrow. Chatting isn\'t counted. Some providers don\'t say how much was used, and then this is an estimate.'), async work(f) { await send('settings', { limit: Number(f.get('limit')) }) } })
+const limit = () => ask({ title: 'Daily limit for tasks and watches', body: field('Tokens a day', 'limit', { type: 'number', min: 0, value: state.limit }, 'When tasks reach this, they wait until tomorrow. Chatting isn\'t counted. Some providers don\'t say how much was used, and then this is an estimate.'), async work(f) { await send('settings', { limit: Number(f.get('limit')) }) } })
 
 // Connections
 
@@ -232,7 +241,7 @@ function server(s, preset) {
       field('Address', 'url', { value: s?.url || x?.url || '', required: true, placeholder: x?.example || 'https://example.com/mcp', inputMode: 'url' }),
       x?.access !== 'OPEN' && x?.access !== 'SIGN_IN' && field('Key or token', 'key', { type: 'password', autocomplete: 'new-password', placeholder: s?.key ? 'Saved. Leave empty to keep it.' : x ? '' : 'If it needs one' }),
       h('label.switch', {}, h('input', { type: 'checkbox', name: 'asks', checked: s ? s.asks : true }), 'Ask me before each use in our chat'),
-      h('p.quiet', {}, 'Scheduled tasks always ask, unless you\'ve said always for that task.')],
+      h('p.quiet', {}, 'Scheduled tasks and watches always ask, unless you\'ve said always for that one.')],
     work: f => connect('server', { id: s?.id, preset: preset?.id, name: f.get('name'), url: f.get('url'), key: f.get('key') || undefined, asks: f.get('asks') === 'on' }),
   })
   return form

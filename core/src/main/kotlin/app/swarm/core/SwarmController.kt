@@ -208,6 +208,8 @@ class SwarmController(
     private val localCode: LocalCode? = null,
     /** Whether watches can run here. */
     private val runsWatches: Boolean = false,
+    /** Set where there's no screen to follow them on. */
+    private val watchKeeper: WatchKeeper? = null,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -237,14 +239,14 @@ class SwarmController(
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, runsWatches) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, runsWatches, watchKeeper != null) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); endLostTeams(); links.changed() }
     private val links: Links = Links()
     private val serverChats = ServerChats(mutable, sync, store, scope, baseHttp, now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); endLostTeams(); links.changed() }, second)
-    private val watches = Watches(mutable, scope, now, Watching())
+    private val watches = Watches(mutable, scope, now, Watching(), watchKeeper)
     /** Whether the watches were looked at since Swarm opened. Before that, none being due says nothing. */
     private val scheduled = MutableStateFlow(false)
     private val told = MutableSharedFlow<News>(extraBufferCapacity = 32)
@@ -666,7 +668,7 @@ class SwarmController(
         project(coordinator.projectId)?.isChannel == true, "${moment(now(), here)} in ${here.id}", LocalDateTime.ofInstant(Instant.ofEpochMilli(now()), here).toString().take(16),
     )
 
-    private val here: ZoneId get() = ZoneId.systemDefault()
+    private val here: ZoneId get() = watchKeeper?.zone ?: ZoneId.systemDefault()
 
     private fun Watch.words(): String {
         val next = next(now(), state.value.settings.quietHours)
@@ -1012,6 +1014,15 @@ class SwarmController(
     /** The devices a watch can run on, by id. Blank is this one, before it has an id. */
     fun watchDevices(s: SwarmState): Map<String, String> = (if (runsWatches) mapOf(watches.me to "This device") else emptyMap()) + s.settings.devices.filter { it.watches && it.chats }.associate { it.id to it.name }
 
+    /** Whether a watch is running here, or waits here for an answer. */
+    val watchRunning: Boolean get() = watches.active
+
+    /** Has a watch ask again about something it was always allowed. */
+    fun revoke(grant: List<String>) { mutable.update { it.copy(settings = it.settings.copy(watchGrants = it.settings.watchGrants - setOf(grant))) }; saveSettings() }
+
+    /** Whether a watch is this device's to run. */
+    fun runsHere(watch: Watch): Boolean = watches.me.isNotEmpty() && watch.on == watches.me
+
     /** Adds a watch, or changes the one with its id. A blank [Watch.on] is this device. Throws a [ChatException] if it can't be. */
     suspend fun saveWatch(projectId: String, watch: Watch, runNow: Boolean = false) {
         watch.plan.problem()?.let { throw ChatException(it) }
@@ -1150,6 +1161,7 @@ class SwarmController(
             }
             scope.launch { keep(id) }
             links.changed()
+            watchKeeper?.report(project, watch, reply)
         }
 
         override fun answer(message: Message, step: Int, call: Int, answer: Answer) = this@SwarmController.answer(message, step, call, answer)
@@ -1159,7 +1171,7 @@ class SwarmController(
             scope.launch { keep(chatId) }
             saveSettings()
         }
-        override fun problem(project: Project, title: String, text: String) = tell(News.Kind.PROBLEM, project.coordinatorId, title, text)
+        override fun problem(project: Project, title: String, text: String) = watchKeeper?.problem(project, title, text) ?: tell(News.Kind.PROBLEM, project.coordinatorId, title, text)
         override fun changed() { saveSettings(); links.changed() }
         override fun save() = saveSettings()
     }
@@ -1411,7 +1423,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -1437,7 +1449,7 @@ class SwarmController(
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server) }
                 sendStops()
                 sync(id)
             }
