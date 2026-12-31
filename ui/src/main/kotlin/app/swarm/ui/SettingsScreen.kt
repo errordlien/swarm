@@ -72,7 +72,6 @@ import app.swarm.core.NoModelListException
 import app.swarm.core.Provider
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
-import app.swarm.core.ToolServer
 import app.swarm.core.isExposed
 import app.swarm.core.normaliseBaseUrl
 import app.swarm.core.providerPresets
@@ -230,7 +229,7 @@ private fun ModelsPage(state: SwarmState, swarm: SwarmController) {
 
 @Composable
 private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platform) {
-    var changing by remember { mutableStateOf<ToolServer?>(null) }
+    var changing by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val line = MaterialTheme.colorScheme.outlineVariant
@@ -266,17 +265,21 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
             if (i > 0) HorizontalDivider(color = line)
             Entry(
                 Icons.Outlined.Extension, server.name,
-                if (server.tools.isEmpty()) "Open this to connect it on this device" else "${server.tools.size} ${if (server.tools.size == 1) "tool" else "tools"}, " + if (server.asks) "asks first" else "doesn't ask",
-                server.url.takeIf { server.preset == null || server.preset == "home-assistant" }, { changing = server },
+                if (server.tools.isEmpty()) "Open this to connect it on this device" else toolsLine(server),
+                server.url.takeIf { server.preset == null || server.preset == "home-assistant" }, { changing = server.id },
             ) { Switch(server.on, { swarm.switchServer(server.id, it) }) }
         }
     }
-    if (state.settings.servers.filter { it.on }.sumOf { it.tools.size } > SwarmController.MAX_TOOLS - 10) {
-        Text("That's more tools than models can take at once, so some will be left out. Switch off a server you don't need.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+    if (state.settings.servers.filter { it.on }.sumOf { it.offered.size } > SwarmController.MAX_TOOLS - 10) {
+        Text("That's more tools than models can take at once, so some will be left out. Open a service and turn off tools you don't need.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
     FilledTonalButton({ connecting = true }) { Text("Add tools (MCP)") }
     if (connecting) ServerPicker(state, swarm, platform) { connecting = false }
-    changing?.let { ServerDialog(it, null, state, swarm, platform) { changing = null } }
+    // Gone once it's removed, here or on another device.
+    changing?.let { id -> state.settings.servers.firstOrNull { it.id == id } }?.let { server ->
+        val connected = remember(server.id) { server.tools.isNotEmpty() }
+        if (connected) ToolPermissions(server, state, swarm, platform) { changing = null } else ServerDialog(server, null, state, swarm, platform) { changing = null }
+    }
 }
 
 @Composable

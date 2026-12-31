@@ -37,6 +37,7 @@ import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Note
 import app.swarm.core.Offer
+import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
 import app.swarm.core.ProjectFolder
@@ -44,11 +45,14 @@ import app.swarm.core.Provider
 import app.swarm.core.Repeat
 import app.swarm.core.Role
 import app.swarm.core.SecretStore
+import app.swarm.core.ServerTool
 import app.swarm.core.Settings
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ToolCall
+import app.swarm.core.ToolRules
+import app.swarm.core.ToolServer
 import app.swarm.core.UpdateState
 import app.swarm.core.Updater
 import app.swarm.core.Watch
@@ -75,6 +79,7 @@ import app.swarm.ui.ProjectScreen
 import app.swarm.ui.SearchBox
 import app.swarm.ui.ServerDialog
 import app.swarm.ui.ServerPicker
+import app.swarm.ui.ToolPermissions
 import app.swarm.ui.SettingsPage
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
@@ -108,6 +113,7 @@ import org.junit.rules.TemporaryFolder
 class ScreensTest {
     @get:Rule val folder = TemporaryFolder()
 
+    private var swarm: SwarmController? = null
     private val noKeys = object : SecretStore {
         override fun read(): String? = null
         override fun write(text: String) = Unit
@@ -473,6 +479,23 @@ class ScreensTest {
         ChatStore(folder.root).saveChat(Conversation("diff", "Review", 1, 1, listOf(Message("a", null, Role.USER, "Review my folder", createdAt = 1), Message("b", "a", Role.ASSISTANT, review, steps = steps, createdAt = 2)), "b"))
         draw("changes-wide", 1180, 1000, dark = true, open = "diff")
         draw("changes-phone", 400, 1000, dark = false, open = "diff")
+    }
+
+    @Test fun `draws what each tool of a server may do`() {
+        fun tool(name: String, title: String, about: String, reads: Boolean) = ServerTool(name, title, about, reads = reads)
+        val tools = listOf(
+            tool("list_issues", "List issues", "Lists the issues in a repository, newest first.", true), tool("search_code", "Search code", "Searches code across every repository you can see, with GitHub's own search terms.", true),
+            tool("get_file_contents", "Get file or directory contents", "Reads a file or lists a folder.", true), tool("create_issue", "Open new issue", "Opens an issue in a repository.", false),
+            tool("merge_pull_request", "Merge pull request", "Merges a pull request.", false), tool("delete_file", "Delete file", "Deletes a file from a branch.", false),
+            tool("push_files", "Push files to repository", "Pushes several files in one commit.", false), tool("fork_repository", "Fork repository", "Makes a copy in your account.", false), tool("create_branch", "Create branch", "Makes a branch.", false),
+        )
+        val rules = ToolRules(Permission.ASK, mapOf("list_issues" to Permission.ALLOW, "search_code" to Permission.ALLOW, "get_file_contents" to Permission.ALLOW, "delete_file" to Permission.OFF))
+        val server = ToolServer(id = "hub", name = "GitHub", url = "https://api.githubcopilot.com/mcp/", on = false, tools = tools, preset = "github").ruled(rules)
+        ChatStore(folder.root).saveSettings(Settings(servers = listOf(server)))
+        fun page(name: String, width: Int, height: Int, dark: Boolean) = draw(name, width, height, dark, open = null, before = { swarm = it }) { ToolPermissions(server, swarm!!.state.value, swarm!!, DesktopPlatform()) {} }
+        page("server-tools-wide", 900, 1000, dark = true)
+        page("server-tools-phone", 400, 1000, dark = false)
+        draw("server-tools-settings", 900, 900, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)
     }
 
     @Test fun `draws what a model made`() {

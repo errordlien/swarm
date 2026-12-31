@@ -12,6 +12,7 @@ import app.swarm.core.ModelRef
 import app.swarm.core.Role
 import app.swarm.core.ServerAccess
 import app.swarm.core.SwarmController
+import app.swarm.core.ToolServer
 import app.swarm.core.providerPresets
 import app.swarm.core.qrCode
 import app.swarm.core.serverPresets
@@ -26,7 +27,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-private fun JsonObjectBuilder.putAll(name: String, all: Iterable<JsonElement>) { put(name, JsonArray(all.toList())) }
+internal fun JsonObjectBuilder.putAll(name: String, all: Iterable<JsonElement>) { put(name, JsonArray(all.toList())) }
 private fun texts(all: Iterable<String>) = JsonArray(all.map(::JsonPrimitive))
 
 private val presets: JsonObject = buildJsonObject {
@@ -132,7 +133,8 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     s.model?.let { put("model", ref(it, "")) }
     putAll("servers", set.servers.map { x ->
         buildJsonObject {
-            put("id", x.id); put("name", x.name); put("url", x.url); put("on", x.on); put("asks", x.asks); put("tools", x.tools.size); put("preset", x.preset)
+            put("id", x.id); put("name", x.name); put("url", x.url); put("on", x.on); put("tools", x.tools.size); put("preset", x.preset)
+            putJsonObject("may") { x.tools.groupingBy { x.permission(it.name).name }.eachCount().forEach { (may, count) -> put(may, count) } }
             put("key", x.id in s.withKey); put("signedIn", x.id + SwarmController.SIGN_IN in s.withKey)
         }
     })
@@ -163,4 +165,9 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     putAll("hidden", set.known.filter { it.id in set.hidden }.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)) } })
     put("autoLink", set.linksItself)
     s.code?.let { code -> put("code", code); put("qr", texts(qrCode(code).map { row -> row.joinToString("") { if (it) "1" else "0" } })) }
+}
+
+/** Each of a server's tools, and what it may do. Only for who asks: it's too much to send with every change of the page. */
+internal fun toolsView(x: ToolServer): List<JsonObject> = x.tools.map { t ->
+    buildJsonObject { put("name", t.name); put("title", visible(t.title ?: t.name).take(100)); put("about", visible(t.description).take(300)); put("reads", t.reads); put("may", x.permission(t.name).name) }
 }

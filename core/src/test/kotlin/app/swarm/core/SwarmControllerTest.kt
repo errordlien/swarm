@@ -326,6 +326,51 @@ class SwarmControllerTest {
         home.close()
     }
 
+    @Test fun `each tool of a server has its own permission`() = runBlocking {
+        var names = listOf("look", "send", "wipe")
+        val used = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        val mail = toolServer { method, headers ->
+            if (method == "tools/list") rpc("{\"tools\":[${names.joinToString(",") { "{\"name\":\"$it\",\"inputSchema\":{\"type\":\"object\"},\"annotations\":{\"readOnlyHint\":${it == "look"}}}" }}]}")
+            else { used += headers["Mcp-Name"]; rpc("{\"content\":[{\"type\":\"text\",\"text\":\"did it\"}]}") }
+        }
+        swarm.saveServer(ToolServer(id = "mail", name = "Mail", url = mail.url("/mcp").toString()), null)
+        fun now() = swarm.state.value.settings.servers.single()
+        assertEquals(listOf(true, false, false), now().tools.map { it.reads })
+        swarm.permit("mail", Permission.ALLOW, listOf("look"))
+        swarm.permit("mail", Permission.OFF, listOf("wipe"))
+        assertTrue("one still asks", now().asks)
+
+        while (server.takeRequest(100, TimeUnit.MILLISECONDS) != null) Unit
+        server.enqueue(calls("Mail_look" to "{}", "Mail_wipe" to "{}", "Mail_send" to "{}")); server.enqueue(sse("ok"))
+        swarm.send("Mail")
+        val asking = swarm.until { s -> s.open?.path()?.last()?.steps?.any { it.calls.any(ToolCall::asking) } == true }.open!!.path().last()
+        val sent = server.takeRequest().body!!.utf8()
+        assertTrue("Mail_look" in sent && "Mail_send" in sent)
+        assertFalse("Mail_wipe" in sent)
+        assertEquals(listOf(CallState.DONE, CallState.FAILED, CallState.WAITING), asking.steps.single().calls.map { it.state })
+        // Turned off while it was asking, so a yes comes too late.
+        swarm.permit("mail", Permission.OFF, listOf("send"))
+        swarm.answer(asking, 0, 2, Answer.ONCE)
+        assertEquals(CallState.FAILED, swarm.settled().open!!.path().last().steps.single().calls[2].state)
+        assertEquals(listOf<String?>("look"), used.toList())
+
+        // All at once, and what comes later goes along. Checking the connection keeps it, whatever the screen had.
+        swarm.permit("mail", Permission.ALLOW)
+        assertFalse(now().asks)
+        swarm.permit("mail", Permission.OFF, listOf("wipe"))
+        names = names + "new"
+        swarm.saveServer(now().copy(rules = null, asks = true), null)
+        assertEquals(listOf(Permission.ALLOW, Permission.ALLOW, Permission.OFF, Permission.ALLOW), now().tools.map { now().permission(it.name) })
+        // Another address may be someone else's.
+        swarm.saveServer(now().copy(url = mail.url("/other").toString()), null)
+        assertEquals(listOf(Permission.ASK, Permission.ASK, Permission.OFF, Permission.ASK), now().tools.map { now().permission(it.name) })
+        // Also for one that was set up before each tool had its own.
+        swarm.saveServer(ToolServer(id = "old", name = "Old", url = mail.url("/mcp").toString(), asks = false), null)
+        swarm.saveServer(swarm.state.value.settings.servers.last().copy(url = mail.url("/other").toString()), null)
+        assertTrue(swarm.state.value.settings.servers.last().asks)
+        mail.close()
+    }
+
     @Test fun `uses an older tool server, and signs in again when forgotten`() = runBlocking {
         var opened = 0
         val home = toolServer { method, headers ->

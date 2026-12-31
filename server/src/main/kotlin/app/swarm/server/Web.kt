@@ -6,6 +6,7 @@ import app.swarm.core.Answer
 import app.swarm.core.ChatException
 import app.swarm.core.ModelRef
 import app.swarm.core.NoModelListException
+import app.swarm.core.Permission
 import app.swarm.core.Provider
 import app.swarm.core.SwarmController
 import app.swarm.core.ToolServer
@@ -344,8 +345,18 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 val url = normaliseServerUrl(need("url")) ?: throw ChatException("That address isn't valid.")
                 safely(url)
                 val before = swarm.state.value.settings.servers.firstOrNull { it.id == b.text("id") }
-                val server = (before ?: ToolServer(name = "", url = url)).copy(name = need("name").take(60), url = url, asks = b.flag("asks") != false, preset = before?.preset ?: b.text("preset"))
+                val server = (before ?: ToolServer(name = "", url = url)).copy(name = need("name").take(60), url = url, preset = before?.preset ?: b.text("preset"))
                 return connect(a) { open -> swarm.connect(server, b.text("key"), b.flag("again") == true, open) }
+            }
+            "server/permit" -> {
+                val may = Permission.entries.firstOrNull { it.name == b.text("may") } ?: throw Stop(400, "Something's missing: may.")
+                swarm.permit(need("id"), may, b.list("tools")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull })
+            }
+            "server/tools" -> {
+                fun now() = swarm.state.value.settings.servers.firstOrNull { it.id == b.text("id") } ?: throw ChatException("That one isn't connected any more.")
+                // It may have more than when it was connected. If it can't be asked now, there's what it had.
+                val problem = try { now().takeIf { it.on }?.let { swarm.refreshTools(it) }; null } catch (e: ChatException) { e.message }
+                return buildJsonObject { putAll("tools", toolsView(now())); put("problem", problem) }
             }
             "server/switch" -> swarm.switchServer(need("id"), on())
             "server/remove" -> swarm.removeServer(need("id"))
