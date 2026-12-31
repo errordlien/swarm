@@ -1331,6 +1331,8 @@ class SwarmController(
                 if (from != state.value.settings.learnFrom) { mutable.update { it.copy(settings = it.settings.copy(learnFrom = from)) }; saveSettings() }
             }
             val more = reader.next { chatId, read ->
+                // Before the change, so closing right after it still saves it.
+                if (read.upTo != null) unsaved += chatId
                 mutable.update { s ->
                     // Counted even if it came to nothing. What it found is dropped if the person changed their mind meanwhile.
                     val spent = s.settings.copy(learnSpent = s.settings.learnedOn(read.day) + read.tokens, learnSpentOn = read.day)
