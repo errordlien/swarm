@@ -16,7 +16,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import app.swarm.R
 
-/** Runs only while a reply is arriving or the person is signing in to something in their browser, so Android doesn't freeze Swarm when the person switches apps. */
+/** Runs only while a reply is arriving or the person is signing in to something in their browser, or an update is downloading, so Android doesn't freeze Swarm when the person switches apps. */
 class ReplyService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 

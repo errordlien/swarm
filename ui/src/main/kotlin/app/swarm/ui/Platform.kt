@@ -3,6 +3,7 @@ package app.swarm.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import app.swarm.core.Updater
 
 /** A folder to link to a project. [address] is for opening it on this device, [where] for the person to read. */
 class PickedFolder(val address: String, val name: String, val where: String)
@@ -12,6 +13,9 @@ class PickedFile(val name: String, val mime: String?, val bytes: ByteArray)
 /** The few things Android and Windows do differently. */
 interface Platform {
     val version: String
+
+    /** Null if this copy doesn't update itself: one that was built by hand, or for a test. */
+    val updates: Updater? get() = null
 
     /** A keyboard and mouse: Enter sends, Shift+Enter starts a new line. */
     val isDesktop: Boolean

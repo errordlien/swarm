@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -85,6 +86,7 @@ enum class SettingsPage(val title: String, val about: String, val icon: ImageVec
     DEVICES("Devices", "Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Swarm has to be open on both.", Icons.Outlined.Devices),
     ACCOUNT("Account and sync", "Keep your settings the same everywhere you use Swarm, through your Matrix account.", Icons.Outlined.Sync),
     LOOK("Appearance", "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", Icons.Outlined.Palette),
+    UPDATES("Updates", "Swarm looks for a new version every few hours while it's open.", Icons.Outlined.SystemUpdateAlt),
 }
 
 /** Shows [page]. On a phone, null is the list of pages. */
@@ -127,7 +129,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                                 Tile(one.icon, 38.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(one.title, style = MaterialTheme.typography.titleSmall)
-                                    Text(summary(one, state), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(summary(one, state, platform), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -141,7 +143,8 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
 }
 
 /** How a page stands, for the list on a phone. */
-private fun summary(page: SettingsPage, state: SwarmState): String {
+@Composable
+private fun summary(page: SettingsPage, state: SwarmState, platform: Platform): String {
     val settings = state.settings
     return when (page) {
         SettingsPage.MODELS -> settings.providers.joinToString { it.name }.ifEmpty { "None connected yet" }
@@ -150,6 +153,7 @@ private fun summary(page: SettingsPage, state: SwarmState): String {
         SettingsPage.DEVICES -> settings.devices.joinToString { it.name }.ifEmpty { "None linked yet" }
         SettingsPage.ACCOUNT -> settings.hive?.userId ?: "Not signed in"
         SettingsPage.LOOK -> Themes.first { it.first == settings.theme || it.first == null && settings.theme !in setOf("light", "dark") }.second
+        SettingsPage.UPDATES -> platform.updates?.let { updateSummary(it) } ?: "Version ${platform.version}"
     }
 }
 
@@ -179,6 +183,7 @@ private fun PageBody(page: SettingsPage, titled: Boolean, state: SwarmState, swa
                     SettingsPage.DEVICES -> DevicesSection(state, swarm, platform)
                     SettingsPage.ACCOUNT -> AccountSection(state, swarm, platform)
                     SettingsPage.LOOK -> LookPage(state, swarm)
+                    SettingsPage.UPDATES -> UpdatesPage(state, platform)
                 }
             }
         }

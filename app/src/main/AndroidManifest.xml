@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Opens Android's installer for a newer Swarm, which asks the person (Updates.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Plain http is allowed because model servers at home rarely have
          certificates. The app warns when an http address is on the internet.
          Chats stay out of cloud backups. -->

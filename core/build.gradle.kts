@@ -56,6 +56,10 @@ tasks.test {
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
     // Where build-crypto.sh put the library. Tests that need it are skipped without.
     System.getenv("SWARM_CRYPTO_DIR")?.let { systemProperty("jna.library.path", it) }
+    // The update tests sign with the script the release uses.
+    val signer = projectDir.resolve("../.github/scripts/SignUpdate.java")
+    inputs.file(signer)
+    systemProperty("swarm.test.signer", signer.canonicalPath)
     // Or the log only says which test failed, not why.
     // Some need a browser, a server or a library, and it should be plain which didn't run.
     testLogging.events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED, org.gradle.api.tasks.testing.logging.TestLogEvent.SKIPPED)

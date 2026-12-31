@@ -50,7 +50,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.swarm.BuildConfig
 import app.swarm.R
 import app.swarm.core.ChatException
@@ -86,6 +88,7 @@ class MainActivity : ComponentActivity(), Platform {
     private val toSave get() = File(cacheDir, "to-save")
 
     override val version: String = BuildConfig.VERSION_NAME
+    override val updates get() = (application as SwarmApplication).updates
     override val isDesktop = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,6 +102,7 @@ class MainActivity : ComponentActivity(), Platform {
             swarm.state.first { s -> s.settings.notify && (s.channels + s.projects).any { it.watching.isNotEmpty() } }
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notices.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { updates?.run() } }
         setContent {
             // The clock and battery have to stay readable when Swarm isn't as light or dark as the phone.
             SwarmTheme(swarm, fonts, { dark -> SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }.let { enableEdgeToEdge(it, it) } }) { SwarmApp(swarm, this) }

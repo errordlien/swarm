@@ -85,6 +85,11 @@ jobs:
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
           "$apksigner" verify --print-certs swarm.apk | tee certs.txt
           echo "digest=$(grep -m1 'certificate SHA-256 digest' certs.txt | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
+      - name: Sign the note for the update check
+        if: steps.key.outputs.ready
+        env:
+          SWARM_SIGNING_KEY: ${{ secrets.SWARM_SIGNING_KEY }}
+        run: java .github/scripts/SignUpdate.java swarm.apk ${{ steps.version.outputs.name }} ${{ steps.version.outputs.build }}
       - name: Publish
         if: steps.key.outputs.ready
         id: publish
@@ -105,7 +110,7 @@ jobs:
           if [ -z "$prev" ] || ! git cat-file -e "$prev^{commit}" 2>/dev/null; then prev=$(git rev-parse "${GITHUB_SHA}^1"); fi
           python3 .github/scripts/release_notes.py "$prev" "$GITHUB_SHA" changes.md || git log --no-merges --format='- %s' "$prev..$GITHUB_SHA" > changes.md
           {
-            echo "**Android:** download swarm.apk and open it on your phone. It installs over the last one and keeps your chats."
+            echo "**Android:** download swarm.apk and open it on your phone. It installs over the last one and keeps your chats. After that, Swarm finds updates itself."
             echo
             echo "**Windows:** swarm-windows.msi is added a few minutes later. Windows warns about it because it isn't code-signed yet: More info, then Run anyway."
             echo
@@ -116,7 +121,7 @@ jobs:
           } > notes.md
           # Made again rather than changed, so the tag and date move too.
           gh release delete nightly --cleanup-tag --yes || true
-          gh release create nightly swarm.apk --prerelease --target "$GITHUB_SHA" --title "Swarm $NAME" --notes-file notes.md
+          gh release create nightly swarm.apk swarm.apk.update --prerelease --target "$GITHUB_SHA" --title "Swarm $NAME" --notes-file notes.md
           echo "published=true" >> "$GITHUB_OUTPUT"
 
   windows:
@@ -153,16 +158,24 @@ jobs:
           SWARM_CRYPTO_DIR: ${{ github.workspace }}/crypto
         run: |
           # Not side by side: building the installer starves the tests that time things.
-          options=(--stacktrace -Pswarm.version=${{ needs.android.outputs.name }} -Pswarm.build=${{ needs.android.outputs.build }})
+          options=(--stacktrace -Pswarm.version=${{ needs.android.outputs.name }} -Pswarm.build=${{ needs.android.outputs.build }} -Pswarm.updates=true)
           ./gradlew -p desktop :core:test :app:test "${options[@]}"
           ./gradlew -p desktop :app:packageMsi "${options[@]}"
+      - name: Sign the note for the update check
+        shell: bash
+        env:
+          SWARM_SIGNING_KEY: ${{ secrets.SWARM_SIGNING_KEY }}
+        run: |
+          cp desktop/app/build/compose/binaries/main/msi/*.msi swarm-windows.msi
+          java .github/scripts/SignUpdate.java swarm-windows.msi ${{ needs.android.outputs.name }} ${{ needs.android.outputs.build }}
       - name: Attach to the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp desktop/app/build/compose/binaries/main/msi/*.msi swarm-windows.msi
           gh release upload nightly swarm-windows.msi --clobber
+          # Last: Swarm offers the update as soon as this is there.
+          gh release upload nightly swarm-windows.msi.update --clobber
       - name: Stop Gradle so its cache can be saved
         if: always()
         continue-on-error: true

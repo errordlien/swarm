@@ -25,6 +25,7 @@ import app.swarm.core.LocalFiles
 import app.swarm.core.News
 import app.swarm.core.PdfBox
 import app.swarm.core.SwarmController
+import app.swarm.core.UpdateState
 import app.swarm.core.computerBrowser
 import app.swarm.core.computerTools
 import app.swarm.core.isWatch
@@ -73,8 +74,9 @@ fun main() {
     clearPages()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) }, runsWatches = true, catchesUp = true)
+    val updates = desktopUpdates(File(dataDir, "updates"), scope)
     application(exitProcessOnExit = false) {
-        val platform = remember { DesktopPlatform() }
+        val platform = remember { DesktopPlatform(updates) }
         val frame = rememberWindowState(size = DpSize(1180.dp, 800.dp))
         var shown by remember { mutableStateOf(true) }
         // Counts the times the window was asked for.
@@ -96,6 +98,18 @@ fun main() {
         LaunchedEffect(Unit) {
             // Windows gives a balloon a sound, so in the quiet hours the channel's count has to do.
             swarm.news.collect { if (hides && !it.silent) { latest = it; tray.sendNotification(Notification(it.title, it.text)) } }
+        }
+        LaunchedEffect(Unit) {
+            var told: String? = null
+            updates?.state?.collect {
+                // The installer is waiting for Swarm to close, and opens it again.
+                if (it is UpdateState.Installing) exitApplication()
+                // On screen there's a banner.
+                if (it is UpdateState.Ready && it.update.version != told) {
+                    told = it.update.version
+                    if (hides && !shown) { latest = null; tray.sendNotification(Notification("Swarm ${it.update.version} is ready", "Open Swarm to update.")) }
+                }
+            }
         }
         if (hides) Tray(painterResource("swarm.png"), tray, "Swarm", onAction = ::open) {
             Item("Open Swarm", onClick = ::open)

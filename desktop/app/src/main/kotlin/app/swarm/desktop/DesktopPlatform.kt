@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.swarm.core.ChatException
 import app.swarm.core.SwarmController
+import app.swarm.core.Updater
 import app.swarm.ui.PickedFile
 import app.swarm.ui.PickedFolder
 import app.swarm.ui.Platform
@@ -24,7 +25,7 @@ import java.nio.file.Files
 import javax.swing.JFileChooser
 import javax.swing.UIManager
 
-class DesktopPlatform : Platform {
+class DesktopPlatform(override val updates: Updater? = null) : Platform {
     override val version: String = System.getProperty("swarm.version", "dev")
     override val isDesktop = true
 

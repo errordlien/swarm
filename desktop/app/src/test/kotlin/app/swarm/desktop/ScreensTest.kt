@@ -49,6 +49,8 @@ import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ToolCall
+import app.swarm.core.UpdateState
+import app.swarm.core.Updater
 import app.swarm.core.Watch
 import app.swarm.core.WatchRun
 import app.swarm.core.artifacts
@@ -80,7 +82,12 @@ import app.swarm.ui.SwarmMark
 import app.swarm.ui.SwarmTheme
 import app.swarm.ui.WatchDialog
 import app.swarm.ui.WatchList
+import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.net.InetSocketAddress
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,7 +113,7 @@ class ScreensTest {
         override fun write(text: String) = Unit
     }
 
-    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, before: (SwarmController) -> Unit = {}, content: (@Composable () -> Unit)? = null) {
+    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, before: (SwarmController) -> Unit = {}, on: DesktopPlatform = DesktopPlatform(), content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
         runBlocking { swarm.state.first { it.loaded } }
@@ -118,7 +125,7 @@ class ScreensTest {
             runBlocking(ui) {
                 val scene = ImageComposeScene(width * 2, height * 2, Density(2f), ui) { 
                     SwarmTheme(dark, desktopFonts) {
-                        if (content != null) Surface { content() } else if (settings) Surface { SettingsScreen(swarm.state.collectAsState().value, swarm, DesktopPlatform(), page, {}) {} } else SwarmApp(swarm, DesktopPlatform())
+                        if (content != null) Surface { content() } else if (settings) Surface { SettingsScreen(swarm.state.collectAsState().value, swarm, on, page, {}) {} } else SwarmApp(swarm, on)
                     }
                 }
                 try {
@@ -136,6 +143,39 @@ class ScreensTest {
                     scope.cancel()
                 }
             }
+        }
+    }
+
+    @Test fun `draws an update`() {
+        val from = File(folder.root, "release").apply { mkdirs() }
+        val key = File(folder.root, "swarm.p12")
+        fun java(vararg words: String, env: Pair<String, String>? = null) {
+            val process = ProcessBuilder(File(System.getProperty("java.home"), "bin/${words[0]}").path, *words.drop(1).toTypedArray()).apply { env?.let { environment()[it.first] = it.second } }.redirectErrorStream(true).start()
+            val said = process.inputStream.readBytes().decodeToString()
+            assertTrue(said, process.waitFor() == 0)
+        }
+        java("keytool", "-genkeypair", "-keystore", key.path, "-storetype", "PKCS12", "-storepass", "swarm-release", "-alias", "swarm", "-keyalg", "RSA", "-dname", "CN=Test")
+        val installer = File(from, "swarm.apk").apply { writeText("An installer") }
+        java("java", File("../../.github/scripts/SignUpdate.java").path, installer.path, "0.0.1-nightly.1031", "1031", env = "SWARM_SIGNING_KEY" to Base64.getEncoder().encodeToString(key.readBytes()))
+        val certificate = KeyStore.getInstance(key, "swarm-release".toCharArray()).getCertificate("swarm").encoded
+        val signer = MessageDigest.getInstance("SHA-256").digest(certificate).joinToString("") { "%02x".format(it) }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { ex -> ex.use { val bytes = File(from, ex.requestURI.path.substringAfterLast('/')).readBytes(); ex.sendResponseHeaders(200, bytes.size.toLong()); ex.responseBody.write(bytes) } }
+            start()
+        }
+        val scope = CoroutineScope(Dispatchers.Default)
+        try {
+            fun updater(eager: Boolean) = Updater("0.0.1-nightly.1030", 1030, "swarm.apk", File(folder.root, "updates-$eager"), scope, eager, from = "http://127.0.0.1:${server.address.port}", signer = signer) { _, _ -> false }.also { runBlocking { it.look() } }
+            val ready = DesktopPlatform(updater(eager = true))
+            val available = DesktopPlatform(updater(eager = false))
+            assertTrue(ready.updates!!.state.value is UpdateState.Ready && available.updates!!.state.value is UpdateState.Available)
+            draw("update-banner-wide", 1180, 800, dark = true, open = null, on = ready)
+            draw("update-banner-phone", 400, 800, dark = false, open = null, on = available)
+            draw("update-ready", 1180, 900, dark = true, open = null, settings = true, page = SettingsPage.UPDATES, on = ready)
+            draw("update-available-phone", 400, 860, dark = false, open = null, settings = true, page = SettingsPage.UPDATES, on = available)
+        } finally {
+            server.stop(0)
+            scope.cancel()
         }
     }
 
