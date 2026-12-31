@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -285,6 +286,7 @@ class SwarmController(
                 // Even with no devices left, so it ends rather than waiting for good.
                 resumeTeams()
                 scope.launch { watchNews(chats.associateBy { it.id }) }
+                scope.launch { watchRequests() }
                 if (runsWatches) scope.launch { startWatches() }
                 chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> start(chat.id, m) { links.follow(chat.id, m, null) } } }
             }
@@ -1109,6 +1111,20 @@ class SwarmController(
         told.tryEmit(News(kind, chatId, title, shorten(flat, 300), s.settings.quietHours?.covers(now(), here) == true))
     }
 
+    /** Another device asks to be verified while the person isn't looking. */
+    private suspend fun watchRequests() {
+        var last: String? = null
+        var at = 0L
+        state.map { s -> s.trust.check?.takeIf { it.step == DeviceCheck.Step.ASKED } }.distinctUntilChanged().filterNotNull().collect { check ->
+            // One that gets no answer soon asks again by itself.
+            val repeated = check.device == last && now() - at < REPEATED_MS
+            last = check.device
+            at = now()
+            if (looking || repeated || !state.value.settings.notify) return@collect
+            told.tryEmit(News(News.Kind.QUESTION, "", "Verify ${check.device ?: "your other device"}?", "It's signed in to your Matrix account and asks to be verified. Open Swarm to compare emoji.", false))
+        }
+    }
+
     /** Notices what the person would want to know, whether it happened here or came from another device. */
     private suspend fun watchNews(start: Map<String, Conversation>) {
         var before = start
@@ -1839,8 +1855,21 @@ class SwarmController(
     suspend fun unlockSettings(recoveryKey: String, startOver: Boolean = false) = account.unlock(recoveryKey, startOver)
 
     /** Asks the person's other Matrix devices to verify this one by comparing emoji. [SwarmState.trust] shows how it goes. */
-    suspend fun checkDevice() { trust.ask(account.signedInAccount()) }
-    suspend fun askAgain() = checking { checkDevice() }
+    suspend fun checkDevice() = askDevices(again = false)
+    suspend fun askAgain() = checking { askDevices(again = state.value.trust.check?.step == DeviceCheck.Step.WAITING) }
+
+    private suspend fun askDevices(again: Boolean) {
+        val account = account.signedInAccount()
+        // First, so the phone hears of this device before it asks.
+        val woken = scope.async { try { matrix.wakePhones(account) } catch (e: ChatException) { false } }
+        trust.ask(account)
+        val id = state.value.trust.check?.id ?: return
+        scope.launch {
+            if (!woken.await()) return@launch
+            trust.phoneNotified(id)
+            if (!again && trust.unanswered(id)) askAgain()
+        }
+    }
     suspend fun acceptCheck() = checking { trust.accept() }
     suspend fun confirmCheck() = checking { trust.confirm() }
 
@@ -2049,6 +2078,7 @@ class SwarmController(
         private const val STRANGER = "That device doesn't know this one. Link them again."
         const val COORDINATOR = "Coordinator"
         const val MOST_THREADS = 20
+        private const val REPEATED_MS = 60_000L
         /** Threads a coordinator is told about. */
         private const val MAX_LISTED = 40
         private const val SAVE_MS = 3_000L
