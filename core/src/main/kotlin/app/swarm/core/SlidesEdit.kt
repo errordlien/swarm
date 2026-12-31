@@ -4,7 +4,47 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 /** Changes a PowerPoint file: its words, tables and notes, and which slides there are. */
-internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) {
+internal class SlidesEdit(file: OfficePackage, find: (String) -> ByteArray? = { null }) : WordsEdit(file, Flavour.SLIDE, find) {
+    override fun pictured() = slides.map { it.part }
+    override fun whose(part: String) = titles[part].orEmpty().removeSurrounding("[", "]").lowercase().ifEmpty { "a slide" }
+
+    private fun addPicture(edit: Edit): String {
+        val slide = slide(edit, "slide")
+        val tree = file.tree(slide.part).child("cSld")?.child("spTree") ?: edit.wrong("that slide is damaged")
+        val (wide, high) = deck.child("sldSz")?.let { s -> s["cx"]?.toLongOrNull()?.let { w -> s["cy"]?.toLongOrNull()?.let { h -> w to h } } } ?: (9_144_000L to 6_858_000L)
+        fun cm(name: String) = edit.text(name)?.let { it.trim().removeSuffix("cm").trim().toDoubleOrNull()?.times(PictureEdit.CM)?.toLong() ?: edit.wrong("\"$name\" should be a number of cm") }
+        val left = cm("left")
+        val top = cm("top")
+        if (left == null || top == null || edit.text("width") == null) {
+            val taken = tree.elements.mapNotNull { e -> area(slide.part, e)?.let { (x, y, w, h) -> "\"${visible(name(e)).take(60)}\" from ${PictureEdit.cm(x)}, ${PictureEdit.cm(y)} to ${PictureEdit.cm(x + w)}, ${PictureEdit.cm(y + h)}" } }
+            edit.wrong("say where it goes, with left, top and width in cm. The slide is ${PictureEdit.cm(wide)} wide and ${PictureEdit.cm(high)} high. ${if (taken.isEmpty()) "It's empty" else "On it, as left, top to right, bottom: ${taken.joinToString("; ")}"}. Pick free space, or make room first with less text")
+        }
+        return pictures.add(edit, slide.part, wide) { new, id, width, height ->
+            if (left < 0 || top < 0 || left + width > wide * 1.001 || top + height > high * 1.001) edit.wrong("it would run off the slide, which is ${PictureEdit.cm(wide)} by ${PictureEdit.cm(high)} cm. At that width the picture is ${PictureEdit.cm(height)} cm high")
+            val p = tree.prefix
+            val number = 1 + mutableListOf(1L).also { ids -> tree.walk { e -> if (e.name == "cNvPr") e["id"]?.toLongOrNull()?.takeIf { it < Int.MAX_VALUE - 1L }?.let(ids::add); true } }.max()
+            val pic = Element.of(
+                "<${p}pic><${p}nvPicPr><${p}cNvPr id=\"$number\" name=\"Picture $number\" descr=\"${xml(new.about)}\"/><${p}cNvPicPr><a:picLocks xmlns:a=\"$DRAWING\" noChangeAspect=\"1\"/></${p}cNvPicPr><${p}nvPr/></${p}nvPicPr>" +
+                    "<${p}blipFill><a:blip xmlns:a=\"$DRAWING\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"$id\"/><a:stretch xmlns:a=\"$DRAWING\"><a:fillRect/></a:stretch></${p}blipFill>" +
+                    "<${p}spPr><a:xfrm xmlns:a=\"$DRAWING\"><a:off x=\"$left\" y=\"$top\"/><a:ext cx=\"$width\" cy=\"$height\"/></a:xfrm><a:prstGeom xmlns:a=\"$DRAWING\" prst=\"rect\"><a:avLst/></a:prstGeom></${p}spPr></${p}pic>",
+            )
+            tree.child("extLst")?.addBefore(pic) ?: tree.add(pic)
+        }
+    }
+
+    private fun name(shape: Element) = shape.elements.firstOrNull { it.name.startsWith("nv") }?.child("cNvPr")?.get("name").orEmpty()
+
+    /** Left, top, width and height of something on a slide, from its layout or master if it has none itself. */
+    private fun area(part: String, shape: Element): List<Long>? {
+        val xfrm = shape.child("xfrm") ?: shape.child("spPr")?.child("xfrm") ?: shape.child("grpSpPr")?.child("xfrm")
+        if (xfrm != null) return listOf("off" to "x", "off" to "y", "ext" to "cx", "ext" to "cy").map { (e, a) -> xfrm.child(e)?.get(a)?.toLongOrNull() ?: return null }
+        val holder = shape.elements.firstOrNull { it.name.startsWith("nv") }?.child("nvPr")?.child("ph") ?: return null
+        val above = file.links(part).firstOrNull { it.kind in setOf("slideLayout", "slideMaster") && it.target in file && !part.startsWith("ppt/slideMasters/") }?.target ?: return null
+        val others = file.tree(above).child("cSld")?.child("spTree")?.elements.orEmpty().mapNotNull { e -> e.elements.firstOrNull { it.name.startsWith("nv") }?.child("nvPr")?.child("ph")?.let { it to e } }
+        val same = others.firstOrNull { (ph, _) -> holder["idx"] != null && ph["idx"] == holder["idx"] } ?: others.firstOrNull { (ph, _) -> (ph["type"] ?: "body").replace("ctrTitle", "title") == (holder["type"] ?: "body").replace("ctrTitle", "title") }
+        return same?.let { area(above, it.second) }
+    }
+
     private class SlideRef(val part: String, val entry: Element, val number: Int?)
 
     private val deck get() = file.tree(MAIN)
@@ -117,6 +157,7 @@ internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) 
 
     override fun other(edit: Edit): String = when (edit.what) {
         "add_slide" -> add(edit)
+        "add_picture" -> addPicture(edit)
         "delete_slide" -> {
             val slide = slide(edit, "slide")
             if (slides.size == 1) edit.wrong("it's the only slide")
@@ -251,6 +292,7 @@ internal class SlidesEdit(file: OfficePackage) : WordsEdit(file, Flavour.SLIDE) 
     }
 
     private companion object {
+        const val DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main"
         const val MAIN = "ppt/presentation.xml"
         val WORKED_OUT = setOf("sldNum", "dt", "ftr", "hdr")
         val SHARED = setOf("slideLayout", "slideMaster", "slide", "image", "media", "audio", "video", "hdphoto", "font", "theme", "notesMaster")

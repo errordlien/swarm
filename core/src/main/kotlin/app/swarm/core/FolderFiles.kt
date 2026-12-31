@@ -120,7 +120,10 @@ class Mount(
 )
 
 /** Somewhere in a linked folder. [shown] is how the model writes it. */
-internal class Spot(val mount: Mount, val path: String, val shown: String)
+internal class Spot(val mount: Mount, val path: String, val shown: String) {
+    /** Tells the file from every other. */
+    val id get() = "${mount.key}\n$path"
+}
 
 /** Finds where a path is in [mounts]. When they're [named], it starts with the folder's name. */
 internal class Spots(val mounts: List<Mount>, val named: Boolean) {

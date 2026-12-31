@@ -142,4 +142,99 @@ class ServerToolsTest {
             scope.cancel()
         }
     }
+
+    private val png = byteArrayOf(-119) + "PNG\r\n more".encodeToByteArray()
+    private val picture = Base64.getEncoder().encodeToString(png)
+
+    @Test fun `documents are worked on in a folder that lasts`() = runBlocking {
+        val home = folder.newFolder("Work")
+        java.io.File(home, "plan.docx").writeText("old")
+        val stored = HashMap<String, ByteArray>()
+        fun keep(file: MadeFile) = Attachment(file.name, file.name, file.mime, file.bytes.size.toLong(), AttachmentKind.FILE).also { stored[file.name] = file.bytes }
+        val files = ChatFiles(listOf(keep(MadeFile("roof.png", "image/png", png))), stored::get)
+        val shop = Workshop("0123456789abcdef", Spots(listOf(Mount("Work", "here", "k", false, LocalFiles(home), home)), true), HashMap())
+        val tool = tools.codeTool(files, shop)
+        assertTrue("/skills/docx/SKILL.md" in tool.description && "look" in tool.schema.toString())
+        assertFalse("look\"" in tools.codeTool(files).schema.toString())
+        answers["/api/sandbox/run"] = MockResponse(body = """{"exitCode":0,"output":"ok","files":[{"name":"outputs/plan.docx","data":"bmV3"}],"looks":[{"name":"page-1.png","data":"$picture"},{"name":"a.txt","data":"bmV3"}],"notShown":["page-2.png"],"fresh":true,"kept":true,"already":["roof.png"]}""")
+        val result = tool.run(args("code" to "x", "language" to "bash", "files" to listOf("Work/plan.docx", "/work/roof.png"), "look" to listOf("page-*.png")))
+        val job = parse(last().body!!.utf8()) as JsonObject
+        assertEquals("0123456789abcdef", job.text("session"))
+        assertEquals("[\"page-*.png\"]", job["look"].toString())
+        assertEquals(listOf("plan.docx", "roof.png"), job.list("files").map { (it as JsonObject).text("name") })
+        assertEquals(listOf("plan.docx"), result.files.map { it.name })
+        assertEquals(listOf("page-1.png" to "image/png"), result.looks.map { it.name to it.mime })
+        assertTrue(result.text, listOf("folder was empty", "To look at: page-1.png]", "page-2.png, a.txt", "left as it is: roof.png").all { it in result.text })
+
+        // Back where it was, with the old one kept.
+        val save = saveTool(files, shop.folders!!, shop.seen, ::keep)
+        result.files.forEach { files.add(keep(it)) }
+        assertTrue(save.asks)
+        val saved = save.run(args("file_name" to "plan.docx", "path" to "Work/plan.docx"))
+        assertFalse(saved.text, saved.failed)
+        assertEquals("new", java.io.File(home, "plan.docx").readText())
+        assertEquals("old", stored.getValue("plan (before).docx").decodeToString())
+        java.io.File(home, "plan.docx").writeText("someone else's, and longer")
+        // However often it tries.
+        repeat(2) { assertTrue(save.run(args("file_name" to "plan.docx", "path" to "Work/plan.docx")).let { it.failed && "changed" in it.text }) }
+        java.io.File(home, "other.docx").writeText("never read")
+        assertTrue(save.run(args("file_name" to "plan.docx", "path" to "Work/other.docx")).let { it.failed && "haven't seen" in it.text })
+        assertTrue(tool.run(args("code" to "x", "files" to listOf("Work/plan.docx", "plan.docx"))).let { it.failed && "Two of those" in it.text })
+        assertFalse(save.run(args("file_name" to "plan.docx", "path" to "Work/new/copy.docx")).failed)
+        assertEquals("new", java.io.File(home, "new/copy.docx").readText())
+        assertTrue(save.run(args("file_name" to "plan.docx", "path" to "Work")).failed)
+    }
+
+    @Test fun `models see the pages, are told if they can't, and get the device's own tools when the server is gone`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val secrets = object : SecretStore { override fun read(): String? = null; override fun write(text: String) = Unit }
+        val asks = java.util.concurrent.CopyOnWriteArrayList<String>()
+        fun stream(delta: String, reason: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":$delta,\"finish_reason\":\"$reason\"}]}\n\ndata: [DONE]\n\n")
+        fun call(n: Int) = stream("""{"tool_calls":[{"index":0,"id":"c$n","function":{"name":"run_code","arguments":"{\"code\":\"x\",\"language\":\"bash\",\"look\":[\"p.png\"]}"}}]}""", "tool_calls")
+        var blind = false
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/api/info" -> if (asks.size > 5) MockResponse(code = 502, body = "<html>") else MockResponse(body = """{"name":"honeycomb","sandbox":1,"office":1}""")
+                "/v1/models" -> MockResponse(body = """{"data":[{"id":"m"}]}""")
+                "/api/sandbox/run" -> if (asks.size > 5) MockResponse(code = 502, body = "<html>")
+                    else MockResponse(body = """{"exitCode":0,"output":"ok","files":[],"looks":[{"name":"p.png","data":"$picture"}],"kept":true}""")
+                "/v1/chat/completions" -> {
+                    val body = request.body!!.utf8()
+                    asks += body
+                    if (blind && "image_url" in body) MockResponse(code = 404, body = """{"error":{"message":"No endpoints found that support image input"}}""")
+                    else if ((parse(body) as JsonObject).list("messages").last().let { (it as JsonObject).text("role") == "user" && "[From Swarm" !in "$it" }) call(asks.size)
+                    else stream("{\"content\":\"done\"}", "stop")
+                }
+                else -> MockResponse(code = 404)
+            }
+        }
+        val swarm = SwarmController(ChatStore(folder.newFolder()), secrets, scope, helper = { helper })
+        suspend fun until(test: (SwarmState) -> Boolean) = withTimeout(20_000) { swarm.state.first(test) }
+        try {
+            until { it.loaded && it.offers.office }
+            swarm.saveProvider(Provider(name = "Home", baseUrl = server.url("/v1").toString()), null)
+            assertTrue(swarm.send("Fix my report"))
+            until { it.open != null && !it.replying }
+            assertEquals(2, asks.size)
+            assertFalse("make_document" in asks[0])
+            val shown = (parse(asks[1]) as JsonObject).list("messages").takeLast(3).map { it as JsonObject }
+            assertEquals(listOf("tool", "assistant", "user"), shown.map { it.text("role") })
+            assertTrue("data:image/png;base64,$picture" in shown.last().toString())
+
+            // A model that can't look isn't asked again.
+            blind = true
+            assertTrue(swarm.send("Again"))
+            until { it.open!!.path().size == 4 && !it.replying }
+            assertEquals(5, asks.size)
+            assertTrue(asks[4], "you haven't seen p.png" in asks[4] && "image_url" !in asks[4])
+            assertEquals("done", swarm.state.value.open!!.path().last().text)
+
+            // The server stops answering half way.
+            assertTrue(swarm.send("And again"))
+            until { it.open!!.path().size == 6 && !it.replying }
+            assertTrue(asks.last(), "make_document" in asks.last() && "\"run_code\",\"description" !in asks.last())
+        } finally {
+            scope.cancel()
+        }
+    }
 }

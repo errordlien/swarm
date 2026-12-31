@@ -70,6 +70,86 @@ class EditToolsTest {
     private fun part(name: String, part: String) = parts(name).getValue(part).decodeToString()
     private fun has(text: String, vararg wanted: String) = wanted.forEach { assertTrue("$it in\n$text", it in text) }
 
+    // Pictures
+
+    private fun image(width: Int, height: Int, type: String = "png", colour: Int = 0x2E8B57) = ByteArrayOutputStream().also { out ->
+        val image = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        for (x in 0 until width) for (y in 0 until height) image.setRGB(x, y, if (x < 6 || y < 6 || x >= width - 6 || y >= height - 6) 0xCC0000 else colour)
+        javax.imageio.ImageIO.write(image, type, out)
+    }.toByteArray()
+    private fun media(name: String) = parts(name).filterKeys { "/media/" in it }
+
+    @Test fun `pictures are swapped in place, and the old ones are gone from the file`() {
+        val new = image(200, 200)
+        files.add(put("roof.png", new))
+        for (name in listOf("contract.docx", "deck.pptx", "budget.xlsx")) {
+            has(open(name), "Pictures:\n[picture 1] ")
+            val old = media(name)
+            assertEquals(1, old.size)
+            has(edit(name, """{"do":"swap_picture","picture":1,"image":"roof.png","about":"The new roof"}"""), "now \"roof.png\"")
+            assertEquals(name, listOf(new.size), media(name).values.map { it.size })
+            assertTrue(old.keys.none { it in parts(name) && parts(name)[it].contentEquals(old[it]) })
+            has(open(name), "[picture 1] The new roof")
+        }
+        // The frame was twice as wide as high, so a square gets room at both sides.
+        has(part("contract.docx", "word/document.xml"), "<a:srcRect l=\"-50000\" r=\"-50000\"/>")
+        val seen = use("look_at_pictures", """{"file_name":"contract.docx"}""")
+        assertEquals(listOf("picture 1"), seen.looks.map { it.name })
+        assertTrue(new.contentEquals(seen.looks.single().bytes))
+    }
+
+    @Test fun `pictures are added and taken out`() {
+        files.add(put("wide.jpg", image(900, 300, "jpg")))
+        val cell = number("contract.docx", "Router")
+        has(edit("contract.docx", """{"do":"add_picture","image":"wide.jpg","after":${number("contract.docx", "The fee is")}}""", """{"do":"add_picture","image":"wide.jpg","after":$cell,"width":2}"""), "Added \"wide.jpg\", 15.2 by 5.1 cm.", "2 by 0.7 cm")
+        val shown = open("contract.docx")
+        has(shown, "[picture 3]", "wide.jpg (document, in paragraph")
+        // The second was put there later but stands first or after, whichever: take out the logo.
+        val logo = shown.lines().first { it.startsWith("[picture") && "wide.jpg" !in it }.let { Regex("\\d+").find(it)!!.value }
+        edit("contract.docx", """{"do":"delete_picture","picture":$logo}""")
+        assertEquals(2, media("contract.docx").size)
+        assertFalse("[picture 3]" in open("contract.docx"))
+
+        has(open("deck.pptx"), "(slide 3")
+        has(refused("deck.pptx", """{"do":"add_picture","image":"wide.jpg","slide":1}"""), "25.4 wide and 19", "\"Title 1\" from ")
+        has(refused("deck.pptx", """{"do":"add_picture","image":"wide.jpg","slide":1,"left":20,"top":1,"width":12}"""), "off the slide")
+        edit("deck.pptx", """{"do":"add_picture","image":"wide.jpg","slide":1,"left":8,"top":1,"width":9}""", """{"do":"delete_picture","picture":1}""")
+        assertEquals(1, media("deck.pptx").size)
+        has(open("deck.pptx"), "wide.jpg (slide 1, 9 by 3 cm)")
+
+        open("budget.xlsx")
+        edit("budget.xlsx", """{"do":"delete_picture","picture":1}""")
+        assertTrue(media("budget.xlsx").isEmpty())
+        // The chart in the same drawing stays.
+        assertTrue(parts("budget.xlsx").keys.any { "/charts/" in it })
+    }
+
+    @Test fun `a picture fits the page of its own section`() {
+        files.add(put("wide.jpg", image(1600, 600, "jpg")))
+        fun page(width: Int, height: Int) = "<w:sectPr><w:pgSz w:w=\"$width\" w:h=\"$height\"/><w:pgMar w:top=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:right=\"1440\"/></w:sectPr>"
+        files.add(put("a.docx", word("<w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:pPr>${page(11906, 16838)}</w:pPr></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>${page(16838, 11906)}")))
+        has(edit("a.docx", """{"do":"add_picture","image":"wide.jpg","after":${number("a.docx", "First")}}"""), "15.9 by 6 cm")
+        has(edit("a.docx", """{"do":"add_picture","image":"wide.jpg","after":${number("a.docx", "Second")}}"""), "24.6 by 9.2 cm")
+    }
+
+    @Test fun `pictures that don't fit are refused, and pages of a PDF can be seen`() {
+        has(refused("contract.docx", """{"do":"swap_picture","picture":1,"image":"x.png"}"""), "Open \"contract.docx\"")
+        open("contract.docx")
+        has(refused("contract.docx", """{"do":"swap_picture","picture":1,"image":"x.png"}"""), "no picture called")
+        has(refused("contract.docx", """{"do":"swap_picture","picture":1,"image":"budget.xlsx"}"""), "isn't a PNG or JPEG")
+        has(refused("contract.docx", """{"do":"swap_picture","picture":9,"image":"x.png"}"""), "from 1 to 1")
+        assertEquals(listOf("page 3"), use("look_at_pictures", """{"file_name":"form.pdf","pictures":[3,9]}""").also { has(it.text, "9") }.looks.map { it.name })
+        // A phone's photo, with a note to turn it.
+        val plain = image(40, 20, "jpg")
+        fun note(turn: Int) = byteArrayOf(-1, 0xE1.toByte(), 0, 34) + "Exif".encodeToByteArray() + byteArrayOf(0, 0) + "MM".encodeToByteArray() + byteArrayOf(0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, turn.toByte(), 0, 0, 0, 0, 0, 0)
+        assertFalse(PictureEdit.turned(plain))
+        assertFalse(PictureEdit.turned(plain.copyOf(2) + note(1) + plain.drop(2)))
+        val photo = plain.copyOf(2) + note(6) + plain.drop(2)
+        assertTrue(PictureEdit.turned(photo))
+        files.add(put("photo.jpg", photo))
+        has(edit("contract.docx", """{"do":"swap_picture","picture":1,"image":"photo.jpg"}"""), "on its side")
+    }
+
     // Word
 
     @Test fun `words change and everything else in the file is the same to the byte`() {
@@ -561,7 +641,7 @@ class EditToolsTest {
     @Test fun `only there when there's something to change, and clear about old files`() {
         assertTrue(editTools(PdfBox, ChatFiles(emptyList()) { null }, { error("") }, null).isEmpty())
         val one = ChatFiles(listOf(Attachment("1", "a.PPTX", "", 1, AttachmentKind.FILE))) { null }
-        assertEquals(listOf("open_document", "edit_document"), editTools(PdfBox, one, { error("") }, null).map { it.name })
+        assertEquals(listOf("open_document", "look_at_pictures", "edit_document"), editTools(PdfBox, one, { error("") }, null).map { it.name })
         files.add(put("old.doc", byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0, 0, 0, 0, 0)))
         has(use("open_document", """{"file_name":"old.doc"}""").text, "before 2007")
         assertTrue(use("edit_document", """{"file_name":"form.pdf","edits":[{"do":"replace"}]}""").text.contains("Use edit_spreadsheet or edit_pdf"))

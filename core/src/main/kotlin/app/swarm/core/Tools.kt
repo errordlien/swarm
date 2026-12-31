@@ -11,7 +11,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** What a tool sends back to the model. */
-data class ToolResult(val text: String, val failed: Boolean = false, val files: List<MadeFile> = emptyList(), val kept: List<Attachment> = emptyList())
+data class ToolResult(val text: String, val failed: Boolean = false, val files: List<MadeFile> = emptyList(), val kept: List<Attachment> = emptyList(), val looks: List<Look> = emptyList())
+
+/** A picture only the model is shown, like a page as it came out. */
+class Look(val name: String, val mime: String, val bytes: ByteArray)
 
 /** Something a tool made for the person to keep. */
 class MadeFile(val name: String, val mime: String, val bytes: ByteArray)

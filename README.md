@@ -72,7 +72,8 @@ that changes something.
 - **Code** in Python, JavaScript or shell runs in a sandbox on your Honeycomb,
   from your phone too. It can use files in the chat, and charts and files it
   makes land in the chat. Code and those files go to that server unencrypted and
-  are deleted after the run. A switch in Settings turns this and search off.
+  are deleted after the run, or two hours after the last one when it keeps a
+  folder for the chat. A switch in Settings turns this and search off.
   Without a Honeycomb, Python and JavaScript run on the phone or PC itself, in a
   browser's sandbox with no internet and no access to your files. Swarm downloads
   Python (about 6 MB) from jsDelivr the first time, and packages like pandas when
@@ -92,15 +93,30 @@ that changes something.
   first ten pages, for models that can see. The model can also make Word, PDF,
   Excel and PowerPoint files. They show in the chat with **Open** and **Save**, and
   come to your phone when a linked PC made them.
-- **Changing your own files**: ask for a change to a Word, Excel or PowerPoint
-  file and only that part changes. Fonts, tables, headers, pictures, charts and
+- **Word, Excel, PowerPoint and PDF files** are worked on the way Claude does it,
+  on your Honeycomb, once its admin turns on the code sandbox under **AI tools**.
+  The model reads the
+  [instructions Anthropic publishes](https://github.com/anthropics/skills) for the
+  kind of file, unpacks it, changes only the parts that need it (pictures too),
+  packs it and checks it against Office's own rules. Then it has LibreOffice draw
+  the pages, looks at them and fixes what's wrong. That last step needs a model
+  that can see pictures, and one that can't has to say so. The chat's working
+  folder stays on the server until two hours after its last use. A file in a
+  linked folder goes back where it was after asking you, and the chat keeps the
+  one it replaced. How well it goes depends on the model: a small one gets less
+  right than a big one.
+- **Changing files without Honeycomb**: when it can't be reached, or you don't have
+  one, Swarm uses its own editors, on the phone too. Ask for a change to a Word,
+  Excel or PowerPoint file and only that part changes. Fonts, tables, headers, pictures, charts and
   macros stay. In Excel, formulas, totals, tables and charts follow rows and
   columns that go in or out. A file from the chat comes back as a changed copy.
   One in a linked folder is changed where it is, after asking you, and the chat
   keeps the file as it was. What you take out is gone from the file too: slides
   take their charts and data with them, and pages of a PDF their form fields and
-  bookmarks. Not possible: adding or swapping pictures, changing
-  charts, pivot tables or SmartArt, tracked changes, and the older .doc, .xls and
+  bookmarks. Pictures can be
+  swapped, added and taken out, also ones the model just made. A new one goes in
+  the old one's frame, so nothing around it moves. Not possible here, though the
+  sandbox can do most of it: adding a picture to a sheet, changing charts, pivot tables or SmartArt, tracked changes, and the older .doc, .xls and
   .ppt. Excel works out formulas when it opens the file, so a preview may show
   them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
   pages, but not change the words on a page.

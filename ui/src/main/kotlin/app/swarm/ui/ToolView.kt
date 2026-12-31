@@ -104,7 +104,7 @@ private fun iconOf(tool: String): ImageVector = when {
     tool == "run_command" -> Icons.Outlined.Terminal
     tool == "run_code" || "pull_request" in tool -> Icons.Outlined.Code
     tool == "read_web_page" || "web" in tool -> Icons.Outlined.Language
-    tool == "edit_file" || tool == "write_file" -> Icons.Outlined.EditNote
+    tool == "edit_file" || tool == "write_file" || tool == "save_to_folder" -> Icons.Outlined.EditNote
     tool.startsWith("search") || tool.endsWith("search") -> Icons.Outlined.Search
     tool == "make_image" || tool == "edit_image" -> Icons.Outlined.Image
     tool.endsWith("_thread") -> Icons.Outlined.Hub
