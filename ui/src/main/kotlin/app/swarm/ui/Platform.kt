@@ -44,7 +44,8 @@ interface Platform {
     /** Opens a page from `boxedPage` in the person's browser. */
     suspend fun openPage(html: String)
 
-    fun copy(text: String)
+    /** False if the device wouldn't take it, so what was copied before is still there. */
+    fun copy(text: String): Boolean
 
     /** Null when the picture is damaged. It may be made smaller, but its short side stays at least [side] pixels, if it was. */
     fun decodeImage(bytes: ByteArray, side: Int = 400): ImageBitmap?

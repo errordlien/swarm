@@ -106,7 +106,7 @@ private fun NoteDialog(existing: Note?, swarm: SwarmController, onClose: () -> U
 @Composable
 fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, start: List<String>? = null, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var copied by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf<Boolean?>(null) }
     var pasted by remember { mutableStateOf("") }
     fun likely(all: List<String>) = all.indices.filterNot { lookTwice(all[it]) }
     var found by remember { mutableStateOf(start) }
@@ -140,22 +140,23 @@ fun ImportDialog(notes: List<Note>, swarm: SwarmController, platform: Platform, 
         if (list == null) "Import memories" else "Choose what to keep", onClose, if (list == null) "Next" else "Keep ${picked.size}",
         if (list == null) pasted.isNotBlank() && !busy else picked.isNotEmpty() && picked.size <= room,
         { if (list == null) look { withContext(Dispatchers.Default) { memoriesIn(pasted) } } else { swarm.addNotes(list.filterIndexed { at, _ -> at in picked }); onClose() } },
-        if (list == null) "Cancel" else "Back", { if (list == null) onClose() else found = null }, stray = pasted.isBlank() && !copied && list == null, scrolls = list == null,
+        if (list == null) "Cancel" else "Back", { if (list == null) onClose() else found = null }, stray = pasted.isBlank() && copied == null && list == null, scrolls = list == null,
     ) {
         if (list == null) {
-            fun copy() { platform.copy(MEMORY_PROMPT); copied = true }
+            fun copy(): Boolean = platform.copy(MEMORY_PROMPT).also { copied = it }
             Text("1. Copy this prompt", style = MaterialTheme.typography.titleSmall)
             Panel {
                 SelectionContainer { Text(MEMORY_PROMPT, Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp), style = MaterialTheme.typography.bodyMedium) }
-                FilledTonalButton(::copy, Modifier.padding(12.dp)) {
-                    Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy, null, Modifier.size(18.dp))
-                    Text(if (copied) "Copied" else "Copy prompt", Modifier.padding(start = 8.dp))
+                FilledTonalButton({ copy() }, Modifier.padding(12.dp)) {
+                    Icon(if (copied == true) Icons.Outlined.Check else Icons.Outlined.ContentCopy, null, Modifier.size(18.dp))
+                    Text(if (copied == true) "Copied" else "Copy prompt", Modifier.padding(start = 8.dp))
                 }
+                if (copied == false) Text("That didn't copy. Try again, or select the prompt and copy it yourself.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), color = MaterialTheme.colorScheme.error)
             }
             Text("2. Paste it into your other AI and send it", style = MaterialTheme.typography.titleSmall)
             Text("These open a new chat, with the prompt copied for you.", style = MaterialTheme.typography.bodyMedium, color = quiet)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                memorySources.forEach { (name, address) -> OutlinedButton({ copy(); platform.openUrl(address) }) { Text(name) } }
+                memorySources.forEach { (name, address) -> OutlinedButton({ if (copy()) platform.openUrl(address) }) { Text(name) } }
             }
             Text("3. Paste its whole answer here", style = MaterialTheme.typography.titleSmall)
             OutlinedTextField(pasted, { pasted = it }, Modifier.fillMaxWidth().heightIn(max = 220.dp), placeholder = { Text("- I live in Brisbane.\n- I like short answers.") }, minLines = 4)
