@@ -51,6 +51,12 @@ that changes something.
   Hugging Face or Stripe), or type any other server's address. If it needs an account, you sign
   in on its own page in your browser. Servers that run as a local program don't
   work yet.
+  Open a server in Settings to see every tool it has, and set each one to
+  **Allow** (runs without asking), **Ask** (shows you each use first) or **Off**
+  (models never see it). You can also set all of them at once, or only those the
+  server says just look things up. That's the server's word, so Swarm can't
+  promise it. New servers start on Ask, and tools a server adds later follow what
+  you last picked for all of them.
 - **Microsoft 365 and Terraform's registry** are in the same list, but Swarm
   talks to them itself. Microsoft 365 reads Outlook mail, the calendar and
   OneDrive, for work and personal accounts, and can't send or change anything.
@@ -307,6 +313,8 @@ This is optional.
   are, because they're harmless. Light or dark is shared with the other Hive apps.
 - So is the list of your devices, which is how they [link](#linking-devices). Your
   homeserver can see how many there are, but not which, and can't add its own.
+- What each tool may do goes with its tool server. An older Swarm knows only "ask
+  first", and uses that for a server if any of its tools isn't allowed.
 - Anything at `localhost` and folders don't go there. You sign in
   to tool servers on each device.
 - Signing out leaves the settings on the device.

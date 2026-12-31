@@ -110,7 +110,7 @@ data class SwarmState(
     fun sharesThroughServer(device: Device): Boolean = device.chatsInAccount && serverChats.state == ServerChatsState.ON
 
     /** Whether models here can search the web. On another device, that's up to what it has. */
-    val searches: Boolean get() = model?.device != null || (offers.search && settings.serverTools) || settings.servers.any { it.on && it.preset in SEARCHERS }
+    val searches: Boolean get() = model?.device != null || (offers.search && settings.serverTools) || settings.servers.any { it.on && it.preset in SEARCHERS && (it.tools.isEmpty() || it.offered.isNotEmpty()) }
 
     /** The linked device the picked model runs on, or null for this one. */
     val device: Device? get() = model?.device?.let { id -> settings.devices.firstOrNull { it.id == id } }
@@ -2022,7 +2022,10 @@ class SwarmController(
                 mutable.update { s ->
                     val servers = s.settings.servers
                     gone = before != null && servers.none { it.id == server.id }
-                    val saved = server.copy(tools = tools)
+                    // What tools may do is set by [permit], maybe while this was on screen.
+                    val now = servers.firstOrNull { it.id == server.id }
+                    val rules = if (now == null || now.url == server.url) now?.rules else (now.rules ?: ToolRules(now.permission(""))).elsewhere()
+                    val saved = server.copy(tools = tools).let { if (rules != null) it.ruled(rules) else it }
                     if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
                 }
                 if (!gone) { if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use }
@@ -2184,13 +2187,22 @@ class SwarmController(
             }
             servers.forEach { server ->
                 engine.forget(server.id)
-                scope.launch {
-                    val tools = try { engine.open(server, keys[server.id] ?: signIn.access(server)) } catch (_: ChatException) { return@launch }
-                    mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == server.id && it.url == server.url) it.copy(tools = tools) else it })) }
-                    saveSettings()
-                }
+                scope.launch { try { refreshTools(server) } catch (_: ChatException) { } }
             }
         }
+    }
+
+    /** Asks [server] again what tools it has. */
+    suspend fun refreshTools(server: ToolServer) {
+        val tools = engine.open(server, keys[server.id] ?: signIn.access(server))
+        mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == server.id && it.url == server.url) it.copy(tools = tools) else it })) }
+        saveSettings()
+    }
+
+    /** Sets what [tools] of a server may do, or all it has and ever adds. */
+    fun permit(id: String, permission: Permission, tools: Collection<String>? = null) {
+        account.whole { mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.permit(permission, tools) else it })) } }
+        saveSettings()
     }
 
     fun switchServer(id: String, on: Boolean) {

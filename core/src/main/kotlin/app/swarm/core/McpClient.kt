@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,7 +19,42 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** A tool as its server describes it. */
 @Serializable
-data class ServerTool(val name: String, val title: String? = null, val description: String = "", val schema: JsonObject = JsonObject(emptyMap()))
+data class ServerTool(val name: String, val title: String? = null, val description: String = "", val schema: JsonObject = JsonObject(emptyMap()),
+    /** The server says it only looks and changes nothing. That's its word: nothing checks it. */
+    val reads: Boolean = false,
+)
+
+/** What a tool may do. */
+@Serializable
+enum class Permission {
+    /** Run whenever a model wants to. */
+    ALLOW,
+    /** Ask the person each time. */
+    ASK,
+    /** Models don't get to see it. */
+    OFF,
+}
+
+/** Which of a server's tools may do what. */
+@Serializable
+data class ToolRules(
+    /** For every tool that isn't in [each], and so for those the server adds later. */
+    val all: Permission,
+    /** By the server's own name for the tool. */
+    val each: Map<String, Permission> = emptyMap(),
+) {
+    fun of(tool: String) = each[tool] ?: all
+
+    /** With [permission] for [tools], or for all of them, whatever was said before. */
+    fun with(permission: Permission, tools: Collection<String>?) =
+        if (tools == null) ToolRules(permission) else copy(each = (each + tools.associateWith { permission }).filterValues { it != all })
+
+    /** For another address, which may be someone else's: nothing is allowed there yet. */
+    fun elsewhere(): ToolRules {
+        fun less(may: Permission) = if (may == Permission.ALLOW) Permission.ASK else may
+        return ToolRules(less(all), each.mapValues { less(it.value) }.filterValues { it != less(all) })
+    }
+}
 
 /** A Model Context Protocol server: a set of tools at a web address. */
 @Serializable
@@ -27,7 +63,7 @@ data class ToolServer(
     val name: String,
     val url: String,
     val on: Boolean = true,
-    /** Ask before each use of its tools. */
+    /** Ask before each use of its tools. With [rules] it's true if any of them isn't allowed: a Swarm from before those only knows this. */
     val asks: Boolean = true,
     /** What it offered last time. */
     val tools: List<ServerTool> = emptyList(),
@@ -37,7 +73,18 @@ data class ToolServer(
     val client: OwnClient? = null,
     /** Only for Microsoft 365: shared mailboxes the person named, as [mailboxes] tidies them. No others can be read. */
     val mailboxes: List<String> = emptyList(),
-)
+    /** What each tool may do, once the person has said. It never goes back to null, so other devices can tell that from an older Swarm leaving it out. */
+    val rules: ToolRules? = null,
+) {
+    fun permission(tool: String): Permission = rules?.of(tool) ?: if (asks) Permission.ASK else Permission.ALLOW
+
+    /** The tools models get to see. */
+    val offered: List<ServerTool> get() = tools.filter { permission(it.name) != Permission.OFF }
+
+    fun ruled(rules: ToolRules) = copy(rules = rules, asks = rules.all != Permission.ALLOW || rules.each.values.any { it != Permission.ALLOW })
+
+    fun permit(permission: Permission, tools: Collection<String>?) = ruled((rules ?: ToolRules(permission(""))).with(permission, tools))
+}
 
 /** How to talk to one server, once that's been worked out. */
 internal class McpSession(val version: String, val sessionId: String?, val tools: List<ServerTool>) {
@@ -84,7 +131,8 @@ internal class McpClient(http: OkHttpClient) {
                 val schema = tool["inputSchema"] as? JsonObject ?: JsonObject(mapOf("type" to JsonPrimitive("object")))
                 // The spec says to leave out tools whose header rules don't make sense.
                 if (session.modern && headerPaths(schema) == null) return@forEach
-                tools += ServerTool(name, tool.text("title") ?: (tool["annotations"] as? JsonObject)?.text("title"), tool.text("description").orEmpty(), schema)
+                val hints = tool["annotations"] as? JsonObject
+                tools += ServerTool(name, tool.text("title") ?: hints?.text("title"), tool.text("description").orEmpty(), schema, reads = (hints?.get("readOnlyHint") as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true)
             }
             val next = result.text("nextCursor") ?: return tools
             page = post(server, key, session, "tools/list", mapOf("cursor" to JsonPrimitive(next)))
