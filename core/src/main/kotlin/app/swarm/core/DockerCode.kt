@@ -196,7 +196,7 @@ class DockerCode(private val folder: File, private val image: String = IMAGE, pr
 
     companion object {
         /** The one Honeycomb's CI made from its internal/sandbox/image, named after what's in that folder. See docs/UPDATES.md. */
-        const val IMAGE = "ghcr.io/errordlien/honeycomb:sandbox-95017c2848ed"
+        const val IMAGE = "ghcr.io/errordlien/honeycomb:sandbox-45c4407efe2b"
         private const val LABEL = "app.swarm.sandbox"
         private const val KEEP_MS = 2 * 60 * 60 * 1000L
         /** A folder, files and pictures, all as base64. */
@@ -215,6 +215,11 @@ except Exception as e:
 try:
     urllib.request.urlopen("https://example.com/", timeout=10)
     out.append("a site that wasn't allowed")
+except OSError:
+    pass
+try:
+    socket.gethostbyname("example.com")
+    out.append("names of other sites")
 except OSError:
     pass
 own = ipaddress.ip_interface(socket.gethostbyname("internet") + "/16").network
