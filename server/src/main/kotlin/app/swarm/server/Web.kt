@@ -367,6 +367,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "settings" -> {
                 b.text("instructions")?.let { swarm.setInstructions(it.take(20_000)) }
                 b.flag("memory")?.let(swarm::useMemory)
+                b.flag("routine")?.let(swarm::allowRoutine)
                 b.flag("webPages")?.let(swarm::allowWebPages)
                 b.number("limit")?.let { limit -> a.change { it.copy(limit = limit.coerceIn(0, 1_000_000_000)) } }
                 b.text("zone")?.let { zone ->

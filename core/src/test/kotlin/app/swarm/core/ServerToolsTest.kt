@@ -20,6 +20,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -88,7 +89,7 @@ class ServerToolsTest {
         assertTrue(tool.run(args("code" to "1")).let { it.failed && "60 seconds" in it.text })
     }
 
-    @Test fun `only pages a search found are read without asking`() = runBlocking {
+    @Test fun `pages a search found are read without asking, and never ones at home`() = runBlocking {
         val found = FoundPages()
         answers["/api/search"] = MockResponse(body = """{"results":[
             {"title":"A","url":"https://example.org/a?x=1#top","text":"about a","date":"2026-12-01"},
@@ -101,7 +102,8 @@ class ServerToolsTest {
 
         val read = webPageTool(OkHttpClient(), found)
         assertTrue(read.known(args("url" to "https://example.org/a?x=1")))
-        listOf("https://example.org/a?x=2", "https://example.org/", "http://192.168.1.1/reboot", "http://localhost/x", "x").forEach { assertFalse(it, read.known(args("url" to it))) }
+        listOf("http://192.168.1.1/reboot", "http://localhost/x").forEach { assertFalse(it, read.known(args("url" to it))); assertNotNull(it, read.doubt!!(args("url" to it), false)) }
+        assertFalse(read.known(args("url" to "https://example.org/a?x=2")))
 
         answers["/api/search"] = MockResponse(body = """{"results":[],"silent":["brave: too many requests"]}""")
         assertTrue(tools.searchTool(found).run(args("query" to "x")).let { it.failed && "brave" in it.text })

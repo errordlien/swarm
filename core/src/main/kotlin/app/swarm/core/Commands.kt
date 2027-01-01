@@ -77,7 +77,14 @@ internal fun plainCommands(line: String): List<Command>? {
 }
 
 /** Why [command], started in [folder], needs the person. */
-internal suspend fun commandDoubt(folder: File, command: String): Doubt? {
+internal suspend fun commandDoubt(folder: File, command: String): Doubt? = look(folder, command)?.let {
+    // Where a push goes can change from one time to the next, though the command is the same.
+    if (it.covers == null && PUSH.containsMatchIn(command)) Doubt(it.why, once = true) else it
+}
+
+private val PUSH = Regex("\\bgit\\b[\\s\\S]*\\bpush\\b", RegexOption.IGNORE_CASE)
+
+private suspend fun look(folder: File, command: String): Doubt? {
     val commands = plainCommands(command) ?: return Doubt()
     val root = LocalFiles(folder)
     var at = folder

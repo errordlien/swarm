@@ -93,7 +93,7 @@ data class Question(
     val task: String?,
     val since: Long,
 ) {
-    val arguments: List<Pair<String, String>> get() = listOfNotNull(what.about?.let { "About" to visible(it) }) + toolArguments(what.arguments)
+    val arguments: List<Pair<String, String>> get() = listOfNotNull(what.why?.let { "Why I'm asking" to visible(it) }, what.about?.let { "About" to visible(it) }) + toolArguments(what.arguments)
     /** Too long to be sure they read it in a chat message. */
     val long: Boolean get() = arguments.sumOf { it.first.length + it.second.length } > 1_500
 }
@@ -369,7 +369,7 @@ class Assistant(
     private suspend fun put(q: Question) {
         val start = if (q.task != null) "For your task \"${visible(q.task)}\", I'd like to use this:" else "I'd like to use this:"
         val how = if (q.long) "It's too long to show here. Say \"settings\" to read it on your page and answer there. Until then I'll wait." else
-            "Reply yes or no, or \"always\" to stop asking about this ${if (q.task != null) "for this task" else "in our chat"}. 👍 and 👎 work too."
+            if (q.what.once) "Reply yes or no. 👍 and 👎 work too." else "Reply yes or no, or \"always\" to stop asking about this ${if (q.task != null) "for this task" else "in our chat"}. 👍 and 👎 work too."
         val list = if (q.long) emptyList() else q.arguments.map { (name, value) -> "$name: ${value.replace("\n", "\n    ")}" }
         val body = listOf(start, visible(q.what.title), list.joinToString("\n"), how).filter { it.isNotEmpty() }.joinToString("\n\n")
         val html = "<p>${escape(start)}</p><p><strong>${escape(visible(q.what.title))}</strong></p>" + (if (list.isEmpty()) "" else "<pre><code>${escape(list.joinToString("\n"))}</code></pre>") + "<p>${escape(how)}</p>"

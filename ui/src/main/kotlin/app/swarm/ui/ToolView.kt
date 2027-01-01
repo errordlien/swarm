@@ -82,6 +82,7 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
         }
         if (call.asking || opened) {
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                call.why?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 // All of it, always: this is what the person is saying yes to.
                 val change = remember(call.arguments, call.before) { fileChange(call) }
                 arguments.filter { (name, _) -> change == null || name !in CHANGED }.forEach { (name, value) -> Block(name, value) }
@@ -90,8 +91,8 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
                 if (!call.asking) call.result?.let { Block("Result", it) }
                 if (call.asking) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button({ onAnswer(Answer.ONCE) }) { Text("Allow once") }
-                        OutlinedButton({ onAnswer(Answer.ALWAYS) }) { Text(always(call.name)) }
+                        Button({ onAnswer(Answer.ONCE) }) { Text(if (call.once) "Allow" else "Allow once") }
+                        if (!call.once) OutlinedButton({ onAnswer(Answer.ALWAYS) }) { Text(call.always ?: always(call.name)) }
                         TextButton({ onAnswer(Answer.NO) }) { Text("Don't allow") }
                     }
                 }
