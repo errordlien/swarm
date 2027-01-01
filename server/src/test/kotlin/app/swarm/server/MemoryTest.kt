@@ -10,7 +10,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -18,7 +17,6 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -132,9 +130,10 @@ class MemoryTest {
     @Test fun `proposing only offers, and the task waits for a yes`() = runBlocking {
         answers += calls("propose", """{"title":"Bins reminder","about":"I could remind you to put the bins out on Tuesday night.","when":"2026-12-31T19:00","repeat":"weekly"}"""); answers += says("Shall I?")
         say("The bins go out tomorrow")
+        // The offer goes out as a message of its own, first.
+        val offer = heard().second
+        assertTrue(offer, "Bins reminder" in offer && "Reply yes or no" in offer)
         assertEquals("Shall I?", heard().second)
-        // The offer went out as a message of its own.
-        assertTrue("Bins reminder" in heard().second)
         // Nothing has been made by offering it.
         assertTrue(a.person.value.tasks.isEmpty())
         // The person says yes: the model is told to schedule it, and only then is it made.
