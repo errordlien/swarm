@@ -84,7 +84,7 @@ class SignInTest {
         start()
     }
     private val model = MockWebServer().apply { start() }
-    private val swarm by lazy { SwarmController(ChatStore(folder.root), secrets, scope) }
+    private val swarm by lazy { SwarmController(ChatStore(folder.root), secrets, scope, asksRoom = false) }
     private val server get() = ToolServer(id = "s", name = "Shop", url = service.url("/mcp").toString(), asks = false)
     private val browser = OkHttpClient()
     private fun visit(url: HttpUrl) = browser.newCall(Request.Builder().url(url).build()).execute().use { it.code to it.body.string() }
