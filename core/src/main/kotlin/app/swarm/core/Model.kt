@@ -13,7 +13,44 @@ data class Provider(
     val name: String,
     /** Up to and including the version, like `http://localhost:11434/v1`. */
     val baseUrl: String,
-)
+    /** The person's devices that can get to it, if it's local to them, localhost being each one's own. Empty if any device can, and null if nobody has said. */
+    val on: List<String>? = null,
+    /** Ids of others that turned out to be this same one. Chats may still name them. */
+    val was: List<String> = emptyList(),
+    /** When each device was last added to [on], or as a minus, taken out. So two devices that change it at once don't undo each other. */
+    val onAt: Map<String, Long> = emptyMap(),
+) {
+    /** This with what changed about [on] since [before] marked as done [now]. */
+    internal fun marked(before: Provider?, now: Long): Provider {
+        val old = before?.takeIf { it.baseUrl == baseUrl }
+        val marks = old?.onAt.orEmpty() + onAt
+        fun later(id: String) = maxOf(now, kotlin.math.abs(marks[id] ?: 0) + 1)
+        val had = old?.on.orEmpty()
+        return copy(onAt = marks + (on.orEmpty() - had.toSet()).associateWith(::later) + (if (local) had - on!!.toSet() else emptyList()).associateWith { -later(it) })
+    }
+
+    /** What two devices say about one that's local for both, with the last word on each device. */
+    internal fun withPlaces(other: Provider): Provider {
+        if (!local || !other.local) return this
+        fun Provider.mark(id: String) = onAt[id] ?: if (id in on!!) 1 else 0
+        val marks = (on!! + other.on!! + onAt.keys + other.onAt.keys).toSortedSet().associateWith { id -> maxOf(mark(id), other.mark(id), compareBy({ kotlin.math.abs(it) }, { it })) }.filterValues { it != 0L }
+        // Never nowhere, as that would mean anywhere.
+        val places = marks.filterValues { it > 0 }.keys.toList().ifEmpty { on }
+        return copy(on = places, onAt = marks)
+    }
+
+    val local: Boolean get() = !on.isNullOrEmpty()
+
+    /** At localhost, without saying whose. It means nothing on any other device. */
+    internal val onlyHere: Boolean get() = !local && isThisDevice(baseUrl)
+}
+
+/** Models of one provider the person doesn't want to see: these, or with [all], every one except these. That also covers ones it adds later. */
+@Serializable
+data class HiddenModels(val all: Boolean = false, val names: Set<String> = emptySet()) {
+    operator fun contains(model: String) = (model in names) != all
+    fun with(model: String, hide: Boolean) = copy(names = if (hide != all) names + model else names - model)
+}
 
 @Serializable
 data class ModelRef(
@@ -117,6 +154,8 @@ data class Message(
     val research: Boolean = false,
     /** The person wants a code review. */
     val review: Boolean = false,
+    /** The [Skill] the person picked for this, by id. */
+    val skill: String? = null,
     /** What wrote it, for replies. */
     val model: ModelRef? = null,
     val createdAt: Long,
@@ -375,6 +414,10 @@ data class Settings(
     val instructions: String = "",
     /** Models each provider listed last time, so the picker works offline. */
     val models: Map<String, List<String>> = emptyMap(),
+    /** What the pickers leave out, by provider. */
+    val hiddenModels: Map<String, HiddenModels> = emptyMap(),
+    /** What the person's other devices know this one as, once it has a name for that. */
+    val me: String? = null,
     val servers: List<ToolServer> = emptyList(),
     /** Offer to read web pages. */
     val webPages: Boolean = true,
@@ -415,6 +458,8 @@ data class Settings(
     /** Let models use and add to [notes]. */
     val memory: Boolean = true,
     val notes: List<Note> = emptyList(),
+    /** The person's own, and which of Swarm's are off. Use [SwarmState.skills]. */
+    val skills: List<Skill> = emptyList(),
     /** Read finished chats for notes that were missed. Not synced: the server could turn it on, and it spends tokens. */
     val learn: Boolean = true,
     /** Tokens that may take here in a day, what it has used, and on which day. */
@@ -465,4 +510,16 @@ data class Settings(
     val keysPrint: String? = null,
 ) {
     val linksItself: Boolean get() = autoLink != false
+
+    /** Providers this device can use itself. The others are in the account for the devices that can. */
+    val near: List<Provider> get() = providers.filter { !it.local || me in it.on!! }
+
+    /** One of [near], also by an id it had before. */
+    fun provider(id: String): Provider? = near.run { firstOrNull { it.id == id } ?: firstOrNull { id in it.was } }
+
+    /** The id that a provider goes by now. */
+    fun idNow(id: String): String = if (providers.any { it.id == id }) id else providers.firstOrNull { id in it.was }?.id ?: id
+
+    /** Whether the person hid [model]. What's picked already still works. */
+    fun hides(providerId: String, model: String): Boolean = hiddenModels[idNow(providerId)]?.contains(model) == true
 }

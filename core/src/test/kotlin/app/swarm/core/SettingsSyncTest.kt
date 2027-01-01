@@ -592,4 +592,88 @@ class SettingsSyncTest {
         assertEquals("@ada:example.org", pc.settings.hive?.userId)
         assertTrue(runCatching { runBlocking { pc.swarm.findHomeserver("http://example.org") } }.exceptionOrNull() is ChatException)
     }
+
+    @Test fun `one list of providers for all devices, each model once`() = runBlocking {
+        recoverable()
+        val local = "http://localhost:${server.port}/v1"
+        // Set up on each by itself, before they shared anything.
+        val pc = Device("pc", Settings(listOf(Provider("bbbb", "Ollama", local), Provider("dddd", "Cloud", away)), model = ModelRef("bbbb", "m1"), models = mapOf("bbbb" to listOf("m1"), "dddd" to listOf("m1"))), links = true)
+        pc.signIn(); pc.unlock()
+        pc.until("shared with its name") { s -> s.settings.me != null && s.settings.providers.first { it.id == "bbbb" }.on == listOf(s.settings.me) }
+        eventually("stored") { entry("provider/bbbb") != null && entry("provider/dddd") != null }
+        val laptop = Device("laptop", Settings(listOf(Provider("aaaa", "My Ollama", local), Provider("cccc", "Cloud too", away)), model = ModelRef("aaaa", "m1"), models = mapOf("aaaa" to listOf("m1"), "cccc" to listOf("m1"))), links = true)
+        laptop.signIn(); laptop.unlock()
+        fun both() = setOf(pc.settings.me, laptop.settings.me)
+        fun Device.local() = settings.providers.singleOrNull { it.baseUrl == local }
+        fun Device.cloud() = settings.providers.singleOrNull { it.baseUrl == away }
+        eventually("one of each", 20_000) {
+            listOf(pc, laptop).all { it.local()?.on?.toSet() == both() && it.settings.providers.size == 2 } && pc.settings.providers.toSet() == laptop.settings.providers.toSet()
+        }
+        listOf(pc, laptop).forEach { assertEquals("aaaa" to "aaaa", it.local()!!.id to it.settings.model?.providerId) }
+        // A phone that can't get to it still has it in the list, and leaves it alone.
+        val phone = Device("phone", links = true)
+        phone.signIn(); phone.unlock()
+        phone.until("the same list") { it.settings.providers.size == 2 }
+        assertEquals(listOf(phone.cloud()), phone.settings.near)
+        phone.until("its models, from there") { s -> s.modelGroups.any { g -> g.devices.any { it != null } && g.devices.none { it == null } && g.models == listOf("m1") } }
+        // An old id, in a chat from before.
+        val old = (pc.local()!!.was + "aaaa").first()
+        assertNotNull(phone.swarm.state.value.usable(ModelRef(old, "m1", pc.settings.me)))
+
+        // Hidden on one, hidden on all.
+        val id = phone.cloud()!!.id
+        phone.swarm.hideModel(id, "m1", true)
+        listOf(pc, laptop).forEach { d -> d.until("hidden") { it.settings.hides(id, "m1") } }
+        assertFalse("m1" in entry("hidden/$id").toString())
+        pc.swarm.hideModels(id, false)
+        phone.until("shown again") { !it.settings.hides(id, "m1") }
+
+        // Set up from the phone for the PC only.
+        phone.swarm.saveProvider(Provider("eeee", "LM Studio", "http://127.0.0.1:${server.port}/v1", on = listOf(pc.settings.me!!)), null)
+        phone.until("heard from the PC what it has") { s -> s.settings.devices.any { d -> d.id == pc.settings.me && d.offers.any { it.providerId == "eeee" && it.models == listOf("m1") } } }
+        phone.swarm.removeProvider("eeee")
+        pc.until("gone") { s -> s.settings.providers.none { it.id == "eeee" } }
+    }
+
+    @Test fun `keeps two keys for one address apart until they're merged`() = runBlocking {
+        val pc = Device("pc", Settings(listOf(Provider("aaaa", "Work", away), Provider("bbbb", "Home", away)), hiddenModels = mapOf("aaaa" to HiddenModels(names = setOf("x")), "bbbb" to HiddenModels(names = setOf("y"))), model = ModelRef("aaaa", "m1")))
+        pc.swarm.state.first { it.loaded }
+        pc.until("without keys they're one") { it.settings.providers.size == 1 }
+        pc.swarm.saveProvider(Provider("cccc", "Home", away), "sk-2")
+        assertEquals(2, pc.settings.providers.size)
+        pc.swarm.mergeProvider("aaaa", "cccc")
+        val one = pc.settings.providers.single()
+        assertEquals("cccc" to listOf("aaaa", "bbbb"), one.id to one.was)
+        assertEquals(ModelRef("cccc", "m1"), pc.settings.model)
+        assertEquals(setOf("x", "y"), pc.settings.hiddenModels.getValue("cccc").names)
+    }
+
+    @Test fun `moving to localhost on one device before they were shared leaves the others' address alone`() = runBlocking {
+        recoverable()
+        val phone = Device("phone", Settings(listOf(Provider("aaaa", "AI", away))), links = true)
+        phone.signIn(); phone.unlock()
+        eventually("stored") { entry("provider/aaaa") != null }
+        val pc = Device("pc", links = true)
+        pc.signIn(); pc.unlock()
+        pc.until("there") { it.settings.providers.isNotEmpty() && it.settings.me != null }
+        // As the last version left it.
+        pc.close()
+        val local = "http://localhost:${server.port}/v1"
+        pc.store.saveSettings(pc.settings.let { s -> s.copy(providers = listOf(Provider("aaaa", "AI", local)), hive = s.hive!!.copy(seen = s.hive.seen + ("provider/aaaa" to s.hive.seen.getValue("provider/aaaa").copy(print = null)))) })
+        val again = pc.open()
+        listOf(again, phone.swarm).forEach { d ->
+            assertNotNull("both: ${d.state.value.settings.providers}", withTimeoutOrNull(15_000) { d.state.first { s -> s.settings.providers.map { it.baseUrl }.toSet() == setOf(local, away) } })
+            assertEquals(away, d.state.value.settings.providers.first { it.id == "aaaa" }.baseUrl)
+        }
+    }
+
+    @Test fun `keeps every id a provider has had when it joins an account`() = runBlocking {
+        recoverable()
+        val pc = Device("pc", Settings(listOf(Provider("xxxx", "AI", away))))
+        pc.signIn(); pc.unlock()
+        eventually("stored") { entry("provider/xxxx") != null }
+        val phone = Device("phone", Settings(listOf(Provider("aaaa", "AI", away), Provider("bbbb", "AI", away))))
+        phone.signIn(); phone.unlock()
+        listOf(phone, pc).forEach { d -> d.until("one with all its ids") { it.settings.providers.singleOrNull()?.let { p -> p.id == "xxxx" && p.was == listOf("aaaa", "bbbb") } == true } }
+    }
 }

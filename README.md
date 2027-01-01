@@ -27,8 +27,19 @@ the chats are there, remove the old app.
 
 ## Connecting a model
 
-Open Settings, then **Add a provider**. There are shortcuts for Ollama, LM
-Studio, Mesh LLM, OpenAI, Claude and OpenRouter, or type any address.
+Open Settings, then **Add models**. Pick OpenAI, Claude, Gemini or OpenRouter and
+enter your API key, or pick **Custom** for anything else that speaks OpenAI's API,
+like Ollama (`localhost:11434`) or LM Studio (`localhost:1234`).
+
+- **Local** says that a custom one runs on your own hardware. Tick the devices that
+  can reach it. Your other devices see its models too, and go through a ticked one.
+  At `localhost`, every ticked device uses its own.
+- With [Matrix](#the-same-settings-everywhere), you set each one up once, on any
+  device, and all of them have it. Ones with the same address and key, like those
+  you added on each device before, become one. If the keys differ, both stay until
+  you open one and choose which key to use.
+- **Choose which models to show**, in each one's settings, leaves models you never use
+  out of every list on all your devices. Chats that use one keep working.
 
 To use a PC's models from your phone, the server on the PC has to accept
 connections from your network. For Ollama, set `OLLAMA_HOST=0.0.0.0` and use the
@@ -195,6 +206,28 @@ Still asks:
 
 This makes it hard to misuse a model, not impossible. Turn off **Do routine work
 without asking** in Settings to be asked every time on that device.
+
+## Skills
+
+A skill is a set of instructions for one kind of job. Models see what each skill
+is for, and take one into use when a job calls for it. To be sure, or for a model
+without tools, press **+** beside the message box and pick **Use a skill**. Its
+instructions stay whole for the rest of the chat, even when the chat itself has to
+be shortened to fit the model.
+
+**Make a code change** comes with Swarm. It has the model work on a branch, read
+whole files, change them piece by piece, run the tests and then open a pull
+request. It works in a folder on a PC, or with only GitHub, where the checks on
+the pull request are the test. For that, add GitHub in Settings with a token:
+models then get tools that read long files in parts and change one piece of a file,
+so they never send a whole one back. Those tools can't touch the main branch.
+
+Write your own under **Skills** in Settings, or open a `SKILL.md`, the kind Claude
+uses. Scripts and other files that come with one aren't used. Models do what a
+skill says, so read one from someone else before you add it.
+
+Skills go to your other devices with your chats, over the device link and through
+Honeycomb, encrypted like them. Turning one off turns it off on all of them.
 
 ## Docs in projects
 
@@ -427,7 +460,9 @@ This is optional.
   homeserver can see how many there are, but not which, and can't add its own.
 - What each tool may do goes with its tool server. An older Swarm knows only "ask
   first", and uses that for a server if any of its tools isn't allowed.
-- Anything at `localhost` and folders don't go there. You sign in
+- Models at `localhost` are in the list with the devices that have them. The others
+  never try that address themselves.
+- Tool servers at `localhost` and folders don't go there. You sign in
   to tool servers on each device.
 - Signing out leaves the settings on the device.
 

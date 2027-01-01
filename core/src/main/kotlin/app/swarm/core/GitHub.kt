@@ -11,6 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
 /** A pull request on GitHub. */
@@ -29,28 +30,37 @@ internal data class PullRequest(val owner: String, val repo: String, val number:
     }
 }
 
+private val REPOSITORY = Regex("^(?:(?:https?://)?(?:www\\.)?github\\.com/)?([\\w-]{1,100})/([\\w.-]{1,100}?)(?:\\.git)?/?$")
+/** Stricter than git is, as it goes in an address. */
+private val BRANCH = Regex("^[\\w][\\w.-]*(?:/[\\w][\\w.-]*)*$")
+
+/** "owner/repo" from that or a link to it, or null. */
+internal fun repositoryIn(typed: String): String? = REPOSITORY.find(typed.trim())?.destructured?.let { (owner, repo) -> "$owner/$repo".takeIf { repo != "." && repo != ".." } }
+
 /**
  * Reads pull requests, and with the token the person gave GitHub's tool
- * server, posts reviews on them. Without one, public ones can still be read.
+ * server, posts reviews on them and changes files a piece at a time. Without
+ * one, public pull requests can still be read.
  */
 internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://api.github.com/".toHttpUrl()) {
     private val http = http.newBuilder().stayPut().build()
 
     private fun url(path: String, vararg query: Pair<String, String>) = base.newBuilder().addPathSegments(path).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
 
-    private suspend fun send(url: HttpUrl, token: String?, accept: String = "application/vnd.github+json", body: JsonObject? = null): String {
+    private suspend fun send(url: HttpUrl, token: String?, accept: String = "application/vnd.github+json", body: JsonObject? = null, method: String = "POST"): String {
         val request = request(url.toString(), token).header("Accept", accept).header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "Swarm")
-        if (body != null) request.post(body.toString().toRequestBody("application/json".toMediaType()))
+        if (body != null) request.method(method, body.toString().toRequestBody("application/json".toMediaType()))
         return http.fetch(request.build(), "GitHub") { response ->
             val text = response.source(MAX_ANSWER).readUtf8()
             if (response.isSuccessful) return@fetch text
             val said = (parse(text) as? JsonObject)?.let { error -> listOfNotNull(error.text("message"), error.list("errors").takeIf { it.isNotEmpty() }?.toString()).joinToString(" ") }?.let { visible(it).take(400) }.orEmpty()
-            throw ChatException(when {
+            val why = when {
                 response.code == 401 -> "GitHub didn't accept the token. Check it under GitHub in Settings."
                 response.header("X-RateLimit-Remaining") == "0" -> "GitHub is refusing more requests for now." + if (token == null) " Adding GitHub in Settings, with a token, raises the limit." else ""
                 response.code == 404 -> "GitHub has nothing there" + if (token == null) ", or it's private. For private repositories, add GitHub in Settings with a token." else " that this token may see."
                 else -> "GitHub said no (error ${response.code}). $said"
-            })
+            }
+            throw if (response.code == 404) NothingThere(why) else ChatException(why)
         }
     }
 
@@ -103,7 +113,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         }
         if (token.isNullOrBlank()) return listOf(read)
 
-        return listOf(read, Tool(
+        return listOf(read) + fileTools(token, said) + Tool(
             "review_pull_request", "Post a review on GitHub",
             "Posts a review on a pull request, under the person's name, for everyone who can see it. Only when they've asked for it to be posted. Comments go on lines that the pull request changes or shows, by their number in the new version.",
             parse(REVIEW_SCHEMA) as JsonObject, extra = true, covers = { args -> of(args)?.spot.orEmpty() },
@@ -126,7 +136,98 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
                 put("comments", JsonArray(comments))
             })) as? JsonObject
             ToolResult("Posted. It's at ${posted?.text("html_url") ?: "https://github.com/${pull.spot}"}")
-        })
+        }
+    }
+
+    /**
+     * Files in a repository. GitHub's own tool server hands out whole files
+     * and takes back whole files, which a long one doesn't survive: models
+     * get it shortened, and save it like that.
+     */
+    private fun fileTools(token: String, said: (String) -> Boolean): List<Tool> {
+        val where = Triple("repository", "string", "Like owner/repo")
+        fun of(args: JsonObject) = args.text("repository")?.let(::repositoryIn)
+        fun repository(args: JsonObject) = of(args) ?: throw ChatException("That isn't a repository on GitHub. It should look like owner/repo.")
+        fun branch(args: JsonObject) = args.text("branch")?.trim()?.ifEmpty { null }?.also { if (it.length > 200 || !BRANCH.matches(it) || ".." in it) throw ChatException("\"$it\" can't be a branch's name. Use letters, digits, - and /.") }
+        // In an address \ counts as /, so it would be a way out of the repository that the person allowed.
+        fun path(args: JsonObject) = args.text("path").orEmpty().trim().trim('/').also { if ('\\' in it || it.split('/').any { part -> part == ".." || part == "." }) throw ChatException("That isn't a path.") }
+        fun place(repository: String, path: String, branch: String?) = url("repos/$repository/contents/$path", *listOfNotNull(branch?.let { "ref" to it }).toTypedArray())
+        // It doesn't change within a reply.
+        val mains = HashMap<String, String>()
+        suspend fun main(repository: String) = mains[repository] ?: ((json(url("repos/$repository"), token) as? JsonObject)?.text("default_branch") ?: throw ChatException("GitHub's answer didn't make sense.")).also { mains[repository] = it }
+        suspend fun tip(repository: String, branch: String) = (json(url("repos/$repository/git/ref/heads/$branch"), token) as? JsonObject)?.obj("object")?.text("sha") ?: throw ChatException("GitHub's answer didn't make sense.")
+        fun bytes(file: JsonObject) = if (file.text("encoding") != "base64") null else runCatching { Base64.getMimeDecoder().decode(file.text("content").orEmpty()) }.getOrNull()
+
+        val read = Tool(
+            "read_github_file", "Read a file on GitHub",
+            "Returns a text file from a repository on GitHub, or lists a folder. A long file comes in parts, each saying where to read on. Use this rather than other tools for files you mean to change.",
+            schema(where, Triple("path", "string", "Path of the file or folder. Empty for the top folder."), Triple("branch?", "string", "The main branch unless set"), Triple("start_line?", "integer", "First line to read, from 1")),
+            extra = true, known = { args -> of(args)?.let { said(it) } == true }, doubt = { _, _ -> null }, covers = { of(it)?.lowercase().orEmpty() },
+        ) { args ->
+            val repository = repository(args)
+            val path = path(args)
+            val place = place(repository, path, branch(args))
+            val found = json(place, token)
+            if (found is JsonArray) return@Tool ToolResult(found.filterIsInstance<JsonObject>().joinToString("\n") { it.text("name").orEmpty() + if (it.text("type") == "dir") "/" else "" }.ifEmpty { "The folder is empty." })
+            val text = (found as? JsonObject)?.let(::bytes)?.decodeToString() ?: send(place, token, "application/vnd.github.raw+json")
+            if ('\u0000' in text) return@Tool ToolResult("\"$path\" isn't a text file.", failed = true)
+            // Without numbers in front, as the text is there to be copied.
+            val lines = text.lines()
+            val from = (args.text("start_line")?.toDoubleOrNull()?.toInt() ?: 1).coerceIn(1, lines.size)
+            val out = StringBuilder()
+            var at = from - 1
+            while (at < lines.size && (out.isEmpty() || out.length + lines[at].length < PART)) { out.append(lines[at].let { if (it.length > PART) it.take(PART) + " [line cut short]" else it }).append('\n'); at++ }
+            if (at < lines.size) out.append("[${lines.size} lines in all. Read on from line ${at + 1}.]")
+            ToolResult(out.toString())
+        }
+        val edit = Tool(
+            "edit_github_file", "Change a file on GitHub",
+            "Changes one piece of a text file in a repository on GitHub, or adds a new file, and commits that to a branch. Starts the branch from the main one if it isn't there yet. Can't touch the main branch.",
+            schema(
+                where, Triple("branch", "string", "The branch for this change, like fix-login. The same one for everything in one pull request."), Triple("path", "string", "Path of the file"),
+                Triple("old_text?", "string", "Text in it now, copied exactly, that appears only once"), Triple("new_text?", "string", "What goes in its place"),
+                Triple("content?", "string", "Only for a new file, instead of old_text and new_text: all of it"), Triple("message", "string", "What this changes, in one line"),
+            ),
+            extra = true, doubt = { args, _ -> of(args)?.let { GitHubCare.write(it, args.text("branch"), listOf(args.text("path").orEmpty())) { place -> look(place, token) } } },
+            covers = { args -> "${of(args)?.lowercase()} ${args.text("branch")?.trim()}" },
+        ) { args ->
+            val repository = repository(args)
+            val branch = branch(args) ?: throw ChatException("Say which branch.")
+            val path = path(args).ifEmpty { throw ChatException("Say which file.") }
+            // Some models fill in what they don't use with nothing.
+            val old = args.text("old_text")?.ifEmpty { null }
+            val content = args.text("content")?.ifEmpty { null }
+            if ((old == null) == (content == null)) throw ChatException("Give either old_text and new_text, or for a new file its content, and not both.")
+            val new = args.text("new_text")
+            if (old != null && new == null) throw ChatException("\"new_text\" is missing.")
+            val main = main(repository)
+            if (branch.equals(main, ignoreCase = true)) throw ChatException("\"$main\" is the main branch. Put the change on a branch of its own, for a pull request.")
+            val there = try { tip(repository, branch); true } catch (_: NothingThere) { false }
+            val now = try { json(place(repository, path, if (there) branch else main), token) } catch (_: NothingThere) { null }
+            val file = now as? JsonObject
+            if (now != null && file?.text("type") != "file") throw ChatException("\"$path\" isn't a file.")
+            val after = if (old == null) {
+                if (file != null) throw ChatException("There's already a file at \"$path\". Read it, then change the part that needs it with old_text and new_text.")
+                content!!
+            } else {
+                if (file == null) throw ChatException("There's no file at \"$path\" on that branch.")
+                val bytes = bytes(file) ?: throw ChatException("\"$path\" is over 1 MB, which is too big to change this way.")
+                val before = bytes.decodeToString()
+                if (!before.encodeToByteArray().contentEquals(bytes) || '\u0000' in before) throw ChatException("\"$path\" isn't UTF-8 text, so changing it could damage it.")
+                replaced(before, old, new!!)
+            }
+            // Only now that there's something to put on it.
+            if (!there) send(url("repos/$repository/git/refs"), token, body = buildJsonObject { put("ref", "refs/heads/$branch"); put("sha", tip(repository, main)) })
+            send(url("repos/$repository/contents/$path"), token, body = buildJsonObject {
+                put("message", args.text("message")?.trim()?.ifEmpty { null } ?: "Change $path")
+                put("content", Base64.getEncoder().encodeToString(after.encodeToByteArray()))
+                put("branch", branch)
+                // GitHub refuses it if someone else changed the file since.
+                file?.text("sha")?.let { put("sha", it) }
+            }, method = "PUT")
+            ToolResult((if (file == null) "Added $path" else "Changed $path") + " on the branch $branch" + if (there) "." else ", which is new.")
+        }
+        return listOf(read, edit)
     }
 
     private suspend fun describe(pull: PullRequest, token: String?, head: (String) -> Unit): List<String> {
@@ -164,6 +265,8 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         }
         return parts.map { it.toString() }
     }
+
+    private class NothingThere(message: String) : ChatException(message)
 
     private fun JsonObject.obj(name: String) = get(name) as? JsonObject
 
