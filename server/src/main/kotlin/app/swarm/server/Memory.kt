@@ -5,9 +5,7 @@ import app.swarm.core.MAX_NOTES
 import app.swarm.core.Note
 import app.swarm.core.Tool
 import app.swarm.core.ToolResult
-import app.swarm.core.moment
 import app.swarm.core.schema
-import kotlinx.serialization.json.JsonObject
 
 /**
  * The memory the assistant shares with the person's Swarm app.
