@@ -118,8 +118,9 @@ that changes something.
 - **PowerShell that needs Windows**, such as the ActiveDirectory and GroupPolicy
   modules, runs on a throwaway Windows Server on your Honeycomb, once its admin
   installs the **Windows sandbox** under **AI tools**. Swarm picks it only when a
-  job needs Windows, as it's slower to start. There's no domain behind it, so it can
-  check commands and parameters, but not look up your users.
+  job needs Windows, as it's slower to start. It comes with a made-up test domain, so
+  commands like `Get-ADUser` can be tried for real. It knows nothing of your own
+  domain.
 - **Changing files without Honeycomb**: when it can't be reached, or you don't have
   one, Swarm uses its own editors, on the phone too. Ask for a change to a Word,
   Excel or PowerPoint file and only that part changes. Fonts, tables, headers, pictures, charts and

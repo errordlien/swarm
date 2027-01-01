@@ -45,7 +45,7 @@ fun interface HiddenBrowser {
 internal class Ran(val output: String, val exit: Int, val late: Boolean, val files: List<Pair<String, ByteArray>>, val left: List<String>, val looks: List<Pair<String, ByteArray>> = emptyList(), val unseen: List<String> = emptyList(), val fresh: Boolean = false, val kept: Boolean = true, val already: List<String> = emptyList(), /** Sites it tried that it wasn't allowed. */ val refused: List<String> = emptyList())
 
 /** Some code to run, and what goes with it. */
-internal class CodeJob(val language: String, val code: String, val seconds: Int, val files: Map<String, ByteArray>, val look: List<String> = emptyList(), val sites: List<String> = emptyList(), /** On Windows instead of Linux. */ val windows: Boolean = false)
+internal class CodeJob(val language: String, val code: String, val seconds: Int, val files: Map<String, ByteArray>, val look: List<String> = emptyList(), val sites: List<String> = emptyList(), /** "windows" or "windows-domain" instead of Linux. */ val windows: String? = null)
 
 /**
  * Runs Python and JavaScript on this device, inside a browser's own sandbox.
