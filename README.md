@@ -85,6 +85,9 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   At work it can also read shared mailboxes: name each one in its settings.
 - **Web pages** can be read. Swarm asks when an address could carry something out
   of the chat.
+- **A browser** for sites that have to be used: the model opens pages, clicks and
+  fills things in, and you can watch, step in or stop it from your phone or PC.
+  See [The AI's browser](#the-ais-browser).
 - **Web search** goes through your own [Honeycomb](https://github.com/errordlien/Honeycomb)
   once its admin turns on AI tools and you're signed in with Matrix. No Honeycomb? Add Exa or Tavily under **Add tools**.
 - **Research** (under **+** beside the message box) has the model search widely,
@@ -158,6 +161,42 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   .ppt. Excel works out formulas when it opens the file, so a preview may show
   them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
   pages, but not change the words on a page.
+
+### The AI's browser
+
+Some sites have to be used rather than read: a form to fill in, a booking to look
+up, a page behind a sign-in. For those the model has a real browser. It gets each
+page as text with numbers in front of what can be clicked, so models that can't
+see pictures can use it too.
+
+You choose where it runs, in **Settings > Tools**, for each device. Only places
+that work at that moment are offered:
+
+- **This PC**: a window of its own in Edge or Chrome. It keeps its own sign-ins,
+  apart from the browser you normally use.
+- **A linked PC**, from your phone or another PC, while Swarm is open there and
+  that PC lets this device use it (in its **Settings > Devices**).
+- **Your Honeycomb**, once its admin turns the browser on under **AI tools**. Everyone gets
+  a separate one that starts when it's needed. Swarm never picks this by itself:
+  your sign-ins are kept there, where whoever runs the server could get at them.
+
+**Watch** beside the last step in a chat shows the browser as it happens, on your
+phone or PC. **Step in** makes the model wait while you use it, and **Stop the AI**
+ends the reply.
+
+- You fill in passwords, codes and card details yourself. The model is told that
+  such a field is there, never what's in it, and Swarm won't type into one.
+  It tells them by how the page marks and names them, in English.
+- Opening pages, following links, reading and searching go ahead by
+  themselves. Swarm asks once per site and chat before it types or presses
+  buttons there, and every time before a button that says it sends, buys, books,
+  posts, deletes or the like. That goes by English words too, so look closer on
+  sites in other languages.
+- It stays off your home network unless you say yes to an address there.
+- Parts of a page that come from another site, like some payment boxes and
+  sign-in frames, aren't shown to the model. It hands those over to you.
+- Some sites turn away browsers that are run by a program. Google's sign-in may be one.
+- Watches and the assistant on a server don't use it, as nobody would be there to step in.
 
 ### When Swarm asks
 

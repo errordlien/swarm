@@ -166,6 +166,8 @@ internal class Host(
             // Stopped before it even began.
             if (now.value.state == MessageState.STREAMING) now.value = now.value.stopped(STOPPED)
             busy()
+            // In case the device that had it wait went away.
+            hold(work.chatId, false)
             // Kept a while, for a device that dropped off and comes back for it.
             scope.launch { delay(KEEP_MS); running.remove(id, mine) }
         }

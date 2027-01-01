@@ -18,6 +18,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Attachment
 import app.swarm.core.AttachmentKind
+import app.swarm.core.BrowserFrame
+import app.swarm.core.BrowserPlace
+import app.swarm.core.BrowserViewState
 import app.swarm.core.CallState
 import app.swarm.core.ChatStore
 import app.swarm.core.CheckEmoji
@@ -37,6 +40,7 @@ import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Note
 import app.swarm.core.Offer
+import app.swarm.core.PcBrowser
 import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
@@ -57,11 +61,13 @@ import app.swarm.core.UpdateState
 import app.swarm.core.Updater
 import app.swarm.core.Watch
 import app.swarm.core.WatchRun
+import app.swarm.core.WatchedTab
 import app.swarm.core.artifacts
 import app.swarm.core.coordinatorId
 import app.swarm.core.document
 import app.swarm.ui.ActivityScreen
 import app.swarm.ui.ArtifactPanel
+import app.swarm.ui.BrowserPage
 import app.swarm.ui.ChannelDialog
 import app.swarm.ui.ChannelList
 import app.swarm.ui.CloudFolderDialog
@@ -84,6 +90,7 @@ import app.swarm.ui.SearchBox
 import app.swarm.ui.ServerDialog
 import app.swarm.ui.ServerPicker
 import app.swarm.ui.ToolPermissions
+import app.swarm.ui.ToolView
 import app.swarm.ui.SettingsPage
 import app.swarm.ui.SettingsScreen
 import app.swarm.ui.SwarmApp
@@ -128,7 +135,7 @@ class ScreensTest {
 
     private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, before: (SwarmController) -> Unit = {}, on: DesktopPlatform = DesktopPlatform(), content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
-        val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, scope, pcBrowser = PcBrowser(File(folder.root, "browser"), File("msedge.exe")), browses = true)
         runBlocking { swarm.state.first { it.loaded } }
         swarm.open(open)
         before(swarm)
@@ -190,6 +197,37 @@ class ScreensTest {
             server.stop(0)
             scope.cancel()
         }
+    }
+
+    @Test fun `draws the AI's browser`() {
+        fun call(name: String, args: String, state: CallState, result: String? = null, asking: Boolean = false, about: String? = null, why: String? = null, always: String? = null, once: Boolean = false) =
+            ToolCall("c", name, mapOf("browser_open" to "Open in the browser", "browser_type" to "Type", "browser_hand_over" to "Over to you in the browser", "browser_click" to "Click").getValue(name), args, state = state, asking = asking, about = about, why = why, always = always, once = once, result = result, browser = BrowserPlace.HONEYCOMB)
+        val opened = call("browser_open", """{"url":"https://www.translink.com.au/plan-your-journey"}""", CallState.DONE, "Page: Plan your journey")
+        fun chat(id: String, last: ToolCall) = Conversation(
+            id, "Plan a trip", 1, 1, messages = listOf(
+                Message("$id-1", null, Role.USER, "Find me a train from Roma Street to the airport tomorrow at 9", createdAt = 1),
+                Message("$id-2", "$id-1", Role.ASSISTANT, "", createdAt = 2, state = MessageState.STREAMING, steps = listOf(Step("I'll open the journey planner.", calls = listOf(opened)), Step(calls = listOf(last)))),
+            ),
+        )
+        val typing = chat("typing", call("browser_type", """{"ref":"5","text":"Roma Street station"}""", CallState.WAITING, asking = true, about = "Into \"From\" on www.translink.com.au", always = "Allow on www.translink.com.au in this chat"))
+        val over = chat("over", call("browser_hand_over", """{"reason":"Sign in to your go card account, then press I'm done."}""", CallState.WAITING, asking = true, why = "Sign in to your go card account, then press I'm done.", once = true))
+        // A page the way the browser sends it, which is as a picture.
+        val page = java.awt.image.BufferedImage(1200, 800, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
+            createGraphics().apply {
+                color = java.awt.Color.WHITE; fillRect(0, 0, 1200, 800); color = java.awt.Color(0x1F4E79); fillRect(0, 0, 1200, 90); color = java.awt.Color.WHITE; font = font.deriveFont(36f); drawString("Journey planner", 40, 58)
+                color = java.awt.Color.DARK_GRAY; listOf("From", "To", "When").forEachIndexed { i, word -> drawString(word, 40, 170 + i * 120); drawRect(40, 185 + i * 120, 700, 50) }
+                dispose()
+            }
+        }.let { image -> java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "jpg", it) }.toByteArray() }
+        val seen = BrowserViewState(listOf(WatchedTab("a", "Plan your journey", "https://www.translink.com.au/plan-your-journey"), WatchedTab("b", "go card", "https://gocard.translink.com.au/")), "a", BrowserFrame(page, 1200.0, 800.0))
+        fun window(name: String, width: Int, height: Int, dark: Boolean, reply: Message?, held: Boolean) = draw(name, width, height, dark, null) { BrowserPage(BrowserPlace.HONEYCOMB, seen, null, reply, held, SwarmState(), DesktopPlatform(), {}, {}, { _, _, _ -> }, {}) }
+        window("browser-stepped-in-phone", 400, 860, false, typing.messages.last(), true)
+        window("browser-hand-over-phone", 400, 860, true, over.messages.last(), false)
+        window("browser-watching", 1180, 800, true, typing.messages.last(), false)
+        fun asks(name: String, chat: Conversation, dark: Boolean) = draw(name, 400, 860, dark, null) { ToolView(chat.messages.last().steps.last().calls.single(), {}) {} }
+        asks("browser-typing", typing, false)
+        asks("browser-over-to-you", over, true)
+        draw("browser-settings", 1180, 1500, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)
     }
 
     @Test fun `draws the first run`() {

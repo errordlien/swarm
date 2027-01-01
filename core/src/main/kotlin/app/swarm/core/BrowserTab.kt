@@ -241,6 +241,7 @@ internal class BrowserTab(
     suspend fun click(spot: PageSpot): String {
         val old = view
         return act {
+            same()
             val before = moves
             val (x, y) = reach(spot)
             if (x != null && y != null) mouse(x, y) else inPage(spot.frame, "function() { this.click() }", spot.node)
@@ -248,6 +249,9 @@ internal class BrowserTab(
             told(old)
         }
     }
+
+    /** The person, and the questions they were asked, went by the page as it was read. */
+    private fun same() { if (view?.load != load) throw ChatException("The page has changed since you read it. Use browser_read to see what's there now.") }
 
     /** Where to click it, after bringing it into view. Null if it takes up no room, as with boxes that pages draw themselves. */
     private suspend fun reach(spot: PageSpot): Pair<Double?, Double?> {
@@ -284,6 +288,7 @@ internal class BrowserTab(
         if (isSecret(spot)) throw ChatException("That's for a password, a code or card details, which only the person fills in. Use browser_hand_over and ask them to.")
         val old = view
         return act {
+            same()
             val before = moves
             look(spot)
             if (isSecret(spot)) throw ChatException("That's for a password, a code or card details, which only the person fills in. Use browser_hand_over and ask them to.")
@@ -357,7 +362,7 @@ internal class BrowserTab(
     suspend fun fillSecret(ref: String, value: String, origin: String) {
         val spot = spot(ref)
         secrets += spot.node
-        val answer = try { act { inPage(spot.frame, FILL_SECRET, spot.node, value, origin) } } catch (_: CdpException) { null }
+        val answer = try { act { same(); inPage(spot.frame, FILL_SECRET, spot.node, value, origin) } } catch (_: CdpException) { null }
         when (answer) {
             "done" -> Unit
             "moved" -> throw ChatException("The page changed to another site, so nothing was filled in.")

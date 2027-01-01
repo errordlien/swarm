@@ -91,6 +91,7 @@ class BrowserView internal constructor(scope: CoroutineScope, private val browsi
             while (cdp.open) {
                 val tabs = cdp.call("Target.getTargets").list("targetInfos").filterIsInstance<JsonObject>().filter { it.text("type") == "page" && it.text("url").orEmpty().let { url -> url == "about:blank" || url.toHttpUrlOrNull() != null } }
                     .map { WatchedTab(it.text("targetId").orEmpty(), visible(it.text("title").orEmpty()).take(200), BrowserTab.spoken(it.text("url").orEmpty())) }
+                if (tabs.isEmpty()) { cdp.call("Target.createTarget", "url" to "about:blank"); delay(200); continue }
                 val wanted = mutable.value.tab
                 val tab = tabs.firstOrNull { it.id == wanted } ?: tabs.firstOrNull { it.url != "about:blank" } ?: tabs.firstOrNull()
                 mutable.update { it.copy(tabs = tabs, tab = tab?.id, frame = if (tab?.id == on) it.frame else null, asks = if (tab?.id == on) it.asks else null) }

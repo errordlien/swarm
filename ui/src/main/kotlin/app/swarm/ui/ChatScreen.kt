@@ -444,13 +444,17 @@ private fun Reply(chat: Conversation, message: Message, corrected: Boolean, stat
             SwarmMark(22.dp, streaming)
             Text(writer(message, state).ifEmpty { "Swarm" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        // The newest use of a browser is where to look in on it, as long as it may still be there.
+        val lastBrowser = if (!swarm.canBrowse || message.id != chat.path().lastOrNull()?.id) null else message.steps.indexOfLast { step -> step.calls.any { it.browser != null } }.takeIf { it >= 0 }?.let { at -> at to message.steps[at].calls.indexOfLast { it.browser != null } }
+        var watching by remember { mutableStateOf<String?>(null) }
+        watching?.let { BrowserWindow(it, chat.id, state, swarm, platform) { watching = null } }
         message.steps.forEachIndexed { at, step ->
             if (step.reasoning.isNotBlank()) Thinking(step.reasoning, false)
             if (step.text.isNotBlank()) SelectionContainer { MarkdownView(step.text, platform) { onOpen(spot(message.id, at, it)) } }
             step.calls.forEachIndexed { i, call ->
                 val thread = if (chat.isCoordinator && call.name == "start_thread") call.thread()?.let(state.chats::get) else null
                 val idea = if (chat.isCoordinator) call.channel() else null
-                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call) { swarm.answer(message, at, i, it) }
+                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call, if (at to i == lastBrowser) ({ watching = call.browser }) else null) { swarm.answer(message, at, i, it) }
                 call.files.forEach { MadeFile(it, swarm, platform, state.arrived) }
             }
         }

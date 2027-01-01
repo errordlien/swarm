@@ -83,6 +83,10 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
     /** What the chat last saw, without asking the browser. */
     fun glance(chat: String): BrowserTab? = chats[chat]?.tabs?.lastOrNull()
 
+    /** An empty tab that no other chat has, like the one a browser starts with. */
+    private suspend fun empty(cdp: Cdp): String? = cdp.call("Target.getTargets").list("targetInfos").filterIsInstance<JsonObject>().firstOrNull { it.text("type") == "page" && it.text("url") == "about:blank" && it.text("openerId") == null && claimed.add(it.text("targetId").orEmpty()) }?.text("targetId")
+    private val claimed = ConcurrentHashMap.newKeySet<String>()
+
     private suspend fun attach(place: String, cdp: Cdp, target: String) = BrowserTab(cdp, scope, target, places.name(place), places.atHome(place), keepsFiles = place != BrowserPlace.HONEYCOMB).attach()
 
     /** Has the chat's tab do something, once the person has let go of it. */
@@ -117,7 +121,7 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
             val last = mine.tabs.lastOrNull()
             if (last == null || !last.open) using(mine.place) { cdp ->
                 val again = last?.let { runCatching { attach(mine.place, cdp, it.target) }.getOrNull() }
-                val tab = again ?: attach(mine.place, cdp, cdp.call("Target.createTarget", "url" to "about:blank").text("targetId") ?: throw BrowserGoneException())
+                val tab = again ?: attach(mine.place, cdp, empty(cdp) ?: cdp.call("Target.createTarget", "url" to "about:blank").text("targetId") ?: throw BrowserGoneException())
                 last?.let { tab.allowed += it.allowed }
                 mine.tabs.clear()
                 mine.tabs += tab
@@ -164,8 +168,8 @@ internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace,
     fun tab() = browsing.glance(chat)
     fun site() = tab()?.view?.url?.toHttpUrlOrNull()?.host ?: "this site"
     fun spot(args: JsonObject): Pair<BrowserTab, PageSpot>? = tab()?.let { tab -> try { tab to tab.spot(args.text("ref").orEmpty()) } catch (_: ChatException) { null } }
-    fun tool(name: String, title: String, description: String, schema: JsonObject, asks: Boolean, doubt: (suspend (JsonObject, Boolean) -> Doubt?)? = null, about: (JsonObject) -> String? = { null }, run: suspend (JsonObject) -> ToolResult) = Tool(
-        name, title, description, schema, asks = asks, extra = true, doubt = doubt, about = about, run = run, covers = { site() }, shares = "browser",
+    fun tool(name: String, title: String, description: String, schema: JsonObject, asks: Boolean, doubt: (suspend (JsonObject, Boolean) -> Doubt?)? = null, about: (JsonObject) -> String? = { null }, covers: (JsonObject) -> String = { site() }, run: suspend (JsonObject) -> ToolResult) = Tool(
+        name, title, description, schema, asks = asks, extra = true, doubt = doubt, about = about, run = run, covers = covers, shares = "browser",
         browser = { browsing.place(chat) ?: place.id },
     )
     /** Yes to this covers clicking and typing on the same site. */
@@ -178,6 +182,7 @@ internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace,
             "Opens a page in a real browser on ${place.name}, which the person can watch and take over. Use it when a site has to be used: clicking, filling in forms, or pages that need a sign-in. Just to read a public page, read_web_page is quicker. Returns the page as text, where things you can use have a number, like [3] button \"Save\".",
             schema(Triple("url", "string", "Full address, or \"back\" for the page before")), asks = true,
             doubt = { args, outside -> if (isBack(args)) null else address(args)?.let { url -> Pages.doubt(url, pages, outside).also { if (it != null) asked += url } } },
+            covers = { args -> "open ${address(args)?.host ?: "nothing"}" },
         ) { args ->
             if (isBack(args)) return@tool told { browsing.back(chat) }
             val url = address(args)?.takeIf { it.username.isEmpty() && it.password.isEmpty() } ?: return@tool ToolResult("That isn't a full web address.", failed = true)
