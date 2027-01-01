@@ -100,6 +100,7 @@ class CareTest {
         goes("git status", "git switch trunk2")
         val asked = doubt("git commit -m x")!!
         assertTrue(asked.covers!!.single().endsWith("hooks") && !asked.once)
+        assertEquals("Allow this repository's scripts here in this chat", asked.always)
         hook.delete()
         File(repo, "my-hooks").mkdir(); File(repo, "my-hooks/pre-push").writeText("")
         git("config", "core.hooksPath", "my-hooks")
@@ -123,6 +124,12 @@ class CareTest {
         assertNotNull(doubt("git push origin fix"))
         File(repo, "prod.env").writeText("x"); File(repo, ".env").writeText("x"); git("add", "-A"); git("commit", "-qm", "four")
         assertTrue(doubt("git push origin fix:new")!!.why!!.contains(".env"))
+    }
+
+    @Test fun `a push is checked after what comes before it, not before`() {
+        listOf("git switch trunk2; git push origin HEAD", "git add -A && git commit -m x && git push origin fix", "git pull; cat src/a.txt", "git switch trunk2; git -C . status", "make; git push origin fix").forEach { assertNotNull(it, doubt(it)?.instead) }
+        goes("git status; git log -1; git push origin fix", "git fetch; git push origin fix")
+        assertNull(doubt("id; git push origin fix")!!.instead)
     }
 
     @Test fun `builds ask, and always covers that tool there`() {

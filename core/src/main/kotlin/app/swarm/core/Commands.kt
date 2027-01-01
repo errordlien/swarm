@@ -79,7 +79,7 @@ internal fun plainCommands(line: String): List<Command>? {
 /** Why [command], started in [folder], needs the person. */
 internal suspend fun commandDoubt(folder: File, command: String): Doubt? = look(folder, command)?.let {
     // Where a push goes can change from one time to the next, though the command is the same.
-    if (it.covers == null && PUSH.containsMatchIn(command)) Doubt(it.why, once = true) else it
+    if (it.covers == null && it.instead == null && PUSH.containsMatchIn(command)) Doubt(it.why, once = true) else it
 }
 
 private val PUSH = Regex("\\bgit\\b[\\s\\S]*\\bpush\\b", RegexOption.IGNORE_CASE)
@@ -89,6 +89,8 @@ private suspend fun look(folder: File, command: String): Doubt? {
     val root = LocalFiles(folder)
     var at = folder
     val covers = linkedMapOf<String, String>()
+    // What's checked here is how things are now, and that's over once one of the commands changes something.
+    var changed = false
     suspend fun inside(path: String): File? {
         if (!isPlainPath(path) || ':' in path) return null
         val file = File(at, path)
@@ -107,13 +109,16 @@ private suspend fun look(folder: File, command: String): Doubt? {
         if (name == "git") {
             var rest = args
             var place = at
+            if (changed && rest.any { it == "-C" || it == "push" }) return Doubt(instead = APART)
             while (true) {
                 if (rest.firstOrNull() == "--no-pager" || rest.firstOrNull() == "-P") rest = rest.drop(1)
                 else if (rest.firstOrNull() == "-C" && rest.size > 1) { place = inside(rest[1])?.takeIf { it.isDirectory } ?: return Doubt(); rest = rest.drop(2) }
                 else break
             }
             val git = Git(place)
-            val doubt = git.doubt(rest) ?: return@forEachIndexed
+            val doubt = git.doubt(rest)
+            if (rest.firstOrNull() !in LOOKS) changed = true
+            if (doubt == null) return@forEachIndexed
             if (doubt.covers == null) return doubt
             doubt.covers.forEach { covers[it] = doubt.always.orEmpty() }
             return@forEachIndexed
@@ -123,12 +128,14 @@ private suspend fun look(folder: File, command: String): Doubt? {
             val (options, paths) = args.partition { it.startsWith("-") }
             if (options.any { it !in (if (name in LISTERS) setOf("-l", "-a", "-la", "-al", "-1", "-h", "-lh", "-lah", "-Force", "-Name") else setOf("-n", "-Raw")) }) return Doubt()
             if (name in READERS && paths.isEmpty()) return Doubt()
+            if (changed && paths.isNotEmpty()) return Doubt(instead = APART)
             if (paths.any { inside(it) == null }) return Doubt()
             return@forEachIndexed
         }
         if (name == "gh" && looksOnGitHub(args)) return@forEachIndexed
         val kind = builder(name, args) ?: return Doubt()
         covers["${at.path}\nbuild $kind"] = kind
+        changed = true
     }
     if (covers.isEmpty()) return null
     val kinds = covers.values.distinct().joinToString(" and ")
@@ -138,6 +145,9 @@ private suspend fun look(folder: File, command: String): Doubt? {
     )
 }
 
+private const val APART = "Nothing was run. Swarm checks a push, and files a command reads, before it starts, and here something earlier in the same command could change that. Run the earlier part first, and then this in a command of its own."
+/** Git commands after which the folder and the branch are what they were. */
+private val LOOKS = setOf("status", "log", "show", "diff", "blame", "ls-files", "ls-tree", "rev-parse", "merge-base", "describe", "shortlog", "reflog", "rev-list", "grep", "remote", "config", "tag", "fetch")
 private val LISTERS = setOf("ls", "dir", "Get-ChildItem", "gci")
 private val READERS = setOf("cat", "type", "Get-Content", "gc")
 
@@ -279,7 +289,7 @@ internal class Git(private val folder: File) {
             else -> return null
         } + setOf("?", "reference-transaction", "post-index-change")
         if (hooks().none { it in runs }) return null
-        return Doubt("This repository runs its own scripts on \"git $name\".", covers = listOf("${folder.path}\nhooks"), always = "Allow this repository's scripts in this chat")
+        return Doubt("This repository runs its own scripts on \"git $name\".", covers = listOf("${folder.path}\nhooks"), always = "this repository's scripts")
     }
 
     /** What's left of [rest] besides options, if this is one of the everyday uses of a command. */
