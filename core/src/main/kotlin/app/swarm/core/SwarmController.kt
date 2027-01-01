@@ -232,6 +232,8 @@ class SwarmController(
     private val watchKeeper: WatchKeeper? = null,
     /** Whether finished chats are read here for notes that were missed. */
     private val catchesUp: Boolean = false,
+    /** Whether servers at home are asked how much a model can take. Off in tests where a server only expects chats. */
+    asksRoom: Boolean = true,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -259,7 +261,7 @@ class SwarmController(
         }
     }
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, Rooms(asks = asksRoom))
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox) { busy -> mutable.update { it.copy(hosting = busy) } }
@@ -1529,7 +1531,7 @@ class SwarmController(
     fun setLearnLimit(tokens: Long) { mutable.update { it.copy(settings = it.settings.copy(learnLimit = tokens.coerceIn(MIN_LEARN, 100_000_000))) }; saveSettings() }
 
     private suspend fun catchUp() {
-        val reader = CatchUp(client, { state.value }, keys::get, now)
+        val reader = CatchUp(client, { state.value }, keys::get, now, engine.rooms)
         while (!closing) {
             // It can be switched on another device too, so this goes by what it finds.
             state.value.settings.run { if (!memory) Long.MAX_VALUE else if (learnFrom == Long.MAX_VALUE) now() else learnFrom }.let { from ->

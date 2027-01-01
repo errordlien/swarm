@@ -42,7 +42,7 @@ class ResidentTest {
         override fun link(userId: String) = ""
     }
     private val config by lazy { Config(root.root, 0, "x", "https://x/".toHttpUrl(), "http://s/".toHttpUrl(), null, null, "as", "hs", "admin", "master", "swarm", false, ZoneId.of("Australia/Brisbane")) }
-    private fun open() = Resident(user, dir, config) { place, sealed, moved -> Assistant(place, sealed, user, config.zone, mouth, "https://x/return", scope, moved) }
+    private fun open() = Resident(user, dir, config) { place, sealed, moved -> Assistant(place, sealed, user, config.zone, mouth, "https://x/return", scope, moved, asksRoom = false) }
     private suspend fun Resident.awake() = open.value!!.also { a -> withTimeout(10_000) { a.swarm.state.first { it.loaded } } }
     private lateinit var file: String
     private val server = MockWebServer().apply { enqueue(MockResponse(body = """{"data":[{"id":"m1"}]}""")) }

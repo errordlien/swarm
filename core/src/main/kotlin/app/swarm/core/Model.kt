@@ -119,6 +119,8 @@ data class Message(
     val notice: String? = null,
     /** Roughly how much the model read and wrote for a reply. Each step reads the chat again. */
     val tokens: Long = 0,
+    /** The start of the chat in short, if that had to be made for this reply. */
+    val recap: Recap? = null,
 ) {
     /** Everything the reply said, including between tools. */
     val fullText: String get() = (steps.map { it.text } + text).filter { it.isNotBlank() }.joinToString("\n\n")

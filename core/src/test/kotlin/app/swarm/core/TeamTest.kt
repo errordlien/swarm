@@ -49,7 +49,7 @@ class TeamTest {
     private val now = AtomicInteger()
     private val most = AtomicInteger()
 
-    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, computer = ::computerTools)
+    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, asksRoom = false, computer = ::computerTools)
     private fun says(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":${JsonPrimitive(text)}},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
     private fun uses(vararg calls: Pair<String, String>) = MockResponse(
         body = calls.mapIndexed { i, (name, args) -> "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"$name\",\"arguments\":${JsonPrimitive(args)}}}]}}]}\n\n" }.joinToString("") +
