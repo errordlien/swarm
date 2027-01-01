@@ -110,6 +110,24 @@ class ProjectDocsTest {
         assertEquals(listOf(doc.file), now().documents.single().past.map { it.file })
     }
 
+    @Test fun `doesn't save a text that Swarm shortened as though it were whole`() = runBlocking {
+        val cut = shorten("line\n".repeat(10_000))
+        val reply = ask(
+            "Tidy that file up",
+            uses("create_project_doc" to args("name" to "a.md", "content" to cut)),
+            uses("create_project_doc" to args("name" to "b.md", "content" to "One\n\nIt said [3462 characters left out] there.")),
+            uses("update_project_doc" to args("name" to "b.md", "old_text" to "One\n\n[12 characters left out]\n\n", "new_text" to "Two")),
+            says("Done."),
+        )
+        assertEquals(listOf(CallState.FAILED, CallState.DONE, CallState.FAILED), reply.calls().map { it.state })
+        assertTrue("would be lost" in reply.calls()[0].result!!)
+        // Looking for the mark is fine, and this one just wasn't there.
+        assertFalse("would be lost" in reply.calls()[2].result!!)
+        assertEquals(listOf("b.md"), now().documents.map { it.name })
+        // Lists inside, as for several files at once.
+        assertEquals("[9 characters left out]", cutIn(buildJsonObject { put("files", JsonArray(listOf(args("path" to "x", "content" to "a\n\n[9 characters left out]\n\nb")))) }))
+    }
+
     @Test fun `files are Markdown in the project's folder, and last`() = runBlocking {
         assertEquals("plan.md", swarm.saveDoc(project.id, "plan", "One", new = true))
         assertTrue(runCatching { swarm.saveDoc(project.id, "Plan.md", "Two", new = true) }.isFailure)
