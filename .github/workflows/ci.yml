@@ -34,6 +34,10 @@ jobs:
           python3 -m venv /tmp/dav
           /tmp/dav/bin/pip install -q wsgidav==4.4.1 cheroot==11.1.2
           sudo WSGIDAV=/tmp/dav/bin/wsgidav sh scripts/test-folder-servers.sh /tmp/folders
+      - name: Show what Proton's tool says
+        env:
+          SWARM_PROTON_PASS: 1
+        run: ./gradlew :core:test --tests '*ProtonPassRealTest' || true; cat core/build/test-results/test/*ProtonPassRealTest.xml
       - name: Tests, lint and APKs
         env:
           SWARM_TEST_FOLDERS: /tmp/folders
