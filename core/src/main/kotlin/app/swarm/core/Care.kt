@@ -20,6 +20,8 @@ class Doubt(
     val covers: List<String>? = null,
     /** How the button for "always" puts that. */
     val always: String? = null,
+    /** What the model should do so this can be looked at properly. It's told that, and the person isn't asked. */
+    val instead: String? = null,
 )
 
 /** Files that hold secrets, whatever folder they're in. */
