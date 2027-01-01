@@ -9,7 +9,14 @@ import app.swarm.core.schema
 import app.swarm.core.word
 import kotlinx.serialization.json.JsonObject
 
-/** What the assistant can do about its own schedule. They ask first once something from outside is in the chat. */
+/**
+ * What the assistant can do about its own schedule, the person's memory, and
+ * suggesting something for them to agree to.
+ *
+ * They ask first once something from outside is in the chat. The memory tools
+ * don't ask, as in the Swarm app: a note is easy to take out again. The
+ * [propose] tool never does anything by itself.
+ */
 internal fun taskTools(assistant: Assistant, now: () -> Long): List<Tool> {
     fun line(task: Task): String {
         val state = when { task.running -> "running now"; task.paused -> "paused"; task.nextAt == null -> "finished"; else -> "next ${moment(task.nextAt, assistant.zone)}" }
@@ -20,7 +27,8 @@ internal fun taskTools(assistant: Assistant, now: () -> Long): List<Tool> {
         Tool(
             "schedule_task", "Schedule a task",
             "Sets up something for you to do by yourself, once or regularly, and tell the person about: a reminder, a morning brief, keeping an eye on something. You'll get only the instructions then, not this chat, so write down everything you'd need. " +
-                "While they're away you can still use tools, but most uses wait for the person to say yes. It's ${moment(now(), assistant.zone)} in ${assistant.zone.id}.",
+                "While they're away you can still use tools, but most uses wait for the person to say yes. It's ${moment(now(), assistant.zone)} in ${assistant.zone.id}. " +
+                "Only use it when they have asked for the task. To offer one, use propose first and wait for their yes.",
             schema(
                 Triple("title", "string", "A few words"),
                 Triple("instructions", "string", "What to do each time, and what to tell them. For a reminder, what to remind them of."),
@@ -51,5 +59,5 @@ internal fun taskTools(assistant: Assistant, now: () -> Long): List<Tool> {
                 else -> ToolResult("\"action\" has to be pause, resume, delete or run_now.", failed = true)
             }
         },
-    )
+    ) + memoryTools(assistant) + proposeTool(assistant)
 }
