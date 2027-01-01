@@ -537,7 +537,7 @@ internal class Engine(
             tools += makeTools(pdf, files)
             tools += editTools(pdf, files, ::keep, spots)
         } else if (spots != null) tools += saveTool(files, spots, workshop.seen, ::keep)
-        (if (picksImages) settings.pictureModel() else settings.imageModel)?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
+        (if (picksImages) settings.pictureModel() else settings.imageModel)?.let { ref -> settings.provider(ref.providerId)?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
         work.team?.let { tools += teamTools(work.blank.id, it) }
         if (work.docs.isNotEmpty()) tools += projectTools(work.docs, !work.docsOnlyRead)

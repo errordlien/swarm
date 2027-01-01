@@ -31,15 +31,7 @@ internal fun JsonObjectBuilder.putAll(name: String, all: Iterable<JsonElement>) 
 private fun texts(all: Iterable<String>) = JsonArray(all.map(::JsonPrimitive))
 
 private val presets: JsonObject = buildJsonObject {
-    // A provider at localhost would be on the server itself.
-    putAll("providers", providerPresets.map { p ->
-        val here = "localhost" in p.baseUrl
-        buildJsonObject {
-            put("name", p.name); put("needsKey", p.needsKey)
-            put("url", if (here) p.baseUrl.replace("localhost", "") else p.baseUrl)
-            put("hint", if (here) "Runs on one of your computers. Put its address in front of the port, like http://192.168.1.20:11434/v1." else p.hint)
-        }
-    })
+    putAll("providers", providerPresets.map { p -> buildJsonObject { put("name", p.name); put("url", p.baseUrl); put("hint", p.hint) } })
     // An app of the person's own can't send them back to a server.
     putAll("servers", serverPresets.filter { it.access != ServerAccess.OWN_APP }.map { p ->
         buildJsonObject { put("id", p.id); put("name", p.name); put("url", p.url); put("access", p.access.name); put("about", p.about); put("setup", p.setup); put("help", p.help); put("example", p.example) }
@@ -126,10 +118,12 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     put("spent", a.spentToday())
 
     val set = s.settings
-    putAll("providers", set.providers.map { x -> buildJsonObject { put("id", x.id); put("name", x.name); put("url", x.baseUrl); put("key", x.id in s.withKey); put("models", texts(set.models[x.id].orEmpty())) } })
+    putAll("providers", set.providers.map { x -> buildJsonObject { put("id", x.id); put("name", x.name); put("url", x.baseUrl); put("key", x.id in s.withKey); put("models", texts(set.models[x.id].orEmpty())); put("hidden", texts(set.models[x.id].orEmpty().filter { set.hides(x.id, it) }))
+        if (x.local) put("on", x.on!!.joinToString(" and ") { if (it == set.me) "this server" else s.nameOf(it) })
+    } })
     fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("from", from) }
     // Each once. Where it runs is worked out each time it's used.
-    putAll("models", s.modelGroups.flatMap { g -> g.models.mapNotNull { s.choice(g, it, s.model) }.map { m -> ref(m, visible(g.name) + m.device?.let { " on ${s.nameOf(it)}" }.orEmpty()) } })
+    putAll("models", s.modelGroups.flatMap { g -> g.shown.mapNotNull { s.choice(g, it, s.model) }.map { m -> ref(m, visible(g.name) + m.device?.let { " on ${s.nameOf(it)}" }.orEmpty()) } })
     s.model?.let { put("model", ref(it, "")) }
     putAll("servers", set.servers.map { x ->
         buildJsonObject {

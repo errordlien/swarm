@@ -13,7 +13,23 @@ data class Provider(
     val name: String,
     /** Up to and including the version, like `http://localhost:11434/v1`. */
     val baseUrl: String,
-)
+    /** The person's devices that can get to it, if it's local to them, localhost being each one's own. Empty if any device can, and null if nobody has said. */
+    val on: List<String>? = null,
+    /** Ids of others that turned out to be this same one. Chats may still name them. */
+    val was: List<String> = emptyList(),
+) {
+    val local: Boolean get() = !on.isNullOrEmpty()
+
+    /** At localhost, without saying whose. It means nothing on any other device. */
+    internal val onlyHere: Boolean get() = !local && isThisDevice(baseUrl)
+}
+
+/** Models of one provider the person doesn't want to see: these, or with [all], every one except these. That also covers ones it adds later. */
+@Serializable
+data class HiddenModels(val all: Boolean = false, val names: Set<String> = emptySet()) {
+    operator fun contains(model: String) = (model in names) != all
+    fun with(model: String, hide: Boolean) = copy(names = if (hide != all) names + model else names - model)
+}
 
 @Serializable
 data class ModelRef(
@@ -369,6 +385,10 @@ data class Settings(
     val instructions: String = "",
     /** Models each provider listed last time, so the picker works offline. */
     val models: Map<String, List<String>> = emptyMap(),
+    /** What the pickers leave out, by provider. */
+    val hiddenModels: Map<String, HiddenModels> = emptyMap(),
+    /** What the person's other devices know this one as, once it has a name for that. */
+    val me: String? = null,
     val servers: List<ToolServer> = emptyList(),
     /** Offer to read web pages. */
     val webPages: Boolean = true,
@@ -457,4 +477,16 @@ data class Settings(
     val keysPrint: String? = null,
 ) {
     val linksItself: Boolean get() = autoLink != false
+
+    /** Providers this device can use itself. The others are in the account for the devices that can. */
+    val near: List<Provider> get() = providers.filter { !it.local || me in it.on!! }
+
+    /** One of [near], also by an id it had before. */
+    fun provider(id: String): Provider? = near.run { firstOrNull { it.id == id } ?: firstOrNull { id in it.was } }
+
+    /** The id that a provider goes by now. */
+    fun idNow(id: String): String = if (providers.any { it.id == id }) id else providers.firstOrNull { id in it.was }?.id ?: id
+
+    /** Whether the person hid [model]. What's picked already still works. */
+    fun hides(providerId: String, model: String): Boolean = hiddenModels[idNow(providerId)]?.contains(model) == true
 }

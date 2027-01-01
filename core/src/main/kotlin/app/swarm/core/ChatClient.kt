@@ -93,7 +93,8 @@ class ChatClient(
         val events = exchange<Pair<String, Boolean>>(request, missing = ::NoModelListException) { response, emit ->
             val root = parse(response.source(MAX_ANSWER).readUtf8())
             val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray ?: throw NoModelListException()
-            data.forEach { item -> (item as? JsonObject)?.let { model -> model.text("id")?.let { emit(it to makesPictures(it, model)) } } }
+            data.forEach { item -> (item as? JsonObject)?.let { model -> // Google puts that in front in its list, and takes names without it.
+                model.text("id")?.removePrefix("models/")?.let { emit(it to makesPictures(it, model)) } } }
         }.toList()
         return events.distinctBy { it.first }.sortedBy { it.first.lowercase() }
     }
