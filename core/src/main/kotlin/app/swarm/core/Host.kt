@@ -53,7 +53,7 @@ internal class Host(
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true)
+        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -100,7 +100,7 @@ internal class Host(
         mine(device, id)?.let { return follow(it, wire) }
         if (running.containsKey(id)) return wire.send(GONE)
         val settings = settings()
-        val provider = settings.providers.firstOrNull { it.id == ask.model.providerId }
+        val provider = settings.provider(ask.model.providerId)
             ?: return wire.send(Told.No("That model isn't set up on this device any more."))
         fun barred() = !trusted(device) && (ask.folder != null || ask.folders.any { it.id in settings().held })
         if (barred()) return wire.send(Told.No(NO_FOLDERS))

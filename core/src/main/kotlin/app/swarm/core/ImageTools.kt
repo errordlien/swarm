@@ -26,8 +26,8 @@ internal fun makesPictures(model: String, about: JsonObject): Boolean {
 class PictureModels(val known: List<String>, val others: List<String> = emptyList(), val problem: String? = null)
 
 /** The model that makes pictures: the one the person picked, or the only one there is, unless they turned it off. */
-fun Settings.pictureModel(): ModelRef? = imageModel?.takeIf { ref -> providers.any { it.id == ref.providerId } }
-    ?: if (noImages) null else providers.flatMap { p -> models[p.id].orEmpty().filter(::makesPictures).map { ModelRef(p.id, it) } }.singleOrNull()
+fun Settings.pictureModel(): ModelRef? = imageModel?.let { ref -> provider(ref.providerId)?.let { ref.copy(providerId = it.id) } }
+    ?: if (noImages) null else near.flatMap { p -> models[p.id].orEmpty().filter { makesPictures(it) && !hides(p.id, it) }.map { ModelRef(p.id, it) } }.singleOrNull()
 
 /** Each one costs money or minutes, and a model can get carried away. */
 private const val MOST = 10

@@ -26,7 +26,7 @@ internal fun withScheme(text: String): String? {
 }
 
 /** On this very device, so the address means something else on any other. */
-internal fun isThisDevice(url: String): Boolean {
+fun isThisDevice(url: String): Boolean {
     val host = url.toHttpUrlOrNull()?.host?.trim('[', ']')?.lowercase() ?: return false
     return host == "localhost" || host.endsWith(".localhost") || host == "::1" || host == "0.0.0.0" || host == "::" || Regex("127(\\.\\d+){3}").matches(host)
 }
@@ -52,16 +52,16 @@ fun isExposed(baseUrl: String): Boolean {
     return !url.isHttps && !isLocalHost(url.host)
 }
 
-/** It runs on this device or its network, and not in the cloud. */
-val Provider.home: Boolean get() = baseUrl.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true
+/** It runs on the person's own hardware, and not in the cloud. */
+val Provider.home: Boolean get() = local || baseUrl.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true
 
-data class ProviderPreset(val name: String, val baseUrl: String, val needsKey: Boolean, val hint: String)
+/** A cloud service that only needs the person's key. */
+data class ProviderPreset(val name: String, val baseUrl: String, val hint: String)
 
+/** The well-known ones. Anything else is a custom one, by its address. */
 val providerPresets = listOf(
-    ProviderPreset("Ollama", "http://localhost:11434/v1", false, "Models on this PC. From a phone, use the PC's address instead of localhost."),
-    ProviderPreset("LM Studio", "http://localhost:1234/v1", false, "Turn on the local server in LM Studio first."),
-    ProviderPreset("Mesh LLM", "http://localhost:9337/v1", false, "A running Mesh LLM node on this PC."),
-    ProviderPreset("OpenAI", "https://api.openai.com/v1", true, "Needs an API key. A ChatGPT plan doesn't include one."),
-    ProviderPreset("Claude", "https://api.anthropic.com/v1", true, "Needs an API key from the Claude Console. A Claude plan can't be used here."),
-    ProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", true, "One key for models from many companies."),
+    ProviderPreset("OpenAI", "https://api.openai.com/v1", "Needs an API key. A ChatGPT plan doesn't include one."),
+    ProviderPreset("Claude", "https://api.anthropic.com/v1", "Needs a Claude Console API key. A Claude plan won't work here."),
+    ProviderPreset("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "Needs an API key from Google AI Studio."),
+    ProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", "One key for models from many companies."),
 )

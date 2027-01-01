@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Models another device can run, by the provider they're set up under there. */
 @Serializable
-data class Offer(val providerId: String, val name: String, val models: List<String>, /** It runs on that device or its network. Null from an older Swarm, which doesn't say. */ val home: Boolean? = null)
+data class Offer(val providerId: String, val name: String, val models: List<String>, /** It runs on that device or its network. Null from an older Swarm, which doesn't say. */ val home: Boolean? = null, /** At localhost there, so the same one on another device has other models, even of the same name. */ val own: Boolean = false)
 
 /** Another of the person's devices. */
 @Serializable
@@ -83,7 +83,7 @@ data class DeviceChoice(val chats: Boolean, val folderAccess: Boolean, val auto:
 internal sealed interface Ask {
     /** Link up, with the secret from the other device's code. */
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
-    @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false) : Ask
+    @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false, /** What this device can run. Null from an older Swarm. */ val offers: List<Offer>? = null) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
     @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false) : Ask
     @Serializable data class Follow(val messageId: String) : Ask

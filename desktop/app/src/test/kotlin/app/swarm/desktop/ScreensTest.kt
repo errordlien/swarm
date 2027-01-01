@@ -480,6 +480,20 @@ class ScreensTest {
         draw("image-model-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ImageModelDialog(SwarmState(settings = settings), swarm) {} } }
     }
 
+    @Test fun `draws the model list`() {
+        val models = listOf("gpt-5.5", "gpt-5.5-mini", "gpt-image-2.5", "text-embedding-4", "whisper-3")
+        val cloud = Provider("1", "OpenAI", "https://api.openai.com/v1")
+        val home = Provider("2", "Ollama", "http://localhost:11434/v1", on = listOf("me", "pc"))
+        val settings = Settings(listOf(cloud, home), me = "me", models = mapOf("1" to models, "2" to listOf("qwen3:14b")), hiddenModels = mapOf("1" to app.swarm.core.HiddenModels(names = setOf("text-embedding-4", "whisper-3"))), known = listOf(app.swarm.core.DeviceCard("pc", "HOME-PC", ""), app.swarm.core.DeviceCard("lap", "Laptop", "")))
+        val state = SwarmState(loaded = true, settings = settings, withKey = setOf("1"), sync = app.swarm.core.SyncStatus(app.swarm.core.SettingsLock.OPEN))
+        var swarm: SwarmController? = null
+        fun page(name: String, width: Int, height: Int, dark: Boolean, content: @Composable () -> Unit) = draw(name, width, height, dark, open = null, before = { swarm = it }, content = content)
+        page("models-phone", 400, 860, dark = false) { app.swarm.ui.SettingsScreen(state, swarm!!, DesktopPlatform(), SettingsPage.MODELS, {}, {}) }
+        page("models-add", 400, 860, dark = false) { app.swarm.ui.ProviderDialog(null, state.copy(settings = settings.copy(providers = listOf(home))), swarm!!) {} }
+        page("models-local", 1100, 800, dark = true) { app.swarm.ui.ProviderDialog(home, state, swarm!!) {} }
+        page("models-hide", 400, 860, dark = false) { app.swarm.ui.ShownModels(cloud, state, swarm!!) {} }
+    }
+
     @Test fun `draws importing memories`() {
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         draw("import-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform()) {} } }

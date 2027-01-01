@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -32,14 +29,14 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,14 +45,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,19 +58,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.swarm.core.ChatException
-import app.swarm.core.NoModelListException
-import app.swarm.core.Provider
+import app.swarm.core.SettingsLock
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
-import app.swarm.core.isExposed
-import app.swarm.core.normaliseBaseUrl
-import app.swarm.core.providerPresets
-import kotlinx.coroutines.launch
+import app.swarm.core.home
 
 /** The parts of Settings, in the order they're listed. */
 enum class SettingsPage(val title: String, val about: String, val icon: ImageVector) {
@@ -206,25 +194,30 @@ private fun Entry(icon: ImageVector, name: String, about: String, address: Strin
 
 @Composable
 private fun ModelsPage(state: SwarmState, swarm: SwarmController) {
-    var editing by remember { mutableStateOf<Provider?>(null) }
+    var editing by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
-    if (state.settings.providers.isNotEmpty()) Panel {
-        state.settings.providers.forEachIndexed { i, provider ->
-            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            val count = state.settings.models[provider.id].orEmpty().size
-            Entry(Icons.Outlined.Storage, provider.name, "$count ${if (count == 1) "model" else "models"}" + if (provider.id in state.withKey) ", key saved" else "", provider.baseUrl, { editing = provider }) {
+    val settings = state.settings
+    if (settings.providers.isNotEmpty()) Panel {
+        settings.providers.forEachIndexed { i, provider ->
+            if (i > 0) Line()
+            Entry(if (provider.home) Icons.Outlined.Computer else Icons.Outlined.Cloud, provider.name, providerLine(state, provider), provider.baseUrl.takeIf { preset(provider) == null }, { editing = provider.id }) {
                 Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
-    FilledTonalButton({ adding = true }) { Text("Add a provider") }
+    if (settings.providers.isNotEmpty()) Text(
+        if (state.sync.lock == SettingsLock.OPEN) "This list is the same on all your devices. Press one to change it or hide models." else "Press one to change it or hide models. To have the same list on all your devices, sign in with Matrix under Account and sync, and verify this one.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    FilledTonalButton({ adding = true }) { Text("Add models") }
     Text("Pictures", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
     Panel { Box(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) { ImageModelRow(state, swarm) } }
     Text("Threads", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
     Text("In a project, the coordinator splits big jobs into threads that work side by side.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     ThreadLimit(state, swarm)
-    if (adding) ProviderDialog(null, false, swarm) { adding = false }
-    editing?.let { ProviderDialog(it, it.id in state.withKey, swarm) { editing = null } }
+    if (adding) ProviderDialog(null, state, swarm) { adding = false }
+    // Gone once it's removed, here or on another device.
+    editing?.let { id -> settings.providers.firstOrNull { it.id == id } }?.let { ProviderDialog(it, state, swarm) { editing = null } }
 }
 
 @Composable
@@ -338,64 +331,5 @@ private fun RowScope.Sample(dark: Boolean) {
         Box(Modifier.fillMaxWidth(0.6f).height(5.dp).clip(shape).background(line))
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(line).padding(2.dp), horizontalArrangement = Arrangement.End) { Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(Look.honey)) }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ProviderDialog(existing: Provider?, hasKey: Boolean, swarm: SwarmController, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var address by remember { mutableStateOf(existing?.baseUrl.orEmpty()) }
-    var key by remember { mutableStateOf("") }
-    var hint by remember { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var unlisted by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
-    val url = normaliseBaseUrl(address)
-    fun save() {
-        checking = true
-        problem = null
-        scope.launch {
-            try {
-                val provider = Provider(existing?.id ?: app.swarm.core.newId(), name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }, url!!)
-                swarm.saveProvider(provider, key.ifBlank { null }, unlisted)
-                onClose()
-            } catch (e: ChatException) {
-                problem = e.message
-                unlisted = e is NoModelListException
-            } finally {
-                checking = false
-            }
-        }
-    }
-    Popup(
-        if (existing == null) "Add a provider" else existing.name, onClose, if (checking) "Checking…" else if (unlisted) "Save anyway" else "Check and save", !checking && url != null, ::save, "Cancel",
-        stray = address == existing?.baseUrl.orEmpty() && key.isEmpty(),
-    ) {
-        if (existing == null) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                providerPresets.forEach { preset ->
-                    AssistChip({ name = preset.name; address = preset.baseUrl; unlisted = false; hint = preset.hint; problem = null }, { Text(preset.name) })
-                }
-            }
-        }
-        hint?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-        OutlinedTextField(
-            address, { address = it; unlisted = false }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
-            placeholder = { Text("192.168.1.20:11434") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-        )
-        if (url == null && address.isNotBlank()) Text("Type an address like 192.168.1.20:11434 or https://example.com/v1, with no key or question mark in it.", style = MaterialTheme.typography.bodyMedium)
-        val sameAddress = url == existing?.baseUrl
-        OutlinedTextField(
-            key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text(if (hasKey && sameAddress) "API key (saved, type to replace)" else "API key (if it needs one)") },
-            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-        )
-        if (hasKey && !sameAddress) Text("The address changed, so the saved key won't be used. Enter it again if this address needs one.", style = MaterialTheme.typography.bodyMedium)
-        if (url != null && isExposed(url)) Text("This address isn't encrypted. Your chats and key could be read on the way. Use https if you can.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        if (existing != null) TextButton({ swarm.removeProvider(existing.id); onClose() }) { Text("Remove provider", color = MaterialTheme.colorScheme.error) }
     }
 }

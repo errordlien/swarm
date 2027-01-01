@@ -5,8 +5,12 @@ class ModelGroup(
     val name: String,
     /** By device, with null for this one, which comes first. */
     internal val offers: Map<String?, Offer>,
+    private val hides: (Offer, String) -> Boolean = { _, _ -> false },
 ) {
     val models: List<String> by lazy { offers.values.flatMap { it.models }.distinct() }
+
+    /** [models] without the ones the person hid. */
+    val shown: List<String> by lazy { models.filter { model -> offers.values.none { hides(it, model) } } }
 
     val devices: List<String?> get() = offers.keys.toList()
 
@@ -21,18 +25,21 @@ class ModelGroup(
 
 /** Everything there is to pick from. A provider on several devices is one group, by its id if settings were synced, or else its name. */
 val SwarmState.modelGroups: List<ModelGroup> get() {
-    val all = settings.providers.map { null to Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) } + settings.devices.flatMap { d -> d.offers.map { d.id to it } }
+    val all = settings.offers.map { null to it } + settings.devices.flatMap { d -> d.offers.map { d.id to it } }
     val groups = mutableListOf<LinkedHashMap<String?, Offer>>()
     all.forEach { (device, offer) ->
         // Two of the same name on one device are different things.
         val free = groups.filter { device !in it }
-        val group = free.firstOrNull { g -> g.values.any { it.providerId == offer.providerId } }
+        val group = free.firstOrNull { g -> g.values.any { settings.idNow(it.providerId) == settings.idNow(offer.providerId) } }
             ?: free.firstOrNull { g -> g.values.any { it.name.trim().equals(offer.name.trim(), ignoreCase = true) } }
             ?: LinkedHashMap<String?, Offer>().also(groups::add)
         group[device] = offer
     }
-    return groups.map { ModelGroup(it.values.first().name, it) }
+    return groups.map { ModelGroup(it.values.first().name, it) { offer, model -> settings.hides(offer.providerId, model) } }
 }
+
+/** What this device can run, as it tells the others. */
+internal val Settings.offers: List<Offer> get() = near.map { Offer(it.id, it.name, models[it.id].orEmpty(), it.home, isThisDevice(it.baseUrl)) }
 
 /** Where to run a model that's in [places]: on [wanted] if it's there, or else on this device, or one that answers. */
 fun SwarmState.placeFor(places: List<String?>, wanted: String?): String? = when {
@@ -41,11 +48,13 @@ fun SwarmState.placeFor(places: List<String?>, wanted: String?): String? = when 
     else -> places.firstOrNull { reached[it] != false } ?: places.first()
 }
 
+private fun SwarmState.same(one: String, other: String) = one == other || settings.idNow(one) == settings.idNow(other)
+
 /** The models [ref] is one of. If its device isn't linked any more, the same provider somewhere else will do. */
 private fun SwarmState.groupOf(ref: ModelRef): Pair<ModelGroup, Offer>? {
     val groups = modelGroups
     groups.firstOrNull { it.has(ref) }?.let { return it to it.offers.getValue(ref.device) }
-    return groups.firstNotNullOfOrNull { g -> g.offers.values.firstOrNull { it.providerId == ref.providerId }?.let { g to it } }
+    return groups.firstNotNullOfOrNull { g -> (g.offers[ref.device]?.takeIf { same(it.providerId, ref.providerId) } ?: g.offers.values.firstOrNull { same(it.providerId, ref.providerId) })?.let { g to it } }
 }
 
 /**
@@ -58,8 +67,10 @@ internal fun SwarmState.automatic(ref: ModelRef): ModelRef? {
     val (group, was) = groupOf(ref) ?: return null
     // An older Swarm doesn't say, and then it's taken to be at home.
     val cloud = was.home == false
+    // Each machine's localhost is its own, though they may share a place in the list.
+    val stays = was.own && group.offers[ref.device] === was
     val places = group.offers.filter { (device, offer) ->
-        (device == ref.device && offer === was) || if (offer.providerId == was.providerId) cloud || ref.model in offer.models
+        if (stays) offer === was else (device == ref.device && offer === was) || if (same(offer.providerId, was.providerId)) cloud || ref.model in offer.models
         // Set up by hand on both, so only the name says that they're the same.
         else cloud && offer.home == false && ref.model in offer.models
     }
@@ -80,7 +91,7 @@ internal fun SwarmState.automatic(ref: ModelRef): ModelRef? {
 /** [ref] on this one [device], or null if it isn't there. */
 private fun SwarmState.only(ref: ModelRef, device: String?): ModelRef? {
     val (group, was) = groupOf(ref) ?: return null
-    return group.on(device, ref.model)?.takeIf { it.providerId == was.providerId || ref.model in group.offers.getValue(device).models }
+    return group.on(device, ref.model)?.takeIf { same(it.providerId, was.providerId) || ref.model in group.offers.getValue(device).models }
 }
 
 /** [ref] on the device it's [tied] to, or where it's best run if it isn't, or null if it can't be. */
@@ -96,6 +107,9 @@ fun SwarmState.modelOf(chat: Conversation): ModelRef? = usable(chat.model, chat.
 fun SwarmState.nameOf(device: String): String =
     if (device == HERE) "this device" else (settings.devices.firstOrNull { it.id == device }?.name ?: settings.known.firstOrNull { it.id == device }?.name)?.let(::visible) ?: "a device that isn't linked"
 
+/** The devices a local model was set up for. */
+private fun SwarmState.elsewhere(ref: ModelRef): List<String>? = settings.providers.firstOrNull { it.id == settings.idNow(ref.providerId) }?.on
+
 /** Why [ref] can't be run now, or null if nothing's known to be in the way. */
 fun SwarmState.obstacle(ref: ModelRef?, tied: String?): String? {
     if (ref == null) return null
@@ -103,6 +117,7 @@ fun SwarmState.obstacle(ref: ModelRef?, tied: String?): String? {
     return when {
         model == null && tied != null && tied != HERE && settings.devices.none { it.id == tied } -> "This chat only runs on ${nameOf(tied)}${if (settings.known.any { it.id == tied }) ", which isn't linked to this device now" else " to this one any more"}. Link it, or pick another place under Runs on."
         model == null && tied != null -> "${ref.model} isn't on ${nameOf(tied)}, the only place this chat runs. Pick another model, or another place under Runs on."
+        model == null && !elsewhere(ref).isNullOrEmpty() -> "${ref.model} only runs on ${elsewhere(ref)!!.joinToString(" or ") { nameOf(it) }}, and Swarm hasn't heard from there yet. Open Swarm on it, or pick another model."
         model == null -> "${ref.model} isn't set up on any device this one can use. Pick another model."
         model.device != null && reached[model.device] == false -> "${nameOf(model.device)} isn't answering, and ${ref.model} runs there. Open Swarm on it, or pick another model."
         model.device == null && nearby[model.providerId] == false -> "The server ${ref.model} runs on isn't answering. Start it, or pick another model."

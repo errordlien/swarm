@@ -745,9 +745,11 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
             val typed = query.trim()
             groups.forEachIndexed { i, group ->
-                val models = group.models.filter { it.contains(typed, ignoreCase = true) }
+                val models = group.shown.filter { it.contains(typed, ignoreCase = true) }
                 // Some providers don't list everything they serve.
                 val rows = if (typed.isNotEmpty() && group.models.none { it.equals(typed, ignoreCase = true) }) models + typed else models
+                // All of it is hidden, and it isn't what's being looked for.
+                if (rows.isEmpty() && group.models.isNotEmpty()) return@forEachIndexed
                 item(key = "group $i") { Text(group.name, Modifier.padding(start = 12.dp, top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = quiet) }
                 items(rows, key = { "$i/$it" }) { model ->
                     val listed = model in group.models
@@ -769,6 +771,8 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
                     }
                 }
             }
+            val hidden = groups.sumOf { g -> g.models.count { it !in g.shown && it.contains(typed, ignoreCase = true) } }
+            if (hidden > 0) item(key = "hidden") { Text("$hidden hidden. Change that in Settings, under Models.", Modifier.padding(12.dp), style = small, color = quiet) }
         }
     }
 }
