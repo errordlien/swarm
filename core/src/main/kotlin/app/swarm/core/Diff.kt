@@ -134,6 +134,8 @@ fun fileChange(call: ToolCall): List<DiffRow>? {
         "edit_file" -> compare(arguments.text("old_text") ?: return null, arguments.text("new_text") ?: return null)
             // It's a piece from somewhere in the file, so its lines have no numbers.
             .map { it.copy(left = null, right = null) }
+        "update_project_doc" -> if (!arguments.text("old_text").isNullOrEmpty()) compare(arguments.text("old_text")!!, arguments.text("new_text").orEmpty()).map { it.copy(left = null, right = null) }
+            else compare(call.before ?: return null, arguments.text("content") ?: return null)
         "write_file" -> compare(call.before ?: return null, arguments.text("content") ?: return null)
         else -> null
     }?.takeIf { rows -> rows.any { it.skipped == 0 } }

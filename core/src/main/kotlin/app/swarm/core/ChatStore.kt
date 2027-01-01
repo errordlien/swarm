@@ -69,6 +69,10 @@ private fun replaceContents(file: File, bytes: ByteArray) {
 class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) {
     private val chats = File(dir, "chats").apply { mkdirs() }
     private val files = File(dir, "files").apply { mkdirs() }
+    /** Texts of projects' documents, in `<project>/docs/<SHA-256>.md`. What they're called is in the settings, as a name here would be there for anyone to read. */
+    private val projects = File(dir, "projects")
+    /** Which project's document the file with this id is, if it is one. */
+    @Volatile internal var docOf: (String) -> String? = { null }
     /** For what the Matrix library keeps. */
     internal val matrix = File(dir, "matrix")
     private val settingsFile = File(dir, "settings.json")
@@ -113,7 +117,7 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
     @Synchronized
     fun addFile(name: String, mime: String, bytes: ByteArray, kind: AttachmentKind): Attachment {
         val id = hash(bytes)
-        if (!hasFile(id)) save(File(files, id), bytes)
+        if (!hasFile(id)) save(placeFor(id), bytes)
         return Attachment(id, name, mime, bytes.size.toLong(), kind)
     }
 
@@ -121,27 +125,45 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
     @Synchronized
     fun putFile(id: String, bytes: ByteArray): Boolean {
         if (hash(bytes) != id) return false
-        if (!hasFile(id)) save(File(files, id), bytes)
+        if (!hasFile(id)) save(placeFor(id), bytes)
         return true
     }
+
+    /** Keeps the text of a document, and returns its id. */
+    @Synchronized
+    internal fun addDoc(projectId: String, bytes: ByteArray): String {
+        val id = hash(bytes)
+        if (!hasFile(id)) save(docFile(projectId, id), bytes)
+        return id
+    }
+
+    private fun docFile(projectId: String, id: String) = File(projects, "${plainId(projectId)}/docs/$id$DOC")
+    private fun placeFor(id: String) = docOf(id)?.let { docFile(it, id) } ?: File(files, id)
+    private fun docFolders(): List<File> = projects.listFiles().orEmpty().map { File(it, "docs") }
+    private fun docFiles(): List<File> = docFolders().flatMap { it.listFiles().orEmpty().toList() }
+    private fun fileFor(id: String): File? = if (!HASH.matches(id)) null else File(files, id).takeIf { it.isFile } ?: docFolders().map { File(it, id + DOC) }.firstOrNull { it.isFile }
+    private fun inFiles(file: File) = file.parentFile == files || file.parentFile.name == "docs"
 
     @Synchronized
     internal fun loadVault(): VaultMemory = runCatching { json.decodeFromString(VaultMemory.serializer(), bytes(vaultFile)!!.decodeToString()) }.getOrElse { VaultMemory() }
 
     internal fun saveVault(memory: VaultMemory) = save(vaultFile, json.encodeToString(VaultMemory.serializer(), memory).encodeToByteArray())
 
-    fun hasFile(id: String): Boolean = HASH.matches(id) && File(files, id).let { it.isFile && !isShut(it) }
+    fun hasFile(id: String): Boolean = fileFor(id)?.let { !isShut(it) } ?: false
 
     /** Null when the file is gone, or its key is. */
     // Windows can't swap a file that's being read, so this waits for [lockOld].
     @Synchronized
-    fun readFile(id: String): ByteArray? = File(files, id).takeIf { HASH.matches(id) && it.isFile }?.let(::bytes)
+    fun readFile(id: String): ByteArray? = fileFor(id)?.let(::bytes)
 
     /** Deletes attached files that no chat uses any more, unless a chat that's been set aside might. */
     @Synchronized
     fun pruneFiles(used: Set<String>) {
         if (unreadable > 0 || (dir.listFiles().orEmpty().toList() + chats.listFiles().orEmpty()).any { ASIDE in it.name && it.name != "keys.bin$ASIDE" }) return
         files.listFiles().orEmpty().filter { it.name !in used }.forEach { it.delete() }
+        docFiles().filter { it.name.removeSuffix(DOC) !in used }.forEach { it.delete() }
+        // Only goes if it's empty.
+        docFolders().forEach { if (it.delete()) it.parentFile.delete() }
     }
 
     /** Encrypts what was saved before Swarm did that. Can be cut short at any point, and carries on the next time. */
@@ -149,7 +171,7 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
         val lock = lock?.takeIf { it.works } ?: return
         // The folder can hold things that aren't this class's, like the keys.
         val here = dir.listFiles().orEmpty().filter { it.name.startsWith(settingsFile.name) || it.name.startsWith(vaultFile.name) }
-        for (file in here + chats.listFiles().orEmpty() + files.listFiles().orEmpty()) synchronized(this) {
+        for (file in here + chats.listFiles().orEmpty() + files.listFiles().orEmpty() + docFiles()) synchronized(this) {
             runCatching {
                 // Left by a crash halfway through saving. The file it was for is still there.
                 if (file.name.endsWith(".tmp")) { file.delete(); return@runCatching }
@@ -162,7 +184,7 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
     }
 
     /** What a file is called when it's encrypted. The same after it's been set aside. */
-    private fun label(file: File) = (if (file.parentFile == dir) "" else file.parentFile.name + "/") + file.name.substringBefore(ASIDE)
+    private fun label(file: File) = file.parentFile.relativeTo(dir).invariantSeparatorsPath.let { if (it.isEmpty()) "" else "$it/" } + file.name.substringBefore(ASIDE)
 
     private fun isShut(file: File): Boolean = runCatching { DiskLock.head(file) }.getOrNull()?.let { lock?.isShut(it) ?: DiskLock.isClosed(it) } ?: false
 
@@ -172,7 +194,8 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
     @Synchronized
     private fun save(file: File, plain: ByteArray) {
         // It may open again one day. An attached file is the same thing either way.
-        if (file.parentFile != files && file.isFile && isShut(file)) setAside(file)
+        if (!inFiles(file) && file.isFile && isShut(file)) setAside(file)
+        file.parentFile.mkdirs()
         replaceContents(file, lock?.close(label(file), plain) ?: plain)
     }
 
@@ -211,6 +234,7 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
 
     companion object {
         private const val ASIDE = ".unreadable"
+        private const val DOC = ".md"
         private val HASH = Regex("[0-9a-f]{64}")
 
         /** Copies everything a store keeps in [from] to [to], where it's encrypted with new keys that [new] keeps. */
@@ -219,9 +243,10 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
             val there = ChatStore(to, new)
             check(there.lock?.works == true) { "There's nowhere to keep the new keys." }
             val top = from.listFiles().orEmpty().filter { it.name.startsWith(here.settingsFile.name) || it.name.startsWith(here.vaultFile.name) }
-            for (file in top + here.chats.listFiles().orEmpty() + here.files.listFiles().orEmpty()) {
+            for (file in top + here.chats.listFiles().orEmpty() + here.files.listFiles().orEmpty() + here.docFiles()) {
                 if (!file.isFile || file.name.endsWith(".tmp")) continue
-                val target = File(if (file.parentFile == from) to else File(to, file.parentFile.name), file.name)
+                val target = File(to, file.relativeTo(from).path)
+                target.parentFile.mkdirs()
                 // What can't be opened any more stays as it is.
                 val plain = here.bytes(file)
                 replaceContents(target, if (plain == null) file.readBytes() else there.lock!!.close(there.label(target), plain))

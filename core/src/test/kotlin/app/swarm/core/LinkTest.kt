@@ -416,6 +416,31 @@ class LinkTest {
         assertEquals(1, pc.swarm.state.value.list.size)
     }
 
+    @Test fun `shares a project's documents, also when the other device writes the reply`() = runBlocking {
+        val (phone, pc) = pair()
+        val project = Project(name = "Garden")
+        phone.swarm.saveProject(project)
+        phone.swarm.saveDoc(project.id, "beds.md", "Bed one: tomatoes\n", new = true)
+        phone.until { s -> s.settings.devices.single().docs }
+        fun uses(name: String, args: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"$name\",\"arguments\":${kotlinx.serialization.json.JsonPrimitive(args)}}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+        phone.swarm.openProject(project.id)
+        model.enqueue(uses("update_project_doc", """{"name":"beds.md","old_text":"tomatoes","new_text":"beans"}"""))
+        model.enqueue(uses("read_project_doc", """{"name":"beds.md"}"""))
+        model.enqueue(uses("create_project_doc", """{"name":"soil.md","content":"Acidic"}"""))
+        model.enqueue(sse("done"))
+        phone.swarm.send("Beans it is")
+        val reply = phone.settled()
+        assertEquals("done", reply.text)
+        // It reads what it just changed, though the PC isn't the one that keeps it.
+        assertEquals(listOf("Updated beds.md.", "Bed one: beans\n", "Created soil.md."), reply.steps.flatMap { it.calls }.map { it.result })
+        val docs = phone.swarm.state.value.project(project.id)!!.documents
+        assertEquals(listOf("beds.md", "soil.md"), docs.map { it.name })
+        assertEquals(1, docs.first().past.size)
+        pc.until { s -> s.project(project.id)?.documents == docs }
+        withTimeout(15_000) { for (doc in docs) while (pc.swarm.file(doc.file) == null) delay(50) }
+        assertEquals("Bed one: beans\n", pc.swarm.file(docs.first().file)!!.decodeToString())
+    }
+
     @Test fun `coordinates from the phone, with all the work on the PC`() = runBlocking {
         val (phone, pc) = pair()
         val project = Project(name = "Garden")

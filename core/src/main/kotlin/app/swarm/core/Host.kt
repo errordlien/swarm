@@ -53,7 +53,7 @@ internal class Host(
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -107,7 +107,8 @@ internal class Host(
         if (ask.folder != null && ask.folder !in settings.sharedFolders) {
             return wire.send(Told.No("Linked devices aren't allowed to work in ${ask.folder}."))
         }
-        val files = ask.history.flatMap { it.files }.distinctBy { it.id }
+        val docs = ask.docs.flatMap { h -> h.docs.filter { it.file !in h.missing } }.map { Attachment(it.file, it.name, "text/markdown", it.size, AttachmentKind.TEXT) }
+        val files = (ask.history.flatMap { it.files } + docs).distinctBy { it.id }
         val missing = files.filter { store.readFile(it.id) == null }
         wire.send(Told.Need(missing.map { it.id }))
         missing.forEach { file ->
@@ -117,7 +118,8 @@ internal class Host(
         // It mustn't reach through this device what others only let this one use. Its own way there still works.
         val linked = if (trusted(device)) ask.folders else ask.folders.map { f -> f.copy(on = f.on.filterKeys { it == device }) }
         val now = MutableStateFlow(ask.blank)
-        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device))
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device),
+            docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {
                 // Only the person who asked can stop it without anyone wondering why.

@@ -252,6 +252,7 @@ class SwarmController(
             return true
         }
     }
+    init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
@@ -291,7 +292,7 @@ class SwarmController(
                 runCatching { secrets.read()?.let { Json.decodeFromString(KEYS, it) } }
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
-                runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet()) }
+                runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet() + settings.projects.flatMap { p -> p.docs.flatMap { it.files } }) }
                 mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
@@ -932,7 +933,7 @@ class SwarmController(
         val blank = Message(parentId = question.id, role = Role.ASSISTANT, text = "", model = model, createdAt = now() + 1, state = MessageState.STREAMING)
         val told = listOf(instructions(s.settings.instructions, null, text), aside).joinToString("\n\n")
         var last = blank
-        engine.reply(Work(grants, null, blank, provider, keys[provider.id], model, listOf(question), told, alone = alone), checkpoint = {}) { last = it; onChange(it) }
+        engine.reply(Work(grants, null, blank, provider, keys[provider.id], model, listOf(question), told, alone = alone, docs = shelves(null).map(::shelf), docsOnlyRead = true), checkpoint = {}) { last = it; onChange(it) }
         return last
     }
 
@@ -978,6 +979,7 @@ class SwarmController(
         val project = state.value.project(started.projectId)
         val team = state.value.team(started)
         val linked = project?.links.orEmpty()
+        val shelves = shelves(project)
         suspend fun prepare(): String? = try {
             state.value.settings.devices.firstOrNull { it.id == model.device && !it.projectFolders }?.takeIf { linked.isNotEmpty() }?.let {
                 throw ChatException("${it.name} needs the newest Swarm to use this project's linked folders. Update it, open it, then try again.")
@@ -996,11 +998,11 @@ class SwarmController(
             null
         }
         if (model.device != null) {
-            start(started.id, reply) { prepare()?.let { links.follow(started.id, reply, handover(started.copy(folder = folder), model, it, reply, history, team, alone = turn?.alone != null)) } }
+            start(started.id, reply) { prepare()?.let { links.follow(started.id, reply, handover(started.copy(folder = folder), model, it, reply, history, team, alone = turn?.alone != null).copy(docs = handed(model.device, shelves), docsOnlyRead = turn?.alone != null)) } }
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, history, "", if (turn?.alone != null) null else state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, team = team, folders = folders.mounts(linked), shelf = project?.files.orEmpty())
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, history, "", if (turn?.alone != null) null else state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, team = team, folders = folders.mounts(linked), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null)
         start(started.id, reply) { prepare()?.let { engine.reply(work.copy(instructions = it), { save(started.id) }) { show(started.id, it) } } }
         return true
     }
@@ -1010,16 +1012,19 @@ class SwarmController(
         val message = if (closing && latest.model?.device == null && latest.state == MessageState.STOPPED && latest.notice == STOPPED) latest.copy(notice = CLOSED) else latest
         var noted = false
         var acts = emptyList<TeamChange>()
+        var wrote = 0
         var reported = false
         mutable.update { s ->
             noted = false
             acts = emptyList()
+            wrote = -1
             reported = false
             val chat = s.chats[chatId] ?: return@update s
             val before = chat.messages.firstOrNull { it.id == message.id } ?: return@update s
             // Each change once, so a note the person deletes meanwhile stays deleted.
             val changes = if (s.settings.memory) message.noteChanges().drop(before.noteChanges().size) else emptyList()
             noted = changes.isNotEmpty()
+            wrote = before.docCalls().size
             var next = s.copy(chats = s.chats + (chatId to chat.replace(message)), settings = if (noted) s.settings.noting(changes) else s.settings)
             if (chat.isCoordinator && s.onTeam(chat)) {
                 acts = message.teamChanges().drop(before.teamChanges().size)
@@ -1029,6 +1034,8 @@ class SwarmController(
             reported = message.state != MessageState.STREAMING && message.id in s.settings.awaited && !closing
             if (reported) next.reporting(message) else next
         }
+        // Before the reply goes on, so it reads what it just wrote.
+        if (wrote >= 0) message.docChanges(wrote).ifEmpty { null }?.let { writeDocs(chatId, message.id, it) }
         if (acts.isNotEmpty()) {
             acts.forEach { act ->
                 if (act is TeamChange.Channel && act.made) scope.launch { keep(coordinatorOf(act.idea.id)) }
@@ -1041,6 +1048,98 @@ class SwarmController(
         if (message.state == MessageState.FAILED && message.model?.device == null) links.lookAround()
         // Whatever finished may leave room for something that waits.
         if (acts.isNotEmpty() || message.state != MessageState.STREAMING) pump()
+    }
+
+    // Projects' documents
+
+    private val docLock = Any()
+
+    /** The projects whose documents a chat in [project] can use, by what they're called to the model. The assistant on a server isn't in any, and has them all. */
+    private fun shelves(project: Project?): List<Pair<String, String>> = when {
+        project != null -> if (project.isChannel) emptyList() else listOf(project.name to project.id)
+        watchKeeper != null -> state.value.projects.byLabel().map { it.key to it.value.id }
+        else -> emptyList()
+    }
+
+    private fun shelf(of: Pair<String, String>) = DocShelf(of.first, { state.value.project(of.second)?.documents.orEmpty() }, ::file, live = true)
+
+    /** What a linked device needs of these projects' documents to write a reply. Nothing if its Swarm is too old. */
+    private suspend fun handed(device: String, shelves: List<Pair<String, String>>): List<HandedDocs> {
+        if (state.value.settings.devices.none { it.id == device && it.docs }) return emptyList()
+        return shelves.map { (name, id) ->
+            val docs = state.value.project(id)?.documents.orEmpty()
+            HandedDocs(name, docs.map { it.copy(past = emptyList()) }, docs.map { it.file }.filter { file(it) == null }.toSet())
+        }
+    }
+
+    /** Keeps what a reply wrote in its project's documents. */
+    private fun writeDocs(chatId: String, by: String, changes: List<DocChange>) {
+        val chat = state.value.chats[chatId] ?: return
+        for (change in changes) try {
+            val s = state.value
+            val project = s.project(chat.projectId) ?: s.projects.byLabel().let { all -> all.entries.firstOrNull { it.key.equals(change.project, ignoreCase = true) }?.value ?: all.values.singleOrNull() } ?: continue
+            write(project.id, change.name, by) { changed(it, change) }
+        } catch (e: ChatException) {
+            // It fitted when it was written, so another device or chat was faster.
+            alert("A change to ${change.name} wasn't kept. ${e.message}")
+        }
+    }
+
+    /** Gives a document the text that [edit] makes of what it says now. */
+    private fun write(projectId: String, name: String, by: String, edit: (String?) -> String) {
+        synchronized(docLock) {
+            val project = state.value.project(projectId) ?: throw ChatException("That project was deleted.")
+            val doc = project.document(name)
+            if (doc == null && project.documents.size >= ProjectDoc.MOST) throw ChatException("A project can have ${ProjectDoc.MOST} documents at most.")
+            try {
+                val text = edit(doc?.let { store.readFile(it.file)?.decodeToString() ?: throw ChatException("Its text hasn't reached this device yet.") }).encodeToByteArray()
+                val file = store.addDoc(projectId, text)
+                mutable.update { s -> s.withProject(projectId) { it.writing(name, file, text.size.toLong(), by, now()) } }
+            } catch (e: IOException) {
+                throw e as? ChatException ?: ChatException("Couldn't save $name on this device. Is it full?", e)
+            }
+        }
+        saveSettings()
+        links.changed()
+    }
+
+    /**
+     * Saves a document the person wrote. With [new] it can't be there yet.
+     * Throws a [ChatException] if it can't be saved. What it said before stays
+     * as an earlier version.
+     */
+    suspend fun saveDoc(projectId: String, name: String, text: String, new: Boolean = false): String {
+        val clean = ProjectDoc.nameFor(name) ?: throw ChatException("Use letters, numbers, spaces and -_.() in the name, up to 80 of them.")
+        val change = text.replace("\r\n", "\n").let { if (new) DocChange.Create(null, clean, it) else DocChange.Replace(null, clean, it) }
+        if (new && state.value.project(projectId)?.document(clean) != null) throw ChatException("There's a document called $clean already.")
+        if (text.isBlank()) throw ChatException("Write something first.")
+        withContext(Dispatchers.IO) { if (new) write(projectId, clean, "") { changed(it, change) } else replace(projectId, clean, changed(null, change)) }
+        return clean
+    }
+
+    /** The old text needn't be here for that. */
+    private fun replace(projectId: String, name: String, text: String) {
+        synchronized(docLock) {
+            val bytes = text.encodeToByteArray()
+            if (state.value.project(projectId)?.document(name) == null) throw ChatException("$name was deleted.")
+            val file = try { store.addDoc(projectId, bytes) } catch (e: IOException) { throw ChatException("Couldn't save $name on this device. Is it full?", e) }
+            mutable.update { s -> s.withProject(projectId) { it.writing(name, file, bytes.size.toLong(), "", now()) } }
+        }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Has a document say again what it said in [version]. */
+    fun restoreDoc(projectId: String, name: String, version: DocVersion) {
+        synchronized(docLock) { mutable.update { s -> s.withProject(projectId) { p -> if (p.document(name) == null) p else p.writing(name, version.file, version.size, "", now()) } } }
+        saveSettings()
+        links.changed()
+    }
+
+    fun deleteDoc(projectId: String, name: String) {
+        synchronized(docLock) { mutable.update { s -> s.withProject(projectId) { it.withoutDoc(name, now()) } } }
+        saveSettings()
+        links.changed()
     }
 
     // Channels and watches
@@ -1651,7 +1750,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -1709,7 +1808,7 @@ class SwarmController(
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox) }
                 sendStops()
                 sync(id)
             }
@@ -1868,7 +1967,7 @@ class SwarmController(
                                 when (val told = wire.told()) {
                                     is Told.Need -> told.files.forEach { file ->
                                         // Only what this chat was going to send anyway.
-                                        if (run?.history.orEmpty().none { m -> m.files.any { it.id == file } }) throw GoneException("That device asked for a file it shouldn't.")
+                                        if (run?.history.orEmpty().none { m -> m.files.any { it.id == file } } && run?.docs.orEmpty().none { h -> h.docs.any { it.file == file } }) throw GoneException("That device asked for a file it shouldn't.")
                                         wire.send(store.readFile(file) ?: throw GoneException("An attached file is no longer on this device."))
                                     }
                                     is Told.Now -> { accepted = true; tries = 0; collect(id, told.message); put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps, tokens = told.message.tokens, state = told.message.state, notice = told.message.notice)) }

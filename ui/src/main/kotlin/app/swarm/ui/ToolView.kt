@@ -113,6 +113,8 @@ private fun iconOf(tool: String): ImageVector = when {
     tool.startsWith("list_f") -> Icons.Outlined.FolderOpen
     "mail" in tool -> Icons.Outlined.Mail
     "event" in tool -> Icons.Outlined.CalendarMonth
+    tool == "update_project_doc" || tool == "create_project_doc" -> Icons.Outlined.EditNote
+    tool == "list_project_docs" -> Icons.Outlined.Description
     tool == "edit_document" || tool == "edit_spreadsheet" || tool == "edit_pdf" -> Icons.Outlined.EditNote
     tool.startsWith("make_") || tool.startsWith("read_") || tool == "open_document" -> Icons.Outlined.Description
     else -> Icons.Outlined.Build

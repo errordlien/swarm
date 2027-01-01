@@ -54,6 +54,9 @@ internal data class Work(
     val folders: List<Mount> = emptyList(),
     /** The project's own files, for tools to use by name. */
     val shelf: List<Attachment> = emptyList(),
+    /** Documents of the chat's project, or for an assistant on a server, of every project. */
+    val docs: List<DocShelf> = emptyList(),
+    val docsOnlyRead: Boolean = false,
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -142,12 +145,14 @@ internal class Engine(
         try {
             checkpoint()
             val files = ChatFiles(work.shelf + history.flatMap { it.files }, store::readFile)
+            // Once, as providers charge less for a start that stays the same.
+            val docs = work.docs.ifEmpty { null }?.forModel(!work.docsOnlyRead)
             var all = toolsFor(work, files)
             var sees = model !in withoutPictures
             var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
             val research = history.lastOrNull { it.role == Role.USER }?.research == true
-            val own = more(work.chatId).mapTo((WATCH_TOOLS + MEMORY_TOOLS + SUGGEST_CHANNEL + CREATE_CHANNEL).toHashSet()) { it.name }
+            val own = more(work.chatId).mapTo((WATCH_TOOLS + MEMORY_TOOLS + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC).toHashSet()) { it.name }
             // What comes with Swarm isn't something the person set up, so don't fuss about it.
             val wanted = research || all.any { !it.extra && it.name !in own }
             val noTools = if (work.team?.alone == false) NO_TEAM else NO_TOOLS
@@ -156,7 +161,7 @@ internal class Engine(
                 val soFar = synchronized(lock) { steps.toList() }
                 val asSystem = model !in withoutSystem
                 val messages = withContext(Dispatchers.IO) {
-                    payload(work, tools, asSystem, if (soFar.isEmpty()) history else history + blank.copy(steps = soFar), looks, sees)
+                    payload(work, tools, asSystem, if (soFar.isEmpty()) history else history + blank.copy(steps = soFar), looks, sees, docs)
                 }
                 work.alone?.stop?.invoke()?.let { return show(MessageState.STOPPED, it) }
                 var finish: String? = null
@@ -320,9 +325,10 @@ internal class Engine(
         (if (picksImages) settings.pictureModel() else settings.imageModel)?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
         work.team?.let { tools += teamTools(work.blank.id, it) }
+        if (work.docs.isNotEmpty()) tools += projectTools(work.docs, !work.docsOnlyRead)
         tools += more(work.chatId)
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
-        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS).toHashSet()) { it.name }
+        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS).toHashSet()) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
             // Taken now, so a key typed in later can't go to an address it wasn't meant for.
             val key = key(server.id)
@@ -370,7 +376,7 @@ internal class Engine(
         return mcp.call(server, key, session, tool, arguments, fresh = true)!!
     }
 
-    private fun payload(work: Work, tools: List<Tool>, asSystem: Boolean, history: List<Message>, looks: Map<Int, List<Look>>, sees: Boolean): List<JsonObject> = buildList {
+    private fun payload(work: Work, tools: List<Tool>, asSystem: Boolean, history: List<Message>, looks: Map<Int, List<Look>>, sees: Boolean, docs: String?): List<JsonObject> = buildList {
         val system = listOfNotNull(
             work.instructions.trim().ifEmpty { null },
             "You're working in the folder ${work.folder} on the person's computer (${System.getProperty("os.name")}). Use your tools to look before you answer, and to check your work."
@@ -380,6 +386,7 @@ internal class Engine(
                     places.joinToString("\n") { "- ${it.name}/: ${it.where}${if (it.readOnly) " (read only)" else ""}" } +
                     "\nUse your tools to look before you answer, and to check your work. If a folder can't be reached, say so."
             },
+            docs.takeIf { tools.any { it.name == READ_DOC } },
             REVIEW.takeIf { history.lastOrNull { it.role == Role.USER }?.review == true },
             RESEARCH.takeIf { tools.isNotEmpty() && history.lastOrNull { it.role == Role.USER }?.research == true },
             "Today is ${LocalDate.now()}.".takeIf { tools.any { it.name == ServerTools.SEARCH } },

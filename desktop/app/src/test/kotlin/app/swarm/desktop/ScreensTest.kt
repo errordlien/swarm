@@ -59,12 +59,16 @@ import app.swarm.core.Watch
 import app.swarm.core.WatchRun
 import app.swarm.core.artifacts
 import app.swarm.core.coordinatorId
+import app.swarm.core.document
 import app.swarm.ui.ActivityScreen
 import app.swarm.ui.ArtifactPanel
 import app.swarm.ui.ChannelDialog
 import app.swarm.ui.ChannelList
 import app.swarm.ui.CloudFolderDialog
+import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
+import app.swarm.ui.DocEditor
+import app.swarm.ui.DocPopup
 import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
 import app.swarm.ui.ImageModelDialog
@@ -408,6 +412,23 @@ class ScreensTest {
             state.project(project.id)?.let { ProjectScreen(it, state, swarm, DesktopPlatform(), mutableMapOf(), 0, {}, {}) {} }
         }
         draw("meet-coordinator", 400, 860, dark = true, open = null, before = { it.deleteProject(project.id); it.saveProject(Project(id = "new", name = "Shed")); it.openCoordinator("new") })
+    }
+
+    @Test fun `draws a project's documents`() {
+        ChatStore(folder.root).saveSettings(Settings(projects = listOf(Project(id = "home", name = "Home energy", icon = "home", color = "teal"))))
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        val project = runBlocking {
+            swarm.state.first { it.loaded }
+            swarm.saveDoc("home", "overview.md", "# Home energy\n\nCutting the power bill.", new = true)
+            swarm.saveDoc("home", "decisions.md", "# Decisions\n\n- Battery first", new = true)
+            swarm.saveDoc("home", "decisions.md", "# Decisions\n\n## Battery before panels\n\nThe roof needs work in winter, so the **battery** goes in first.\n\n- Installer: still to pick\n- Budget: \$12,000\n")
+            swarm.state.value.project("home")!!
+        }
+        for ((name, width, dark) in listOf(Triple("phone", 400, true), Triple("wide", 1000, false))) {
+            draw("project-docs-$name", width, 860, dark, open = null) { ProjectScreen(project, swarm.state.value, swarm, DesktopPlatform(), mutableMapOf(), DOCS, {}, {}) {} }
+            draw("project-doc-$name", width, 860, dark, open = null) { Box(Modifier.fillMaxSize()) { DocPopup("home", project.document("decisions.md")!!, swarm, DesktopPlatform()) {} } }
+        }
+        draw("project-doc-new", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { DocEditor("home", null, "", swarm, {}) {} } }
     }
 
     @Test fun `draws devices that linked by themselves`() {
