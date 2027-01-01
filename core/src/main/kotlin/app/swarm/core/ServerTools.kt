@@ -34,6 +34,8 @@ data class Offers(
     val powershell: Boolean = false,
     /** Whether code there can be allowed to reach some sites. */
     val internet: Boolean = false,
+    /** Whether PowerShell can run on Windows there too. */
+    val windows: Boolean = false,
 )
 
 /**
@@ -45,7 +47,8 @@ internal class Workshop(val session: String, val folders: Spots?, val seen: Muta
 
 internal class ServerTools(http: OkHttpClient, private val helper: suspend () -> Helper?, private val now: () -> Long = System::currentTimeMillis, private val onChange: (Offers) -> Unit = {}) {
     // It says something every ten seconds while code runs, so silence means it's gone.
-    private val http = http.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).stayPut().build()
+    // Honeycomb may take a minute to say that the sandbox is busy.
+    private val http = http.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).stayPut().build()
     private val quick = this.http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build()
     private val turn = Mutex()
     /** The last answer, where it came from, and until when it counts. */
@@ -63,7 +66,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         val offers = if (helper == null) Offers() else try {
             quick.fetch(Request.Builder().url("${helper.address}/info").build(), WHO) { response ->
                 val body = if (response.isSuccessful) parse(response.source(100_000).readUtf8()) as? JsonObject else null
-                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1") else Offers()
+                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1", body.text("windows") == "1") else Offers()
             }
         } catch (_: ChatException) {
             null
@@ -142,6 +145,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         override fun writeTo(sink: BufferedSink) {
             fun text(value: String) = JsonPrimitive(value).toString()
             sink.writeUtf8("{\"language\":${text(job.language)},\"code\":${text(job.code)},\"seconds\":${job.seconds},")
+            if (job.windows) sink.writeUtf8("\"system\":\"windows\",")
             if (job.sites.isNotEmpty()) sink.writeUtf8("\"sites\":${JsonArray(job.sites.map(::JsonPrimitive))},")
             if (session != null) sink.writeUtf8("\"session\":${text(session)},\"look\":${JsonArray(job.look.map(::JsonPrimitive))},")
             sink.writeUtf8("\"files\":[")
@@ -175,8 +179,8 @@ internal class NearBox(val offers: Offers, val run: suspend (CodeJob, session: S
 /** For running code in the sandbox that Honeycomb and [DockerCode] have, wherever that is. */
 internal fun boxTool(files: ChatFiles, workshop: Workshop?, offers: Offers, run: suspend (CodeJob) -> Ran): Tool = codeTool(
     files, "Python has pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, openpyxl, python-docx, python-pptx, pypdf, reportlab and Pillow. " +
-        (if (offers.powershell) "$POWERSHELL " else "") + if (offers.internet) Sites.ABOUT else "There's no internet, and nothing can be installed.",
-    listOfNotNull("python", "javascript", "bash", "powershell".takeIf { offers.powershell }), workshop, offers.internet, run,
+        (if (offers.powershell) "$POWERSHELL ${if (offers.windows) WINDOWS else NO_WINDOWS} " else "") + if (offers.internet) Sites.ABOUT else "There's no internet, and nothing can be installed.",
+    listOfNotNull("python", "javascript", "bash", "powershell".takeIf { offers.powershell }), workshop, offers.internet, offers.windows, run,
 )
 
 /** What the sandbox answers with. */
@@ -195,12 +199,12 @@ internal fun ranFrom(answer: JsonObject): Ran = try {
 }
 
 /** For running code wherever [run] does that. [about] says what's there. */
-internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, workshop: Workshop? = null, internet: Boolean = false, run: suspend (CodeJob) -> Ran): Tool = Tool(
+internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, workshop: Workshop? = null, internet: Boolean = false, windows: Boolean = false, run: suspend (CodeJob) -> Ran): Tool = Tool(
     ServerTools.CODE, "Run code",
     "Runs ${languages.dropLast(1).joinToString { spoken(it) }} or ${spoken(languages.last())} code in a sandbox and returns what it prints. Use it for calculations, working with data, making charts and pictures, converting files, and checking code before you hand it over. " +
         if (workshop != null) "$about\n$OFFICE" + (if (workshop.folders != null) FROM_FOLDERS else "") else "$about Files the person attached, or that tools made, can be used by naming them in files; they're then in the current folder. Anything the code saves there goes into the chat for the person, so only save what they should get. " +
         "Each run starts afresh: variables are gone, and files from an earlier run have to be named again.",
-    parse(CODE_SCHEMA.replace("LANGUAGES", languages.joinToString(",") { "\"$it\"" }).replace("LOOK", if (workshop != null) LOOK_SCHEMA else "").replace("SITES", if (internet) Sites.SCHEMA else "").replace("up to 300", if (internet) "up to 300, or 900 with sites" else "up to 300").replace("60 unless you say", if (internet) "60 unless you say, or 300 with sites" else "60 unless you say")) as JsonObject,
+    parse(CODE_SCHEMA.replace("LANGUAGES", languages.joinToString(",") { "\"$it\"" }).replace("LOOK", if (workshop != null) LOOK_SCHEMA else "").replace("SITES", if (internet) Sites.SCHEMA else "").replace("SYSTEM", if (windows) SYSTEM_SCHEMA else "").replace("up to 300", if (internet) "up to 300, or 900 with sites" else "up to 300").replace("60 unless you say", if (internet) "60 unless you say, or 300 with sites" else "60 unless you say")) as JsonObject,
     asks = internet, extra = true,
     // Names that don't make sense are turned down below, without bothering anyone.
     known = { Sites.of(it).isNullOrEmpty() },
@@ -209,13 +213,20 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
 ) { args ->
     val code = args.text("code")?.takeIf { it.isNotBlank() } ?: return@Tool ToolResult("There was no code to run.", failed = true)
     val language = args.text("language")?.lowercase()?.let { ALIASES[it] ?: it } ?: "python"
+    val system = args.text("system")?.trim()?.lowercase()
+    if (system !in setOf(null, "", "linux", "windows")) return@Tool ToolResult("\"system\" is linux or windows.", failed = true)
+    val onWindows = system == "windows"
+    if (onWindows && !windows) return@Tool ToolResult("There's no Windows to run code on here. If the person has a Honeycomb, its admin can add a Windows sandbox there, under AI tools.", failed = true)
+    if (onWindows && language != "powershell") return@Tool ToolResult("On Windows only powershell runs. Use Linux for $language.", failed = true)
     val sites = Sites.of(args) ?: return@Tool ToolResult("\"sites\" has to be exact names, like registry.terraform.io, or one of powershell, terraform, python, npm and github. No addresses with a path or a number, and no *.", failed = true)
     if (sites.isNotEmpty() && !internet) return@Tool ToolResult("Code can't use the internet here. If it runs on the person's Honeycomb, its admin can turn that on there, under AI tools.", failed = true)
+    /** A path the way the code sees it, within its folder. */
+    fun inside(path: String) = WINDOWS_WORK.find(path)?.let { path.substring(it.value.length).replace('\\', '/') } ?: path.removePrefix("/work/")
     val sent = linkedMapOf<String, ByteArray>()
     val taken = HashSet<String>()
     for (typed in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
         // Where it is there, as some models write it.
-        val name = if (workshop != null) typed.removePrefix("/work/") else typed
+        val name = if (workshop != null) inside(typed) else typed
         val spot = workshop?.folders?.takeIf { files.find(name) == null || '/' in name || '\\' in name }?.orNull(name)
         if (spot != null) {
             val content = spot.mount.files.read(spot.path, MAX_SENT)
@@ -231,9 +242,9 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
         sent[file.name] = files.bytes(file.name) ?: return@Tool ToolResult("\"$name\" isn't on this device.", failed = true)
     }
     if (sent.values.sumOf { it.size.toLong() } > MAX_SENT) return@Tool ToolResult("Those files are over 24 MB together, which is more than the sandbox takes.", failed = true)
-    val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, if (sites.isEmpty()) 300 else 900) ?: if (sites.isEmpty()) 60 else 300
-    val look = args.list("look").mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.take(MAX_LOOKS).takeIf { workshop != null }.orEmpty()
-    val ran = try { run(CodeJob(language, code, seconds, sent, look, sites)) } catch (e: ChatException) {
+    val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, if (sites.isEmpty() && !onWindows) 300 else 900) ?: if (sites.isEmpty()) 60 else 300
+    val look = args.list("look").mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.map(::inside).take(MAX_LOOKS).takeIf { workshop != null }.orEmpty()
+    val ran = try { run(CodeJob(language, code, seconds, sent, look, sites, onWindows)) } catch (e: ChatException) {
         if (workshop == null) throw e
         throw ChatException("${e.message} If you now have tools called open_document and edit_document, use those for documents. They work without the sandbox, and don't know what was in its folder.", e)
     }
@@ -311,8 +322,13 @@ internal const val MAX_SENT = 24L * 1024 * 1024
 private val ALIASES = mapOf("py" to "python", "python3" to "python", "js" to "javascript", "node" to "javascript", "sh" to "bash", "shell" to "bash", "pwsh" to "powershell", "ps1" to "powershell")
 private fun spoken(language: String) = when (language) { "python" -> "Python"; "javascript" -> "JavaScript"; "bash" -> "shell"; "powershell" -> "PowerShell"; else -> language }
 
-internal const val POWERSHELL = "PowerShell 7 has PSScriptAnalyzer and Pester, and the shell has Terraform. Check scripts and configurations here before you hand them over: Invoke-ScriptAnalyzer for style and mistakes, Get-Command and Get-Help for whether a command and its parameters exist once its module is installed, terraform fmt and validate. It's Linux, so modules that only work on Windows, like ActiveDirectory, can't be tried here; say so when that matters. Don't sign in to anyone's systems from here."
-private const val CODE_SCHEMA = """{"type":"object","properties":{LOOKSITES
+internal const val POWERSHELL = "PowerShell 7 has PSScriptAnalyzer and Pester, and the shell has Terraform. Check scripts and configurations here before you hand them over: Invoke-ScriptAnalyzer for style and mistakes, Get-Command and Get-Help for whether a command and its parameters exist once its module is installed, terraform fmt and validate. Don't sign in to anyone's systems from here."
+private const val NO_WINDOWS = "It's Linux, so modules that only work on Windows, like ActiveDirectory, can't be tried here; say so when that matters."
+private const val WINDOWS = "It's Linux, which is quickest. For what only works on Windows, set system to windows: PowerShell 7 on a fresh Windows Server 2025, as an administrator, with the ActiveDirectory, GroupPolicy, DnsServer, DhcpServer, Hyper-V and other admin modules, and Windows PowerShell 5.1 as powershell.exe. It can take a minute to start. The current folder there is C:\\work, with the same files. There's no domain or other server behind it, so check commands and parameters there, and say what couldn't be run."
+private val WINDOWS_WORK = Regex("""^c:[\\/]work[\\/]""", RegexOption.IGNORE_CASE)
+private const val SYSTEM_SCHEMA = """
+"system":{"type":"string","enum":["linux","windows"],"description":"Where to run it. windows only takes powershell, and is only for what needs Windows. Optional, linux unless you say."},"""
+private const val CODE_SCHEMA = """{"type":"object","properties":{LOOKSITESSYSTEM
 "code":{"type":"string","description":"What to run. In Python, the value of the last line is shown too, and plt.show() saves the chart."},
 "language":{"type":"string","enum":[LANGUAGES]},
 "files":{"type":"array","items":{"type":"string"},"description":"Names of files in this chat that the code needs. Optional."},

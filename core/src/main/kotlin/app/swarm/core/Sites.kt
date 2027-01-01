@@ -11,7 +11,8 @@ import kotlinx.serialization.json.JsonPrimitive
 internal object Sites {
     /** What the usual tools download from. */
     private val GROUPS = mapOf(
-        "powershell" to listOf("www.powershellgallery.com", "cdn.powershellgallery.com"),
+        // The Gallery sends some downloads on to its own storage.
+        "powershell" to listOf("www.powershellgallery.com", "cdn.powershellgallery.com", "devopsgallerystorage.blob.core.windows.net"),
         "terraform" to listOf("registry.terraform.io", "releases.hashicorp.com"),
         "python" to listOf("pypi.org", "files.pythonhosted.org"),
         "npm" to listOf("registry.npmjs.org"),

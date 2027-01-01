@@ -174,6 +174,30 @@ class ServerToolsTest {
         assertTrue(asked.none { it.url.encodedPath.endsWith("/run") })
     }
 
+    @Test fun `code runs on Windows only when asked to and where there is one`() = runBlocking {
+        val files = ChatFiles(emptyList()) { null }
+        val job = args("code" to "Get-ADUser", "language" to "powershell", "system" to "windows", "seconds" to "800")
+        answers["/api/info"] = MockResponse(body = """{"name":"honeycomb","sandbox":1,"office":1,"powershell":1,"internet":1}""")
+        val linux = tools.codeTool(files, null, tools.offers(fresh = true))
+        assertTrue("\"system\"" !in linux.schema.toString() && "can't be tried here" in linux.description && linux.run(job).failed)
+        answers["/api/info"] = MockResponse(body = """{"name":"honeycomb","sandbox":1,"office":1,"powershell":1,"windows":1}""")
+        val both = tools.codeTool(files, null, tools.offers(fresh = true))
+        assertTrue("\"system\"" in both.schema.toString() && "ActiveDirectory" in both.description && "can't be tried here" !in both.description)
+        assertTrue(both.run(args("code" to "1", "language" to "python", "system" to "windows")).failed)
+        assertTrue(both.run(args("code" to "1", "language" to "powershell", "system" to "Windows Server")).failed)
+        answers["/api/sandbox/run"] = MockResponse(body = """{"exitCode":0,"output":"ok","files":[]}""")
+        assertFalse(both.run(job).failed)
+        val sent = parse(last().body!!.utf8()) as JsonObject
+        assertEquals(listOf("windows", "800"), listOf(sent.text("system"), sent.text("seconds")))
+        assertFalse(both.run(args("code" to "1", "language" to "powershell")).failed)
+        assertFalse("system" in parse(last().body!!.utf8()) as JsonObject)
+        // Files and pictures by the paths they have there.
+        val named = ChatFiles(listOf(Attachment("1", "input.csv", "text/csv", 1, AttachmentKind.TEXT))) { byteArrayOf(1) }
+        val shared = tools.codeTool(named, Workshop("0123456789abcdef", null, HashMap()), tools.offers())
+        assertFalse(shared.run(parse("""{"code":"1","language":"powershell","system":"windows","files":["C:\\work\\input.csv"],"look":["c:/work/outputs\\a.png"]}""") as JsonObject).failed)
+        last().body!!.utf8().let { assertTrue("\"input.csv\"" in it && "\"outputs/a.png\"" in it) }
+    }
+
     private val png = byteArrayOf(-119) + "PNG\r\n more".encodeToByteArray()
     private val picture = Base64.getEncoder().encodeToString(png)
 
