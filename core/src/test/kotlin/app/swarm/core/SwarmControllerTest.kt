@@ -401,11 +401,47 @@ class SwarmControllerTest {
         server.enqueue(MockResponse.Builder().body(body).throttleBody(8192, 300, TimeUnit.MILLISECONDS).build())
         swarm.send("Hi")
         swarm.until { it.open?.path()?.last()?.text == "partial" }
-        assertFalse("one reply at a time", swarm.send("Again"))
         swarm.stop()
         val last = swarm.settled().open!!.path().last()
         assertEquals("partial", last.text)
         assertEquals(MessageState.STOPPED, last.state)
+    }
+
+    @Test fun `a message sent meanwhile ends the reply and corrects it`() = runBlocking {
+        val body = "data: {\"choices\":[{\"delta\":{\"content\":\"Plan A is\"}}]}\n\n" + ": wait\n\n".repeat(64_000)
+        server.enqueue(MockResponse.Builder().body(body).throttleBody(8192, 300, TimeUnit.MILLISECONDS).build())
+        server.enqueue(sse("Plan B then"))
+        swarm.send("Make a plan")
+        swarm.until { it.open?.path()?.last()?.text == "Plan A is" }
+        assertTrue(swarm.send("Cheaper, please"))
+        val path = swarm.settled().open!!.path()
+        assertEquals(listOf("Make a plan", "Plan A is", "Cheaper, please", "Plan B then"), path.map { it.text })
+        assertEquals(MessageState.STOPPED to MessageState.DONE, path[1].state to path[3].state)
+        assertEquals(listOf(false, true), path.filter { it.role == Role.USER }.map { it.refines })
+        server.takeRequest()
+        val sent = server.takeRequest().body!!.utf8()
+        assertTrue(sent, "Plan A is" in sent && "while you were still working" in sent)
+        // Once it's answered, the next message is an ordinary one.
+        server.enqueue(sse("ok"))
+        swarm.send("Thanks")
+        assertFalse(swarm.settled().open!!.path().last { it.role == Role.USER }.refines)
+    }
+
+    @Test fun `what tools did before a correction stays known`() = runBlocking {
+        val work = folder.newFolder("work")
+        swarm.workIn(work.path)
+        server.enqueue(calls("write_file" to "{\"path\":\"a.txt\",\"content\":\"one\"}", "run_command" to "{\"command\":\"echo on > began; sleep 30\"}"))
+        server.enqueue(sse("Two then"))
+        swarm.send("Write one")
+        repeat(2) { n -> val ask = swarm.asking(); swarm.answer(ask, 0, n, Answer.ONCE); swarm.until { s -> s.open!!.path().last().steps[0].calls[n].let { !it.asking && it.state != CallState.WAITING } } }
+        withTimeout(5_000) { while (!java.io.File(work, "began").exists()) kotlinx.coroutines.delay(20) }
+        assertTrue(swarm.send("Make it two"))
+        val path = swarm.settled().open!!.path()
+        assertEquals(listOf(CallState.DONE, CallState.STOPPED), path[1].steps[0].calls.map { it.state })
+        assertEquals("Two then", path.last().text)
+        server.takeRequest()
+        val sent = server.takeRequest().body!!.utf8()
+        assertTrue(sent, path[1].steps[0].calls[0].result!!.take(10) in sent && "may have done some of its work" in sent)
     }
 
     @Test fun `shows why a reply failed`() = runBlocking {

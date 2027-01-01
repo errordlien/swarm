@@ -126,6 +126,95 @@ class TeamTest {
         assertEquals(threads().map { it.id }.toSet(), path[1].steps[0].calls.map { it.thread() }.toSet())
     }
 
+    @Test fun `whatever is said first goes to a coordinator`() = runBlocking {
+        // From the start screen, that's Main.
+        swarm.openProject(null)
+        assertEquals(MAIN_CHANNEL.id, swarm.state.value.host?.id)
+        assertTrue(swarm.begin("Hello"))
+        until { it.open != null && !it.replying }
+        assertEquals(MAIN_CHANNEL.coordinatorId, swarm.state.value.openId)
+        assertEquals("Main", swarm.state.value.open!!.title)
+        assertTrue("You coordinate this project" in asked.last())
+        // In a project, its own, and always the same one.
+        repeat(2) {
+            swarm.openProject(project.id)
+            swarm.begin("Dig")
+            until { it.open != null && !it.replying }
+        }
+        assertEquals(lead().id, swarm.state.value.openId)
+        assertEquals(listOf("Dig", "ok", "Dig", "ok"), lead().path().map { it.text })
+        // The model shown on the start screen is the one that will answer.
+        swarm.pickModel(ModelRef(provider.value.id, "m2"))
+        swarm.openProject(null)
+        assertEquals("m1", swarm.state.value.model!!.model)
+        swarm.openProject(project.id)
+        assertEquals("m2", swarm.state.value.model!!.model)
+        // A separate chat is still there for who wants one, for that one chat.
+        swarm.goSolo(true)
+        swarm.begin("Just a chat")
+        until { it.open != null && !it.replying }
+        val chat = swarm.state.value.open!!
+        assertTrue(!chat.isCoordinator && !chat.isThread && chat.projectId == project.id && !swarm.state.value.solo)
+        assertFalse("You coordinate this project" in asked.last())
+    }
+
+    @Test fun `a coordinator still hears from a thread the person corrected`() = runBlocking {
+        val held = CountDownLatch(1)
+        script["Plan it"] = { uses(start("Beds", "Measure the beds")) }
+        script["Started as"] = { says("On it.") }
+        script["Measure the beds"] = { held.await(10, TimeUnit.SECONDS); says("Three metres.") }
+        script["Say that in feet, please"] = { says("Ten feet.") }
+        script["finished"] = { says("Noted.") }
+        swarm.send("Plan it")
+        until { s -> s.threads(project.id).singleOrNull()?.busy == true && !s.coordinator(project.id)!!.busy }
+        swarm.open(threads().single().id)
+        assertTrue(swarm.send("Say that in feet, please"))
+        quiet()
+        held.countDown()
+        assertEquals("Ten feet.", threads().single().path().last().text)
+        val reports = lead().path().filter { it.fromTeam }
+        assertEquals(1, reports.size)
+        assertTrue("Ten feet." in reports.single().text && lead().path().last().text == "Noted.")
+    }
+
+    @Test fun `threads are active, idle or archived, and never gone`() = runBlocking {
+        fun stage(at: Long = System.currentTimeMillis()) = swarm.state.value.stage(threads().single(), at)
+        script["Plan it"] = { uses(start("Beds", "Measure the beds")) }
+        script["Started as"] = { says("On it.") }
+        val held = CountDownLatch(1)
+        script["Measure the beds"] = { held.await(10, TimeUnit.SECONDS); says("Three metres.") }
+        swarm.send("Plan it")
+        until { s -> s.threads(project.id).singleOrNull()?.busy == true }
+        assertEquals(Stage.ACTIVE, stage())
+        val id = threads().single().id
+        script["File it"] = { uses("archive_thread" to "{\"thread\":\"$id\"}", start("Soil", "Test the soil")) }
+        held.countDown()
+        quiet()
+        assertEquals(Stage.IDLE, stage())
+        // Left alone long enough, it files itself.
+        assertEquals(Stage.ARCHIVE, stage(System.currentTimeMillis() + QUIET_MS + 60_000))
+        script["Archived"] = { says("Filed.") }
+        script["Test the soil"] = { says("Acidic.") }
+        swarm.openCoordinator(project.id)
+        swarm.send("File it")
+        quiet()
+        val beds = { swarm.state.value.let { s -> s.chats.getValue(id).let { it to s.stage(it) } } }
+        assertEquals(Stage.ARCHIVE, beds().second)
+        // The thread started in the same reply still has its card.
+        val calls = lead().path().flatMap { it.steps }.flatMap { it.calls }
+        assertEquals(threads().map { it.id }.toSet(), calls.filter { it.name == "start_thread" }.map { it.thread() }.toSet())
+        swarm.archive(id, false)
+        assertEquals(Stage.IDLE, beds().second)
+        swarm.archive(id, true)
+        val joined = ChatSync.join(beds().first, beds().first.copy(archived = false, archivedAt = 0))
+        assertTrue(joined.archived)
+        // Saying something in it brings it back.
+        swarm.open(id)
+        swarm.send("And the depth?")
+        quiet()
+        assertEquals(Stage.IDLE, beds().second)
+    }
+
     @Test fun `runs only so many at once`() = runBlocking {
         swarm.setThreadModels(project.id, listOf(ModelRef(provider.value.id, "m2")))
         swarm.limitThreads(auto = false, most = 2)
