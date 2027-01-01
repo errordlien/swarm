@@ -47,7 +47,8 @@ internal class Workshop(val session: String, val folders: Spots?, val seen: Muta
 
 internal class ServerTools(http: OkHttpClient, private val helper: suspend () -> Helper?, private val now: () -> Long = System::currentTimeMillis, private val onChange: (Offers) -> Unit = {}) {
     // It says something every ten seconds while code runs, so silence means it's gone.
-    private val http = http.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).stayPut().build()
+    // Honeycomb may take a minute to say that the sandbox is busy.
+    private val http = http.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).stayPut().build()
     private val quick = this.http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build()
     private val turn = Mutex()
     /** The last answer, where it came from, and until when it counts. */
@@ -219,11 +220,13 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
     if (onWindows && language != "powershell") return@Tool ToolResult("On Windows only powershell runs. Use Linux for $language.", failed = true)
     val sites = Sites.of(args) ?: return@Tool ToolResult("\"sites\" has to be exact names, like registry.terraform.io, or one of powershell, terraform, python, npm and github. No addresses with a path or a number, and no *.", failed = true)
     if (sites.isNotEmpty() && !internet) return@Tool ToolResult("Code can't use the internet here. If it runs on the person's Honeycomb, its admin can turn that on there, under AI tools.", failed = true)
+    /** A path the way the code sees it, within its folder. */
+    fun inside(path: String) = WINDOWS_WORK.find(path)?.let { path.substring(it.value.length).replace('\\', '/') } ?: path.removePrefix("/work/")
     val sent = linkedMapOf<String, ByteArray>()
     val taken = HashSet<String>()
     for (typed in args.list("files").mapNotNull { (it as? JsonPrimitive)?.content }) {
         // Where it is there, as some models write it.
-        val name = if (workshop != null) typed.removePrefix("/work/") else typed
+        val name = if (workshop != null) inside(typed) else typed
         val spot = workshop?.folders?.takeIf { files.find(name) == null || '/' in name || '\\' in name }?.orNull(name)
         if (spot != null) {
             val content = spot.mount.files.read(spot.path, MAX_SENT)
@@ -240,7 +243,7 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
     }
     if (sent.values.sumOf { it.size.toLong() } > MAX_SENT) return@Tool ToolResult("Those files are over 24 MB together, which is more than the sandbox takes.", failed = true)
     val seconds = args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, if (sites.isEmpty() && !onWindows) 300 else 900) ?: if (sites.isEmpty()) 60 else 300
-    val look = args.list("look").mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.take(MAX_LOOKS).takeIf { workshop != null }.orEmpty()
+    val look = args.list("look").mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.map(::inside).take(MAX_LOOKS).takeIf { workshop != null }.orEmpty()
     val ran = try { run(CodeJob(language, code, seconds, sent, look, sites, onWindows)) } catch (e: ChatException) {
         if (workshop == null) throw e
         throw ChatException("${e.message} If you now have tools called open_document and edit_document, use those for documents. They work without the sandbox, and don't know what was in its folder.", e)
@@ -322,6 +325,7 @@ private fun spoken(language: String) = when (language) { "python" -> "Python"; "
 internal const val POWERSHELL = "PowerShell 7 has PSScriptAnalyzer and Pester, and the shell has Terraform. Check scripts and configurations here before you hand them over: Invoke-ScriptAnalyzer for style and mistakes, Get-Command and Get-Help for whether a command and its parameters exist once its module is installed, terraform fmt and validate. Don't sign in to anyone's systems from here."
 private const val NO_WINDOWS = "It's Linux, so modules that only work on Windows, like ActiveDirectory, can't be tried here; say so when that matters."
 private const val WINDOWS = "It's Linux, which is quickest. For what only works on Windows, set system to windows: PowerShell 7 on a fresh Windows Server 2025, as an administrator, with the ActiveDirectory, GroupPolicy, DnsServer, DhcpServer, Hyper-V and other admin modules, and Windows PowerShell 5.1 as powershell.exe. It can take a minute to start. The current folder there is C:\\work, with the same files. There's no domain or other server behind it, so check commands and parameters there, and say what couldn't be run."
+private val WINDOWS_WORK = Regex("""^c:[\\/]work[\\/]""", RegexOption.IGNORE_CASE)
 private const val SYSTEM_SCHEMA = """
 "system":{"type":"string","enum":["linux","windows"],"description":"Where to run it. windows only takes powershell, and is only for what needs Windows. Optional, linux unless you say."},"""
 private const val CODE_SCHEMA = """{"type":"object","properties":{LOOKSITESSYSTEM

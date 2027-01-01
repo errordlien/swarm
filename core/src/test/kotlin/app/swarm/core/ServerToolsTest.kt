@@ -191,6 +191,11 @@ class ServerToolsTest {
         assertEquals(listOf("windows", "800"), listOf(sent.text("system"), sent.text("seconds")))
         assertFalse(both.run(args("code" to "1", "language" to "powershell")).failed)
         assertFalse("system" in parse(last().body!!.utf8()) as JsonObject)
+        // Files and pictures by the paths they have there.
+        val named = ChatFiles(listOf(Attachment("1", "input.csv", "text/csv", 1, AttachmentKind.TEXT))) { byteArrayOf(1) }
+        val shared = tools.codeTool(named, Workshop("0123456789abcdef", null, HashMap()), tools.offers())
+        assertFalse(shared.run(parse("""{"code":"1","language":"powershell","system":"windows","files":["C:\\work\\input.csv"],"look":["c:/work/outputs\\a.png"]}""") as JsonObject).failed)
+        last().body!!.utf8().let { assertTrue("\"input.csv\"" in it && "\"outputs/a.png\"" in it) }
     }
 
     private val png = byteArrayOf(-119) + "PNG\r\n more".encodeToByteArray()
