@@ -298,5 +298,5 @@ fun computerBrowser(scratch: File, places: List<File> = usualBrowsers(), extra: 
     }
 }
 
-private fun usualBrowsers() = listOf("ProgramFiles(x86)", "ProgramFiles", "LocalAppData").mapNotNull(System::getenv)
+internal fun usualBrowsers() = listOf("ProgramFiles(x86)", "ProgramFiles", "LocalAppData").mapNotNull(System::getenv)
     .let { roots -> listOf("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe").flatMap { path -> roots.map { File(it, path) } } }

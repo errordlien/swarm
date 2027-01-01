@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -41,10 +43,15 @@ internal class Host(
     private val chatsIn: () -> String?,
     /** The sandbox here, if there is one and it's on. */
     private val box: () -> DockerCode?,
+    /** The browser on this computer, if linked devices may use it. */
+    private val browser: () -> PcBrowser?,
+    private val hold: (String, Boolean) -> Unit,
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
-    private class Running(val device: String, val folder: String?, /** Whether it can use any folder here. */ val inFolders: Boolean, val now: MutableStateFlow<Message>, val job: Job)
+    private class Running(val device: String, val chatId: String, val folder: String?, /** Whether it can use any folder here. */ val inFolders: Boolean, val now: MutableStateFlow<Message>, val job: Job)
+    /** Lines to the browser here, by which device has them. */
+    private val browsing = ConcurrentHashMap<Job, String>()
     /** Runs of code for other devices. */
     private val coding: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private val running = ConcurrentHashMap<String, Running>()
@@ -53,7 +60,7 @@ internal class Host(
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true)
+        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, browser = trusted(device) && browser() != null)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -69,6 +76,8 @@ internal class Host(
                 wire.send(bytes)
             }
             is Ask.Code -> code(ask, wire)
+            is Ask.Browse -> browse(device, wire)
+            is Ask.Hold -> mine(device, ask.messageId)?.let { hold("$device/${it.chatId}", ask.on); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Ready -> wire.send(if (box()?.ready() == true) Told.Ok else Told.No(NO_BOX))
             is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File -> Unit
             is Ask.Folder -> if (trusted(device)) folders.serve(ask, wire) else wire.send(Told.No(NO_FOLDERS))
@@ -90,6 +99,28 @@ internal class Host(
         saying.cancelAndJoin()
         wire.send(Told.Ran)
         wire.send(answer.toString().encodeToByteArray())
+    }
+
+    /** Joins a linked device to the browser here, until either is gone or it's no longer allowed. */
+    private suspend fun browse(device: String, wire: Wire) = coroutineScope {
+        val browser = browser()?.takeIf { trusted(device) } ?: return@coroutineScope wire.send(Told.No(NO_BROWSER))
+        val line = browser.connect()
+        val me = coroutineContext.job
+        browsing[me] = device
+        me.invokeOnCompletion { browsing -= me; line.close() }
+        wire.send(Told.Ok)
+        val out = Channel<String>(Channel.UNLIMITED)
+        launch { for (text in out) wire.send(text.encodeToByteArray()) }
+        launch { line.listen { out.trySend(it) }; throw BrowserGoneException() }
+        while (true) {
+            val text = wire.read(MAX_SAID).decodeToString()
+            val said = parse(text) as? JsonObject ?: continue
+            if (said.text("method") == AT_HOME) launch {
+                val home = PublicOnly.hides(said.inner("params").text("host").orEmpty())
+                out.trySend(JsonObject(mapOf("id" to said.getValue("id"), "result" to JsonObject(mapOf("home" to JsonPrimitive(home))))).toString())
+            } else if (mayAsk(said)) line.send(text)
+            else out.trySend(JsonObject(mapOf("id" to (said["id"] ?: continue), "error" to JsonObject(mapOf("message" to JsonPrimitive("Not allowed"))))).toString())
+        }
     }
 
     private fun mine(device: String, messageId: String) = running[messageId]?.takeIf { it.device == device }
@@ -119,14 +150,14 @@ internal class Host(
         val linked = if (trusted(device)) ask.folders else ask.folders.map { f -> f.copy(on = f.on.filterKeys { it == device }) }
         val now = MutableStateFlow(ask.blank)
         val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device),
-            docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead)
+            docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead, browser = trusted(device))
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {
                 // Only the person who asked can stop it without anyone wondering why.
                 now.value = if (it.notice == STOPPED && device to id !in stopped) it.copy(notice = "This was stopped on the device it ran on, before it finished.") else it
             } }
         }
-        val mine = Running(device, ask.folder, ask.folder != null || linked.isNotEmpty(), now, job)
+        val mine = Running(device, ask.chatId, ask.folder, ask.folder != null || linked.isNotEmpty(), now, job)
         running.putIfAbsent(id, mine)?.let { return if (it.device == device) follow(it, wire) else wire.send(GONE) }
         // Either could have changed while the files were arriving.
         if (device to id in stopped || barred() || (ask.folder != null && ask.folder !in settings().sharedFolders)) job.cancel()
@@ -164,16 +195,18 @@ internal class Host(
     }
 
     /** Stops everything a device asked for, once it's no longer linked. */
-    fun drop(device: String) = running.values.filter { it.device == device }.forEach { it.job.cancel(CancellationException("Unlinked")) }
+    fun drop(device: String) { running.values.filter { it.device == device }.forEach { it.job.cancel(CancellationException("Unlinked")) }; dropBrowser(device) }
+
+    private fun dropBrowser(device: String?) = browsing.filterValues { device == null || it == device }.keys.forEach { it.cancel() }
 
     /** Stops what a device has working in folders, once it may not. The rest carries on. */
-    fun dropFolders(device: String) = running.values.filter { it.device == device && it.inFolders }.forEach { it.job.cancel() }
+    fun dropFolders(device: String) { running.values.filter { it.device == device && it.inFolders }.forEach { it.job.cancel() }; dropBrowser(device) }
 
     /** Stops whatever is working in a folder that's no longer shared. */
     fun dropFolder(folder: String) = running.values.filter { it.folder == folder }.forEach { it.job.cancel() }
 
     /** Stops everything, running commands included, before the app closes. */
-    suspend fun stop() { stopCode(); running.values.map { it.job }.forEach { it.cancelAndJoin() } }
+    suspend fun stop() { stopCode(); dropBrowser(null); running.values.map { it.job }.forEach { it.cancelAndJoin() } }
 
     /** Ends the code that runs here for other devices. */
     suspend fun stopCode() = coding.toList().forEach { it.cancelAndJoin() }
@@ -182,9 +215,33 @@ internal class Host(
         val GONE = Told.No("The other device no longer has this reply. Swarm may have restarted there.")
         const val NO_FOLDERS = "That device doesn't let this one use its folders yet. Turn that on there, in Settings under Devices."
         const val NO_BOX = "That computer can't run code for other devices now."
+        const val NO_BROWSER = "That computer doesn't let this device use its browser. Turn that on there, in Settings under Devices."
+        const val MAX_SAID = 4 * 1024 * 1024
         const val MAX_SENT_FILES = 20
         const val PACE_MS = 100L
         const val KEEP_MS = 6 * 60 * 60 * 1000L
         const val LONGEST_MS = 24 * 60 * 60 * 1000L
     }
+}
+
+/** Asks the other end of a line, rather than the browser, whether a site is on the network there. */
+internal const val AT_HOME = "Swarm.atHome"
+
+/** What a linked device needs of the browser here. The rest, like reading files or the sign-ins of every site, it can't have. */
+private val MAY_ASK = setOf(
+    "Target.setDiscoverTargets", "Target.getTargets", "Target.attachToTarget", "Target.detachFromTarget", "Target.createTarget", "Target.closeTarget", "Target.activateTarget",
+    "Page.enable", "Page.getFrameTree", "Page.navigate", "Page.reload", "Page.stopLoading", "Page.getNavigationHistory", "Page.navigateToHistoryEntry", "Page.createIsolatedWorld", "Page.captureScreenshot", "Page.startScreencast", "Page.stopScreencast",
+    "Page.screencastFrameAck", "Page.bringToFront", "Page.handleJavaScriptDialog", "Page.setInterceptFileChooserDialog", "Page.setDownloadBehavior", "Page.getLayoutMetrics",
+    "DOM.enable", "DOM.describeNode", "DOM.resolveNode", "DOM.getFrameOwner", "DOM.getContentQuads", "DOM.scrollIntoViewIfNeeded", "DOM.focus", "Accessibility.enable", "Accessibility.getFullAXTree",
+    "Runtime.callFunctionOn", "Runtime.releaseObject", "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Input.dispatchTouchEvent", "Input.synthesizePinchGesture",
+    "Emulation.setFocusEmulationEnabled", "Fetch.enable", "Fetch.disable", "Fetch.continueRequest", "Fetch.failRequest",
+)
+
+internal fun mayAsk(said: JsonObject): Boolean {
+    val method = said.text("method")
+    val params = said.inner("params")
+    if (method == "Page.setDownloadBehavior" && params.text("behavior") !in setOf("deny", "default")) return false
+    // With more, this could answer requests in the place of a site.
+    if (method == "Fetch.continueRequest" && params.keys != setOf("requestId")) return false
+    return method in MAY_ASK && (method != "Page.navigate" && method != "Target.createTarget" || params.text("url").let { it == "about:blank" || it?.toHttpUrlOrNull() != null })
 }

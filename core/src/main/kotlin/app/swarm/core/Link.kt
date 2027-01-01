@@ -66,7 +66,9 @@ data class Device(
     val auto: Boolean = false,
     /** It can run code in a sandbox for the others. */
     val sandbox: Boolean = false,
-    /** It may work in folders here. One that linked by itself may not until the person says so. */
+    /** This device may use the browser there. */
+    val browser: Boolean = false,
+    /** It may work in folders here, and use the browser. One that linked by itself may not until the person says so. */
     val folderAccess: Boolean = true,
 )
 
@@ -83,7 +85,7 @@ data class DeviceChoice(val chats: Boolean, val folderAccess: Boolean, val auto:
 internal sealed interface Ask {
     /** Link up, with the secret from the other device's code. */
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
-    @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false) : Ask
+    @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false, val browser: Boolean = false) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
     @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
@@ -99,6 +101,10 @@ internal sealed interface Ask {
     @Serializable data class File(val id: String) : Ask
     /** Run this code in the sandbox there. As many files come next as there are [names]. */
     @Serializable data class Code(val language: String, val code: String, val seconds: Int, val names: List<String>, val look: List<String>, val sites: List<String>, val session: String?) : Ask
+    /** A line to the browser on that computer. After [Told.Ok], both sides send the browser's own messages, a frame each. */
+    @Serializable data object Browse : Ask
+    /** The person is using a reply's browser themselves, so it has to wait, or they're done. */
+    @Serializable data class Hold(val messageId: String, val on: Boolean) : Ask
     /** Whether an [Code] would get anywhere now. */
     @Serializable data object Ready : Ask
     /** Something with the files in a linked folder. A [size] means that much content comes next. [passOn]: ask the device that holds it, if this one doesn't. */
@@ -113,7 +119,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val browser: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */

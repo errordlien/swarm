@@ -79,6 +79,8 @@ data class ToolCall(
     val always: String? = null,
     /** There's no "always" for this one. */
     val once: Boolean = false,
+    /** Where the browser is that it used: [HERE], [BrowserPlace.HONEYCOMB] or a linked device. */
+    val browser: String? = null,
     /** What the file it writes held before, if that's short enough to keep. */
     val before: String? = null,
     val result: String? = null,
@@ -387,6 +389,8 @@ data class Settings(
     /** Whether code may run in Docker on this computer, for linked devices too, and the image that was tried out for it. Only for this device. */
     val dockerCode: Boolean = false,
     val dockerTried: String? = null,
+    /** Where the AI's browser runs: a [BrowserPlace], or [BrowserPlace.OFF]. Null until the person picks. Only for this device. */
+    val browser: String? = null,
     /** Makes pictures, for any chat model. Every picture costs something, so the person picks it, on each device. Null until they do: see [pictureModel]. */
     val imageModel: ModelRef? = null,
     /** They turned pictures off, so none is picked for them. */
