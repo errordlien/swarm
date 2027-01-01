@@ -117,9 +117,11 @@ class ReviewTest {
         assertEquals("fix/x", asked.last().url.queryParameter("ref"))
         val next = Regex("Read on from line (\\d+)").find(first)!!.groupValues[1]
         val second = read.run(args("repository" to "o/r", "path" to "a.kt", "start_line" to next)).text
+        // What a way out of the allowed repository would reach.
+        answers["/repos/x/secret/contents/a"] = file("secret")
         // Together they're the whole file, and nothing is left out of either.
         assertEquals(long, (first.substringBeforeLast("[3000 lines") + second).trimEnd())
-        listOf(args("repository" to "o/r/../x", "path" to "a"), args("repository" to "o/r", "path" to "../../../user"), args("repository" to "o/r", "path" to "a", "branch" to "../x")).forEach { assertTrue(runCatching { read.run(it) }.exceptionOrNull() is ChatException) }
+        listOf(args("repository" to "o/r/../x", "path" to "a"), args("repository" to "o/r", "path" to "../../../user"), args("repository" to "o/r", "path" to "a", "branch" to "../x"), args("repository" to "o/r", "path" to "a\\..\\..\\..\\..\\x\\secret\\contents\\a")).forEach { assertTrue(runCatching { read.run(it) }.exceptionOrNull() is ChatException) }
     }
 
     @Test fun `changes a piece of a file on GitHub, on a branch`() = runBlocking {

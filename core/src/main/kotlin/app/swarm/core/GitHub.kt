@@ -139,7 +139,8 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         fun of(args: JsonObject) = args.text("repository")?.let(::repositoryIn)
         fun repository(args: JsonObject) = of(args) ?: throw ChatException("That isn't a repository on GitHub. It should look like owner/repo.")
         fun branch(args: JsonObject) = args.text("branch")?.trim()?.ifEmpty { null }?.also { if (it.length > 200 || !BRANCH.matches(it) || ".." in it) throw ChatException("\"$it\" can't be a branch's name. Use letters, digits, - and /.") }
-        fun path(args: JsonObject) = args.text("path").orEmpty().trim().trim('/').also { if (it.split('/').any { part -> part == ".." || part == "." }) throw ChatException("That isn't a path.") }
+        // In an address \ counts as /, so it would be a way out of the repository that the person allowed.
+        fun path(args: JsonObject) = args.text("path").orEmpty().trim().trim('/').also { if ('\\' in it || it.split('/').any { part -> part == ".." || part == "." }) throw ChatException("That isn't a path.") }
         fun place(repository: String, path: String, branch: String?) = url("repos/$repository/contents/$path", *listOfNotNull(branch?.let { "ref" to it }).toTypedArray())
         // It doesn't change within a reply.
         val mains = HashMap<String, String>()
