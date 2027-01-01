@@ -159,6 +159,8 @@ class ToolsTest {
         val tool = webPageTool(OkHttpClient())
         fun args(path: String) = JsonObject(mapOf("url" to JsonPrimitive(server.url(path).toString())))
         server.enqueue(MockResponse.Builder().setHeader("Content-Type", "text/html").body("<html><head><title>Fish &amp; chips</title><style>x{}</style></head><body><script>bad()</script><p>Hot&#33;</p><a class=x href=\"https://a.example/b\">menu</a></body></html>").build())
+        // At home, so it has to be asked about first.
+        listOf("/", "/a").forEach { assertTrue(tool.doubt!!(args(it), false) != null) }
         assertEquals("Fish & chips\nHot!\nmenu (https://a.example/b)", tool.run(args("/")).text)
         server.enqueue(MockResponse.Builder().code(302).setHeader("Location", "http://192.168.1.1/admin").build())
         assertTrue(tool.run(args("/")).text.contains("moved to http://192.168.1.1/admin"))
