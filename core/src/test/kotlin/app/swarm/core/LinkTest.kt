@@ -177,6 +177,21 @@ class LinkTest {
         Unit
     }
 
+    @Test fun `a correction ends the reply on the other device first`() = runBlocking {
+        val (phone, pc) = pair()
+        model.enqueue(slow("start"))
+        model.enqueue(sse("better"))
+        phone.swarm.send("Hi")
+        phone.until { it.open?.path()?.last()?.text == "start" }
+        assertTrue(phone.swarm.send("Shorter"))
+        assertEquals("better", phone.settled().text)
+        val path = phone.swarm.state.value.open!!.path()
+        assertEquals(listOf("Hi", "start", "Shorter", "better"), path.map { it.text })
+        assertTrue(path[2].refines && phone.swarm.state.value.settings.unsentStops.isEmpty())
+        withTimeout(3_000) { pc.until { it.hosting == 0 } }
+        Unit
+    }
+
     @Test fun `stops work when a folder is taken away or the PC closes`() = runBlocking {
         val (phone, pc) = pair()
         val work = folder.newFolder("work")

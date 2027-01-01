@@ -205,9 +205,26 @@ project to your other devices. Which groups are closed stays on each one.
 
 ### Threads and the coordinator
 
-Every project has a **Coordinator**. Choose it above the message box and give it
-something big and it can split the work into threads: separate chats that work side
-by side and report back to it. It then tells you what came of them.
+Every project has a **Coordinator**, and whatever you say first in a project goes to
+it. Give it something big and it can split the work into threads: separate chats that
+work side by side and report back to it. It then tells you what came of them. Outside
+a project, **New session** talks to Main, which does the same. To have one plain
+conversation instead, press the name above the message box and pick **A separate chat**.
+That's also the better choice for small models that lose track of tools.
+
+The sidebar keeps every thread in one of three places, so none goes missing:
+
+- **Active**: working, waiting its turn, or waiting for your OK.
+- **Idle**: nothing is going on, but there may be more to do. Threads that failed or
+  were stopped stay here.
+- **Archive**: complete. The coordinator files a thread once its work is done, you can
+  do it from the thread's menu, and finished ones go by themselves after a week. Say
+  something in one and it's back.
+
+You don't have to wait for a reply to change it. Send a message while the AI is
+working and it stops there, keeps what it has done so far, and carries on with what
+you said. A command that was running is ended, so it can be half done. The AI is
+told to check.
 
 - Open a thread to see everything in it, or to join in. When you talk to a thread
   yourself, only you get the answer, but the coordinator can look it up.

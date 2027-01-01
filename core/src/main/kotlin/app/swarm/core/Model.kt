@@ -161,6 +161,9 @@ data class Conversation(
     val runsOn: String? = null,
     /** When they last chose that. An older Swarm drops both, and this shows that it wasn't the person. */
     val runsOnAt: Long = 0,
+    /** Put away, or taken back out, by the person or a coordinator. Anything said in it since undoes that. See [stage]. */
+    val archived: Boolean = false,
+    val archivedAt: Long = 0,
 ) {
     /** The one device this may run on, or [HERE], or null if any will do. */
     val tied: String? get() = runsOn ?: folder?.let { model?.device ?: HERE }

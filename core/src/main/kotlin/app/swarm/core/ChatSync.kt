@@ -188,7 +188,7 @@ internal class ChatSync(
             return copy(model = model?.here(), runsOn = if (runsOn == me) HERE else runsOn, messages = messages.map { it.copy(model = it.model?.here()) })
         }
 
-        /** Every message from both. The title comes from the last rename, the project from the last move, where it runs from the last choice of that, and the model, folder and version shown from the last change to those. */
+        /** Every message from both. The title comes from the last rename, the project from the last move, where it runs and whether it's archived from the last choice of those, and the model, folder and version shown from the last change to those. */
         internal fun join(a: Conversation, b: Conversation): Conversation {
             if (a == b) return a
             val newest = if (a.changed != b.changed) maxOf(a, b, compareBy { it.changed }) else maxOf(a, b, compareBy { json.encodeToString(it) })
@@ -198,7 +198,8 @@ internal class ChatSync(
                 .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxWith(compareBy({ m: Message -> m.files.size }, { m -> json.encodeToString(m) })) } }
             val placed = if (a.projectAt != b.projectAt) maxOf(a, b, compareBy { it.projectAt }) else newest
             val tied = if (a.runsOnAt != b.runsOnAt) maxOf(a, b, compareBy { it.runsOnAt }) else newest
-            return newest.copy(runsOn = tied.runsOn, runsOnAt = tied.runsOnAt, projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt))
+            val kept = if (a.archivedAt != b.archivedAt) maxOf(a, b, compareBy { it.archivedAt }) else newest
+            return newest.copy(archived = kept.archived, archivedAt = kept.archivedAt, runsOn = tied.runsOn, runsOnAt = tied.runsOnAt, projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt))
         }
     }
 }
