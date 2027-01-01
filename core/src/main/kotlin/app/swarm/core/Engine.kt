@@ -312,9 +312,10 @@ internal class Engine(
             suspend fun build(past: List<Message>, recap: Recap? = null, squeeze: Squeeze = Squeeze(), done: List<Step> = steps): List<JsonObject> = withContext(Dispatchers.IO) {
                 val skip = squeeze.skipped.size
                 val now = if (done.isEmpty()) past else past + work.blank.copy(steps = done.drop(skip))
-                payload(work, offered, asSystem, now, if (skip == 0) looks else looks.filterKeys { it >= skip }.mapKeys { it.key - skip }, sees, docs, recap, squeeze)
+                payload(work, offered, asSystem, now, if (skip == 0) looks else looks.filterKeys { it >= skip }.mapKeys { it.key - skip }, sees, if (offered.any { it.name == READ_DOC }) docs else read(), recap, squeeze)
             }
             fun size(messages: List<JsonObject>) = tokensIn(messages) + toolSize
+            window?.let { docRoom = docsIn(it) }
             var messages = build(work.history)
             sent = size(messages)
             if (!looked && (!work.provider.home || sent > SURELY_FITS)) {
@@ -322,6 +323,10 @@ internal class Engine(
                 window = rooms.of(work.provider, work.key, work.model.model)
             }
             val window = window ?: return Packed(messages, offered)
+            if (docsIn(window) < docRoom) {
+                docRoom = docsIn(window)
+                if (offered.none { it.name == READ_DOC } && work.docs.isNotEmpty()) { messages = build(work.history); sent = size(messages) }
+            }
             // The answer has to fit too.
             val room = window - (window / 4).coerceAtMost(MOST_ANSWER)
             suspend fun fits(past: List<Message>, recap: Recap?, squeeze: Squeeze): Boolean {
@@ -361,6 +366,18 @@ internal class Engine(
             // As short as it gets. The guess may still be too high.
             clipped = true
             return Packed(messages, offered)
+        }
+
+        private var docRoom = MOST_DOCS
+        private fun docsIn(window: Int) = minOf(MOST_DOCS, window / 4)
+        private var docsRead: Pair<Int, String?>? = null
+
+        /** The project's documents, for a model without the tools to read them. */
+        private suspend fun read(): String? {
+            if (work.docs.isEmpty()) return null
+            docsRead?.takeIf { it.first == docRoom }?.let { return it.second }
+            val about = work.history.filter { it.role == Role.USER }.takeLast(3).joinToString("\n") { it.text.take(4_000) }
+            return work.docs.inFull(about, docRoom).also { docsRead = docRoom to it }
         }
 
         /** Has the model sum up the chat before its newest part. */
@@ -584,7 +601,7 @@ internal class Engine(
                     places.joinToString("\n") { "- ${it.name}/: ${it.where}${if (it.readOnly) " (read only)" else ""}" } +
                     "\nUse your tools to look before you answer, and to check your work. If a folder can't be reached, say so."
             },
-            docs.takeIf { tools.any { it.name == READ_DOC } },
+            docs,
             REVIEW.takeIf { history.lastOrNull { it.role == Role.USER }?.review == true },
             RESEARCH.takeIf { tools.isNotEmpty() && history.lastOrNull { it.role == Role.USER }?.research == true },
             "Today is ${LocalDate.now()}.".takeIf { tools.any { it.name == ServerTools.SEARCH } },
@@ -743,6 +760,8 @@ internal class Engine(
         /** Letters of one message that are read to sum up a chat, and the most goes that takes. */
         private const val KEPT_PIECE = 6_000
         private const val MOST_PARTS = 6
+        /** Tokens of a project's documents that go to a model without tools. They go along with every message. */
+        private const val MOST_DOCS = 16_000
         /** Pictures from tools that go along at once. */
         private const val MAX_LOOKED = 40
         private const val REDRAW_MS = 60L

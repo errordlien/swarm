@@ -49,6 +49,10 @@ without them. Ollama gives a model only 4,000 tokens on a card with less than 24
 raise its context length in Ollama's settings if your memory allows. 32,000 or more
 is best for tools.
 
+A model without tools can't open a [project's docs](#docs-in-projects), so the
+documents that fit best with your question are sent along, up to a quarter of its room
+and 16,000 tokens at the most. It can't change them.
+
 ## Tools
 
 Models that support tools can work in steps, and Swarm asks you before anything

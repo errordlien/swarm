@@ -51,13 +51,13 @@ internal class CatchUp(
         if (left <= 0) return false
         // The newest first: they say the most about how things are now.
         var (chat, unread) = s.chats.values.filter { it.updatedAt in it.learnedAt..at - QUIET_MS && at >= (later[it.id] ?: 0) }.sortedByDescending { it.updatedAt }
-            .firstNotNullOfOrNull { chat -> chat.unread(!s.project(chat.projectId)?.files.isNullOrEmpty(), s.settings.learnFrom)?.takeIf { s.runs(it.model) }?.let { chat to it } } ?: return false
+            .firstNotNullOfOrNull { chat -> chat.unread(s.hasFiles(chat), s.settings.learnFrom)?.takeIf { s.runs(it.model) }?.let { chat to it } } ?: return false
         val provider = s.settings.providers.first { it.id == unread.model.providerId }
         var question = question(unread, s.notes.fitting(unread.text, NOTES_SHOWN))
         // A model at home may not take that much, and the rest can come next time.
         val room = if (provider.home && tokensIn(question) > ROOM_FOR_ALL) rooms.of(provider, key(provider.id), unread.model.model)?.let { it - maxOf(ANSWER_TOKENS, it / 4) } else null
         if (room != null && tokensIn(question) > room) {
-            unread = chat.unread(!s.project(chat.projectId)?.files.isNullOrEmpty(), s.settings.learnFrom, room) ?: return false
+            unread = chat.unread(s.hasFiles(chat), s.settings.learnFrom, room) ?: return false
             question = question(unread, s.notes.fitting(unread.text, room * 3 / 4))
         }
         if (question.length / 4 + ANSWER_TOKENS > left) return false
@@ -89,6 +89,9 @@ internal class CatchUp(
         done(chat.id, ReadChat(unread.upTo.takeIf { whole }, tokens, day, if (whole) found(answer.toString()) else Found()))
         return true
     }
+
+    /** Whether replies may hold words from files without it showing in the chat. */
+    private fun SwarmState.hasFiles(chat: Conversation) = project(chat.projectId)?.let { it.files.isNotEmpty() || it.documents.isNotEmpty() } == true
 
     private fun SwarmState.runs(model: ModelRef) = model.device == null && settings.providers.any { it.id == model.providerId }
 
