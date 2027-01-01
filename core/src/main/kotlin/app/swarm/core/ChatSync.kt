@@ -154,7 +154,7 @@ internal class ChatSync(
     fun file(id: String): ByteArray? = if (id in files()) store.readFile(id) else null
 
     /** The ids of every attached file in use. */
-    fun files() = state.value.chats.values.asSequence().flatMap { it.messages }.flatMap { it.files }.plus(state.value.settings.projects.flatMap { it.files }).map { it.id }.toSet()
+    fun files() = state.value.chats.values.asSequence().flatMap { it.messages }.flatMap { it.files }.map { it.id }.plus(state.value.settings.projects.flatMap { p -> p.files.map { it.id } + p.docs.flatMap { it.files } }).toSet()
 
     companion object {
         private const val BUSY = ""

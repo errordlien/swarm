@@ -187,6 +187,22 @@ class ServerChatsTest {
         assertNull(vault.open(name, ByteArray(0)))
     }
 
+    @Test fun `a project's documents go along, encrypted`() = runBlocking {
+        val old = Device("old")
+        old.store.saveSettings(Settings(projects = listOf(Project("garden", "Garden"))))
+        old.signIn()
+        old.on()
+        old.swarm.saveDoc("garden", "beds.md", "Bed one: tomatoes", new = true)
+        eventually("stored") { items.keys.count { it.startsWith("ada f-") } == 1 }
+        items.forEach { (_, item) -> assertFalse("tomatoes" in item.second.decodeToString()) }
+        val new = Device("new")
+        new.signIn()
+        new.until("list is there") { it.project("garden")?.documents?.singleOrNull()?.name == "beds.md" }
+        val id = new.state.project("garden")!!.documents.single().file
+        eventually("text is there") { new.store.hasFile(id) }
+        assertEquals("Bed one: tomatoes", new.store.readFile(id)!!.decodeToString())
+    }
+
     @Test fun `everything comes back after a reinstall`() = runBlocking {
         val old = Device("old")
         val picture = ByteArray(5000) { (it * 7).toByte() }

@@ -137,6 +137,23 @@ that changes something.
   them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
   pages, but not change the words on a page.
 
+## Docs in projects
+
+Every project keeps its own documentation: Markdown documents under **Docs** in
+the project. Models that can use tools look things up there, and write down what
+lasts, like decisions, plans and how things are built, without being asked. They
+can't delete a document, and the last ten earlier versions of each are kept, so
+you can bring one back. You can write and change them yourself too.
+
+They go to your other devices with the project, over the device link and through
+Honeycomb, encrypted like your chats. If two devices change the same one, the
+newest wins and the other stays under earlier versions. The assistant on
+Honeycomb can read and change the docs of every project it has. Scheduled tasks
+and watches can only read them.
+
+On disk each version is a file in `projects/<project>/docs/`, encrypted wherever
+your chats are. Its name is a fingerprint, as a title there would be readable.
+
 ## Folders in projects
 
 Open a project's **Files** and add a folder **On this device**, on Windows or

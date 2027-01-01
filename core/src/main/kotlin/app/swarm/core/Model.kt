@@ -234,6 +234,8 @@ data class Project(
     val groupAt: Long = 0,
     /** What the AI does here by itself, and what's left of ones taken out. Use [watching]. */
     val watches: List<Watch> = emptyList(),
+    /** What its chats and the person write down about it, and what's left of ones deleted. Use [documents]. */
+    val docs: List<ProjectDoc> = emptyList(),
 ) {
     val watching: List<Watch> get() = if (deleted) emptyList() else watches.filter { !it.gone }
     /** Changes one watch, if it's still here. */
@@ -296,7 +298,7 @@ data class Project(
         val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
         val folders = (folders + other.folders).groupBy { it.id }.toSortedMap().values.map { copies -> copies.maxWith(compareBy({ it.at }, { it.toString() })) }
         val watches = (watches + other.watches).groupBy { it.id }.toSortedMap().values.map { it.reduce(Watch::join) }
-        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches)
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs))
     }
 
     companion object {

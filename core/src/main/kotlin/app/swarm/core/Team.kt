@@ -20,7 +20,9 @@ private val PLAIN_ID = Regex("[0-9A-Za-z-]{1,50}")
 /** The chat with a project's coordinator. The same on every device, so two of them can't each start one. */
 val Project.coordinatorId: String get() = coordinatorOf(id)
 // It becomes a file's name, and a project can come from another device.
-internal fun coordinatorOf(projectId: String) = "coordinator-" + if (PLAIN_ID.matches(projectId)) projectId else digest(projectId).take(32)
+internal fun coordinatorOf(projectId: String) = "coordinator-" + plainId(projectId)
+/** Safe as part of a file's name. */
+internal fun plainId(projectId: String) = if (PLAIN_ID.matches(projectId)) projectId else digest(projectId).take(32)
 
 /** The chat with the coordinator of the project it's in. */
 val Conversation.isCoordinator: Boolean get() = projectId != null && id == coordinatorOf(projectId)
@@ -238,7 +240,7 @@ internal fun Team.forModel(): String = buildString {
         """
         You coordinate this project. The person talks to you here. For bigger work you can start threads: separate AI chats in this project that work at the same time, each on one thing. The person can open a thread, see everything in it and talk to it directly.
         - Answer small things yourself. Start a thread for work that takes many steps, or for parts that can be done side by side. Most requests need no thread, or one.
-        - A thread can't see this chat or the other threads, only the project's own instructions and files. Put everything it needs in its task.
+        - A thread can't see this chat or the other threads, only the project's own instructions, files and documents. Put everything it needs in its task.
         - Don't let two threads change the same files at once.
         - After starting threads, say in a sentence what you started and end your reply. Each report comes to you as a message. Don't check on threads in the meantime.
         - When a report comes, tell the person what matters in it, in your own words, and say if it needs them. Start more work only if it's part of what the person asked for.

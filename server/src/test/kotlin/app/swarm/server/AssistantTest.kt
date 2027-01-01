@@ -126,6 +126,34 @@ class AssistantTest {
         }
     }
 
+    @Test fun `keeps the documents of every project, encrypted`() = runBlocking {
+        a.swarm.saveProject(app.swarm.core.Project(id = "garden", name = "Garden"))
+        a.swarm.saveProject(app.swarm.core.Project(id = "shed", name = "Shed"))
+        answers += calls("create_project_doc", """{"project":"garden","name":"beds.md","content":"Bed one: tomatoes"}""")
+        answers += calls("create_project_doc", """{"name":"beds.md","content":"Bed one: tomatoes"}""")
+        answers += calls("list_project_docs", "{}"); answers += says("Done")
+        say("Write down the beds")
+        assertEquals("Done", heard().second)
+        assertTrue("projects keep their own documentation" in asked.first())
+        assertTrue("They are: Garden, Shed" in asked.last())
+        assertTrue("beds.md (1 KB" in asked.last())
+        val docs = File(folder.root, "projects/garden/docs").listFiles()!!
+        assertTrue(docs.single().name.endsWith(".md"))
+        assertFalse("tomatoes" in docs.single().readBytes().decodeToString())
+        assertFalse(File(folder.root, "projects/shed").exists())
+        // One that's for a task can look, but nobody's there to see what it writes.
+        asked.clear()
+        answers += calls("schedule_task", """{"title":"Beds","instructions":"Read the beds","start":"2026-12-30T09:30","repeat":"once"}"""); answers += says("Ok")
+        say("Later"); heard()
+        now += 3_600_000
+        asked.clear()
+        answers += calls("read_project_doc", """{"project":"Garden","name":"beds.md"}"""); answers += says("Tomatoes")
+        tick()
+        assertTrue("Tomatoes" in heard().second)
+        assertFalse("update_project_doc" in asked.first())
+        assertTrue("Bed one: tomatoes" in asked.last())
+    }
+
     @Test fun `sends the files it makes`() = runBlocking {
         answers += calls("make_document", """{"file_name":"Plan.pdf","markdown":"# Old"}""")
         answers += calls("make_document", """{"file_name":"Plan.pdf","markdown":"# Plan\n\nGo."}"""); answers += says("Done")

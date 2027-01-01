@@ -1,0 +1,195 @@
+package app.swarm.core
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+
+class ProjectDocsTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val server = MockWebServer()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private class Memory : SecretStore { @Volatile var text: String? = null; override fun read() = text; override fun write(text: String) { this.text = text } }
+    private val secrets = Memory()
+    private lateinit var swarm: SwarmController
+    private val project = Project(name = "Garden")
+    /** What the model says next, one for each time it's asked. */
+    private val answers = ConcurrentLinkedQueue<MockResponse>()
+    private val asked = ConcurrentLinkedQueue<JsonObject>()
+
+    private fun says(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":${JsonPrimitive(text)}},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+    private fun uses(vararg calls: Pair<String, JsonObject>) = MockResponse(
+        body = calls.mapIndexed { i, (name, args) -> "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"$name\",\"arguments\":${JsonPrimitive(args.toString())}}}]}}]}\n\n" }.joinToString("") +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+    )
+    private fun args(vararg all: Pair<String, String>) = buildJsonObject { all.forEach { (name, value) -> put(name, value) } }
+    private suspend fun until(test: (SwarmState) -> Boolean) = withTimeout(15_000) { swarm.state.first(test) }
+    private fun now() = swarm.state.value.project(project.id)!!
+    private suspend fun textOf(name: String) = now().document(name)?.let { swarm.file(it.file)!!.decodeToString() }
+    private suspend fun ask(text: String, vararg with: MockResponse): Message {
+        answers += with
+        assertTrue(swarm.send(text))
+        return until { s -> s.open?.busy == false }.open!!.path().last()
+    }
+    private fun Message.calls() = steps.flatMap { it.calls }
+    private fun system() = ((asked.last()["messages"] as JsonArray).first() as JsonObject).text("content").orEmpty()
+    private fun tools() = (asked.last()["tools"] as? JsonArray).orEmpty().mapNotNull { ((it as JsonObject)["function"] as JsonObject).text("name") }.toSet()
+
+    @Before fun begin() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.url.encodedPath.endsWith("/models")) return MockResponse(body = """{"data":[{"id":"m1"}]}""")
+                asked += parse(request.body!!.utf8()) as JsonObject
+                return answers.poll() ?: says("ok")
+            }
+        }
+        server.start()
+        swarm = SwarmController(ChatStore(folder.root), secrets, scope)
+        until { it.loaded }
+        swarm.saveProvider(Provider(id = "p", name = "Home", baseUrl = server.url("/v1").toString()), "secret")
+        swarm.pickModel(ModelRef("p", "m1"))
+        swarm.saveProject(project)
+        swarm.openProject(project.id)
+    }
+
+    @After fun end() { scope.cancel(); server.close() }
+
+    @Test fun `keeps documents while it chats`() = runBlocking {
+        val first = ask(
+            "We went with clay pots",
+            uses("create_project_doc" to args("name" to "Decisions", "content" to "# Decisions\n\n- Clay pots\n"), "update_project_doc" to args("name" to "decisions.md", "old_text" to "- Clay pots", "new_text" to "- Clay pots, as they breathe")),
+            says("Noted in Decisions.md."),
+        )
+        assertEquals(listOf(CallState.DONE, CallState.DONE), first.calls().map { it.state })
+        assertEquals("# Decisions\n\n- Clay pots, as they breathe\n", textOf("decisions.md"))
+        // One reply is one change, however many goes it took.
+        assertEquals(emptyList<DocVersion>(), now().documents.single().past)
+        assertEquals("Decisions.md", now().documents.single().name)
+        assertTrue("Keep them up to date without being asked" in system())
+        assertTrue(DOC_TOOLS.all { it in tools() })
+
+        val second = ask(
+            "Make that plastic",
+            uses("update_project_doc" to args("name" to "Decisions.md", "content" to "# Decisions\n\n- Plastic\n")),
+            uses("read_project_doc" to args("name" to "decisions")),
+            uses("update_project_doc" to args("name" to "Decisions.md", "content" to "# Decisions\n\n- Plastic\n")),
+            uses("create_project_doc" to args("name" to "DECISIONS.md", "content" to "x"), "update_project_doc" to args("name" to "other.md", "content" to "x"), "create_project_doc" to args("name" to "../../etc/passwd", "content" to "x"), "update_project_doc" to args("name" to "decisions.md", "old_text" to "nowhere", "new_text" to "x")),
+            says("Done."),
+        )
+        // It has to read all of it before it replaces it.
+        assertEquals(listOf(CallState.FAILED, CallState.DONE, CallState.DONE) + List(4) { CallState.FAILED }, second.calls().map { it.state })
+        assertEquals("# Decisions\n\n- Plastic\n", textOf("decisions.md"))
+        assertTrue("Decisions.md (1 KB" in system())
+        val doc = now().documents.single()
+        assertEquals(1, doc.past.size)
+        swarm.restoreDoc(project.id, doc.name, doc.past.single())
+        assertTrue("breathe" in textOf("decisions.md")!!)
+        assertEquals(listOf(doc.file), now().documents.single().past.map { it.file })
+    }
+
+    @Test fun `files are Markdown in the project's folder, and last`() = runBlocking {
+        assertEquals("plan.md", swarm.saveDoc(project.id, "plan", "One", new = true))
+        assertTrue(runCatching { swarm.saveDoc(project.id, "Plan.md", "Two", new = true) }.isFailure)
+        swarm.saveDoc(project.id, "plan.md", "Two")
+        val files = File(folder.root, "projects/${project.id}/docs").listFiles()!!.associate { it.name to it.readText() }
+        assertEquals(mapOf("${digest("One")}.md" to "One", "${digest("Two")}.md" to "Two"), files)
+        swarm.close()
+        val again = SwarmController(ChatStore(folder.root), secrets, scope)
+        swarm = again
+        until { it.loaded }
+        assertEquals("Two", textOf("plan.md"))
+        swarm.deleteDoc(project.id, "plan.md")
+        assertEquals(emptyList<ProjectDoc>(), now().documents)
+    }
+
+    @Test fun `outside a project there are none`() = runBlocking {
+        swarm.openProject(null)
+        ask("Hello", says("Hi"))
+        assertFalse(READ_DOC in tools())
+        assertFalse("documentation" in system())
+    }
+
+    @Test fun `reads long ones in parts`() = runBlocking {
+        val long = (1..6_000).joinToString("\n") { "Line $it" }
+        swarm.saveDoc(project.id, "long.md", long, new = true)
+        val reply = ask("Read it", uses("read_project_doc" to args("name" to "long.md")), uses("read_project_doc" to args("name" to "long.md", "from" to "24000")), uses("read_project_doc" to args("name" to "long.md", "from" to "48000")), says("Done"))
+        val parts = reply.calls().map { it.result!!.substringBefore("\n\n[There's more.") }
+        assertEquals(long, parts.joinToString(""))
+    }
+
+    private fun doc(text: String, at: Long, by: String = "", past: List<DocVersion> = emptyList()) = ProjectDoc("a.md", digest(text), 1, at, by, past)
+
+    @Test fun `joins copies the same whichever way round, and loses nothing`() {
+        val start = doc("start", 1)
+        val a = doc("a", 5, past = listOf(start.version))
+        val b = doc("b", 7, past = listOf(start.version))
+        assertEquals(a.join(b), b.join(a))
+        assertEquals(digest("b"), a.join(b).file)
+        assertEquals(listOf(digest("a"), digest("start")), a.join(b).past.map { it.file })
+        val p = Project("p", "P", docs = listOf(b))
+        // A device that's yet to be updated leaves them out of its copy.
+        assertEquals(listOf(b), p.join(Project("p", "P", namedAt = 9)).docs)
+        // Deleted, it stays so, also for a device that was away. One made since has none of the old versions.
+        val gone = Project("p", "P", docs = listOf(a)).withoutDoc("A.md", 8)
+        assertEquals(emptyList<ProjectDoc>(), gone.join(p).documents)
+        val again = gone.writing("a.md", digest("new"), 1, "", 9)
+        assertEquals(emptyList<DocVersion>(), again.join(p).documents.single().past)
+        assertEquals(again.join(p), p.join(again))
+    }
+
+    @Test fun `keeps ten earlier versions`() {
+        val project = (1..20L).fold(Project("p", "P")) { p, i -> p.writing("a.md", digest("$i"), 1, "r$i", i) }
+        assertEquals((19L downTo 10L).toList(), project.documents.single().past.map { it.at })
+    }
+
+    @Test fun `names can't lead elsewhere or say anything odd`() {
+        assertEquals("architecture.md", ProjectDoc.nameFor(" docs/architecture.md "))
+        assertEquals("How it works.md", ProjectDoc.nameFor("How  it works"))
+        listOf("", "../x", "a/b", ".hidden", "a\nb", "x".repeat(90), "a\u202Eb").forEach { assertNull(it, ProjectDoc.nameFor(it)) }
+    }
+
+    @Test fun `encrypts, prunes and moves to new keys`() {
+        fun keys() = HashMap<String, Memory>().let { all -> { name: String -> all.getOrPut(name) { Memory() } } }
+        val old = keys()
+        val dir = folder.newFolder()
+        val store = ChatStore(dir, old)
+        val id = store.addDoc("p", "The secret plan".encodeToByteArray())
+        val spare = store.addDoc("p", "Older".encodeToByteArray())
+        val file = File(dir, "projects/p/docs/$id.md")
+        assertTrue(file.isFile)
+        assertFalse("secret" in file.readText(Charsets.ISO_8859_1))
+        assertEquals("The secret plan", ChatStore(dir, old).readFile(id)!!.decodeToString())
+        store.pruneFiles(setOf(id))
+        assertFalse(store.hasFile(spare))
+        val new = keys()
+        val to = folder.newFolder()
+        ChatStore.copy(dir, to, old, new)
+        assertEquals("The secret plan", ChatStore(to, new).readFile(id)!!.decodeToString())
+        assertTrue(File(to, "projects/p/docs/$id.md").isFile)
+        store.pruneFiles(emptySet())
+        assertFalse(File(dir, "projects/p").exists())
+    }
+}

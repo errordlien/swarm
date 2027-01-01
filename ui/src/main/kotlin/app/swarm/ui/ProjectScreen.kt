@@ -78,6 +78,7 @@ import app.swarm.core.Stage
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
+import app.swarm.core.documents
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -198,7 +199,7 @@ fun ProjectScreen(project: Project, state: SwarmState, swarm: SwarmController, p
                     }
                 }
                 Row(Modifier.padding(start = side - 10.dp, top = 8.dp)) {
-                    listOf("Overview", "Files", "Settings").forEachIndexed { i, name ->
+                    listOf(0 to "Overview", DOCS to "Docs", 1 to "Files", 2 to "Settings").forEach { (i, name) ->
                         Column(Modifier.width(IntrinsicSize.Max).clip(RoundedCornerShape(10.dp)).selectable(i == now, role = Role.Tab) { now = i }, horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(name, Modifier.padding(horizontal = 10.dp, vertical = 11.dp), style = MaterialTheme.typography.labelLarge, color = if (i == now) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                             Box(Modifier.padding(horizontal = 10.dp).fillMaxWidth().height(2.dp).background(if (i == now) MaterialTheme.colorScheme.primary else Color.Transparent))
@@ -214,7 +215,7 @@ fun ProjectScreen(project: Project, state: SwarmState, swarm: SwarmController, p
                         Column(Modifier.widthIn(max = PageWidth).fillMaxWidth().padding(start = side, end = side, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             // A long line of settings is hard to follow across.
                             Column(Modifier.widthIn(max = 680.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (now == 1) FilesTab(project, state, swarm, platform) else SettingsTab(project, state, swarm, onBack)
+                                when (now) { 1 -> FilesTab(project, state, swarm, platform); DOCS -> DocsTab(project, swarm, platform); else -> SettingsTab(project, state, swarm, onBack) }
                             }
                         }
                     }
@@ -225,6 +226,9 @@ fun ProjectScreen(project: Project, state: SwarmState, swarm: SwarmController, p
 }
 
 private val PageWidth = 1080.dp
+
+/** The tab with the project's documents. */
+const val DOCS = 3
 
 @Composable
 private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, wide: Boolean, side: Dp, onTab: (Int) -> Unit, onSettings: (SettingsPage?) -> Unit, onChat: () -> Unit) {
@@ -295,6 +299,15 @@ private fun About(project: Project, onTab: (Int) -> Unit) = Column(verticalArran
         Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Change the instructions", role = Role.Button) { onTab(2) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Instructions", style = MaterialTheme.typography.titleSmall)
             Text(project.instructions.ifBlank { "Tell the AI what to know or do in every chat here." }, maxLines = 6, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
+        }
+    }
+    Panel {
+        Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the documents", role = Role.Button) { onTab(DOCS) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Docs", style = MaterialTheme.typography.titleSmall)
+            val docs = project.documents.sortedByDescending { it.at }
+            if (docs.isEmpty()) Text("The AI writes down what's worth keeping as you work.", style = MaterialTheme.typography.bodySmall, color = quiet)
+            docs.take(5).forEach { Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
+            if (docs.size > 5) Text("${docs.size - 5} more", style = MaterialTheme.typography.bodySmall, color = quiet)
         }
     }
     Panel {
@@ -392,12 +405,12 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     Section("Sidebar")
     GroupPicker(group, state) { group = it }
     Section("Delete")
-    Text("Its instructions and files go, on your other devices too. Its chats stay.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    Text("Its instructions, documents and files go, on your other devices too. Its chats stay.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     OutlinedButton({ deleting = true }, shape = RoundedCornerShape(14.dp)) { Text("Delete project", color = MaterialTheme.colorScheme.error) }
     if (deleting) AlertDialog(
         onDismissRequest = { deleting = false },
         title = { Text("Delete this project?") },
-        text = { Text("Its instructions and files will be gone, on your other devices too. Its chats and threads stay, outside any project. Work its coordinator has going stops.") },
+        text = { Text("Its instructions, documents and files will be gone, on your other devices too. Its chats and threads stay, outside any project. Work its coordinator has going stops.") },
         confirmButton = { TextButton({ deleting = false; swarm.deleteProject(project.id); onGone() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
     )
