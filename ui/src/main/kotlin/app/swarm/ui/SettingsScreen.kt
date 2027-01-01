@@ -268,6 +268,7 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
         }
     }
     if (offers.isEmpty() && !state.searches) Text("To search the web, turn on AI tools in your Honeycomb and sign in with Matrix under Account and sync, or add Exa or Tavily below.", color = quiet, style = MaterialTheme.typography.bodySmall)
+    PasswordsSection(state, swarm, platform)
     Text("Services", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
     if (state.settings.servers.isEmpty()) Text("Connect Microsoft 365, GitHub, Home Assistant and others, or any MCP server.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     else Panel {

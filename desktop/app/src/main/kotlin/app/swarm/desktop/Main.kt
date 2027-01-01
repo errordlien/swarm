@@ -21,6 +21,7 @@ import androidx.compose.ui.window.rememberWindowState
 import app.swarm.core.ChatStore
 import app.swarm.core.FolderPlaces
 import app.swarm.core.DockerCode
+import app.swarm.core.ProtonPass
 import app.swarm.core.LocalCode
 import app.swarm.core.LocalFiles
 import app.swarm.core.News
@@ -73,8 +74,9 @@ fun main() {
     }
     show.delete()
     clearPages()
+    ProtonPass.clearOld()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) }, docker = DockerCode(File(dataDir, "docker")), runsWatches = true, catchesUp = true)
+    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) }, docker = DockerCode(File(dataDir, "docker")), passwords = ProtonPass(File(dataDir, "proton-pass")), runsWatches = true, catchesUp = true)
     val updates = desktopUpdates(File(dataDir, "updates"), scope)
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform(updates) }

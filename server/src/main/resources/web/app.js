@@ -332,6 +332,28 @@ function qr(rows) {
   return svg
 }
 
+/** Their password manager, which hands out keys without the AI model seeing them. */
+function vaultCard() {
+  const v = state.vault
+  if (!v) return []
+  const help = h('a', { href: 'https://proton.me/support/pass-access-tokens', target: '_blank', rel: 'noreferrer' }, 'How to make one')
+  return [
+    h('h2', {}, 'Passwords'),
+    h('.card', {}, h('h3', {}, v.name),
+      h('p.quiet', {}, `Services can use a key that stays in ${v.name}: write where it is there instead of the key, like pass://Vault/Item/password. The AI model never sees it.`),
+      v.count !== null && h('p', {}, `Connected. I can see ${v.count} ${v.count === 1 ? 'entry' : 'entries'}.`), v.note && h('p.quiet', {}, v.note),
+      h('.row', {}, v.count !== null
+        ? h('button.danger', { onclick: confirm(`Disconnect ${v.name}?`, 'Its access token is deleted from this server. Delete it in Proton Pass too, and it stops working everywhere.', 'Disconnect', 'vault/remove', {}) }, 'Disconnect')
+        : h('button', { disabled: v.busy, onclick: () => ask({
+          title: `Connect ${v.name}`, yes: 'Connect',
+          body: [h('p', {}, 'You need a paid Proton plan. In Proton Pass on the web, make an access token for an AI agent. Give it a vault with only what I need, not your whole account. ', help),
+            h('p', {}, h('b', {}, 'Use a token only for this server. '), 'It\'s encrypted on the disk, but while I\'m running, whoever has full control of the server could get at it, and at the vaults you give it.'),
+            field('Access token', 'token', { type: 'password', autocomplete: 'off', required: true })],
+          work: f => send('vault', { token: f.get('token') }).then(() => {}),
+        }) }, v.busy ? 'Connecting…' : 'Connect'))),
+  ]
+}
+
 function connectionsView() {
   const model = state.model
   const other = h('button.text', { onclick: () => ask({ title: 'Type a model\'s name', body: [h('label', {}, 'Provider', h('select', { name: 'provider' }, state.providers.map(p => h('option', { value: p.id }, p.name)))), field('Model', 'model', { required: true })], yes: 'Use it', async work(f) { await send('model', { provider: f.get('provider'), model: f.get('model') }) } }) }, 'Type a name instead')
@@ -353,6 +375,8 @@ function connectionsView() {
     h('details', { open: state.servers.length === 0 || opened.has('presets'), ontoggle() { this.open ? opened.add('presets') : opened.delete('presets') } }, h('summary', {}, 'Connect a service'),
       state.presets.servers.filter(x => !state.servers.some(s => s.preset === x.id)).map(x => h('.row', { style: 'padding:.5rem 0' }, h('.grow', {}, h('h3', {}, x.name), h('p.quiet', {}, x.about)), h('button', { onclick: () => server(null, x) }, 'Connect'))),
       h('.row', {}, h('button', { onclick: () => server() }, 'Add another MCP server'))),
+
+    vaultCard(),
 
     h('h2', {}, 'Swarm app'),
     h('p.quiet', {}, 'Link the Swarm app on your phone or PC. Our chat then shows up there too, your chats there can use what\'s connected here, and I can use models on your PC while it\'s on.'),

@@ -58,6 +58,8 @@ internal data class Work(
     /** Documents of the chat's project, or for an assistant on a server, of every project. */
     val docs: List<DocShelf> = emptyList(),
     val docsOnlyRead: Boolean = false,
+    /** Whether it may use the password manager, if one is connected here. */
+    val secrets: Boolean = true,
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -90,6 +92,7 @@ internal class Engine(
     private val near: suspend () -> NearBox? = { null },
     /** What each model can take at once. */
     val rooms: Rooms = Rooms(),
+    private val vault: Vault? = null,
 ) {
     /** Replies for which [near] went wrong, so it's asked again whether that's still there. */
     private val doubted: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -111,12 +114,24 @@ internal class Engine(
     private val withoutPictures: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
     /** Checks everything the person named for [server] can be reached. */
-    suspend fun check(server: ToolServer, key: String?) = builtIns[server.url]?.check(key, server.mailboxes)
+    suspend fun check(server: ToolServer, key: String?) = builtIns[server.url]?.check(real(server, key), server.mailboxes)
 
     /** Checks a tool server answers, and returns what it offers. */
-    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key)?.map { it.copy(reads = true) } ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
+    suspend fun open(server: ToolServer, key: String?): List<ServerTool> = openWith(server, real(server, key))
 
-    fun forget(serverId: String) = sessions.keys.removeAll { it.first == serverId }
+    private suspend fun openWith(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key)?.map { it.copy(reads = true) } ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
+
+    fun forget(serverId: String) { opened.keys.removeAll { it.first == serverId }; sessions.keys.removeAll { it.first == serverId } }
+
+    /** Keys that came from the password manager, by server and the address there, so its log doesn't get an entry for each call. */
+    private val opened = ConcurrentHashMap<Pair<String, String>, Pair<String, Long>>()
+
+    private suspend fun real(server: ToolServer, key: String?): String? {
+        if (key == null || !key.startsWith("pass://")) return key
+        val vault = vault?.takeIf { it.on } ?: throw ChatException("The key for ${server.name} is in a password manager that isn't connected on this device. Connect it in Settings, or enter the key itself.")
+        opened[server.id to key]?.let { (value, until) -> if (System.currentTimeMillis() < until) return value }
+        return vault.real(key, "connect to ${server.name}")!!.also { opened[server.id to key] = it to System.currentTimeMillis() + KEY_MS }
+    }
 
     /** Answers a tool's question: which reply, which of its steps, which call. */
     fun answer(messageId: String, step: Int, call: Int, answer: Answer) {
@@ -187,7 +202,7 @@ internal class Engine(
                                 if (++ticks % SAVE_EVERY == 0) checkpoint()
                             }
                         }
-                        client.chat(provider, key, model.model, messages, tools.map { it.forModel() }, withLooks = sees && looks.isNotEmpty()).collect { event ->
+                        client.chat(provider, key, model.model, veiled(messages), tools.map { it.forModel() }, withLooks = sees && looks.isNotEmpty()).collect { event ->
                             when (event) {
                                 is ChatEvent.Text -> synchronized(lock) { text.append(event.text) }
                                 is ChatEvent.Reasoning -> synchronized(lock) { reasoning.append(event.text); reasoningField = event.field }
@@ -264,6 +279,9 @@ internal class Engine(
             withContext(NonCancellable) { checkpoint() }
         }
     }
+
+    /** Wherever a secret got into the chat from, like a file a command wrote, it goes no further. */
+    private fun veiled(messages: List<JsonObject>) = vault?.veil?.let { veil -> messages.map(veil::hide) } ?: messages
 
     private class Packed(val messages: List<JsonObject>, val tools: List<Tool>)
 
@@ -428,7 +446,7 @@ internal class Engine(
             val answer = StringBuilder()
             var written = 0
             var used: Long? = null
-            client.chat(work.provider, work.key, work.model.model, messages).collect { event ->
+            client.chat(work.provider, work.key, work.model.model, veiled(messages)).collect { event ->
                 when (event) {
                     is ChatEvent.Text -> { answer.append(event.text); written += event.text.length }
                     is ChatEvent.Reasoning -> written += event.text.length
@@ -467,14 +485,15 @@ internal class Engine(
     /** Runs one call, asking first if it should, and records how it went through [set]. Returns pictures for the model. */
     private suspend fun use(work: Work, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, files: ChatFiles, outside: Boolean, set: ((ToolCall) -> ToolCall) -> Unit): List<Look>? {
         fun done(result: ToolResult): List<Look>? {
-            set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(result.text)) }
+            set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(vault?.veil?.hide(result.text) ?: result.text)) }
             return result.looks.ifEmpty { null }
         }
         val tool = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
         cutIn(arguments)?.let { return done(ToolResult("Nothing was done. This has \"$it\" in it, where Swarm shortened something you read, so the part in between would be lost. Get the missing part first, or change only the lines that need it instead of sending the whole text.", failed = true)) }
+        if (Veil.MARK in call.arguments) return done(ToolResult("Nothing was done. This has \"${Veil.MARK}\" in it, where Swarm hid a secret you weren't shown. Change only the lines that need it, and leave those alone.", failed = true))
         tool.about(arguments)?.let { about -> set { it.copy(about = about) } }
-        tool.before(arguments)?.let { before -> set { it.copy(before = before) } }
+        tool.before(arguments)?.let { before -> set { it.copy(before = vault?.veil?.hide(before) ?: before) } }
         val doubt = doubtOf(work, tool, arguments, outside)
         val covered = (doubt?.covers ?: listOf(tool.covers(arguments))).map { listOf(work.chatId, work.folder.orEmpty(), tool.name, tool.title, it) }
         if (doubt != null && (doubt.once || covered.any { it !in allowed })) {
@@ -532,15 +551,18 @@ internal class Engine(
         val folder = work.folder
         val tools = mutableListOf<Tool>()
         val open = folder?.takeIf { computer != null }?.let(::File)
+        val vault = vault?.takeIf { it.on && work.secrets }
         if (work.folders.isNotEmpty()) {
             val places = places(work)
             tools += fileTools(places, pdf = pdf)
-            if (computer != null) places.filter { it.folder != null }.ifEmpty { null }?.let { tools += commandTool(it) }
-        } else if (open != null) tools += computer!!(open)
+            if (computer != null) places.filter { it.folder != null }.ifEmpty { null }?.let { tools += commandTool(it, vault = vault) }
+        } else if (open != null) tools += computer!!(open).map { if (vault != null && it.name == "run_command") commandTool(listOf(Mount("", "", "", readOnly = false, LocalFiles(open), open)), named = false, vault) else it }
+        // Only where there's something to do with what it finds.
+        if (vault != null && tools.any { it.name == "run_command" }) tools += vault.findTool()
         val pages = found.getOrPut(work.chatId) { FoundPages() }
         // Their own links are their go-ahead.
         work.history.filter { it.role == Role.USER && !it.fromTeam }.forEach { said -> ADDRESS.findAll(said.text).forEach { link -> link.value.trimEnd('.', ',', ';', ':', '!', '?').toHttpUrlOrNull()?.let(pages::add) } }
-        val github = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { key(it.id) }
+        val github = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { s -> key(s.id)?.let { if (it.startsWith("pass://")) try { real(s, it) } catch (_: ChatException) { null } else it } }
         tools += gitHub.tools(github) { spot -> work.history.any { it.role == Role.USER && spot in it.text } }
         val offers = if (settings.serverTools) server?.offers() else null
         if (offers?.search == true) tools += server!!.searchTool(pages)
@@ -583,7 +605,7 @@ internal class Engine(
         val auto = server.permission(tool.name) == Permission.AUTO
         if (server.preset != GITHUB) return if (auto) { _, _ -> null } else null
         return { args, _ ->
-            val doubt = GitHubCare.doubt(tool, args) { gitHub.look(it, key ?: signIn.access(server)) }
+            val doubt = GitHubCare.doubt(tool, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) }
             if (auto || doubt?.once == true) doubt else Doubt(doubt?.why)
         }
     }
@@ -603,7 +625,7 @@ internal class Engine(
     private suspend fun callServer(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
         // They may have changed their mind since the reply began.
         if (settings().servers.firstOrNull { it.id == server.id }?.permission(tool.name) == Permission.OFF) return ToolResult("The person has turned this tool off. Carry on without it.", failed = true)
-        if (!key.isNullOrBlank()) return callWith(server, key, tool, arguments)
+        if (!key.isNullOrBlank()) return callWith(server, real(server, key), tool, arguments)
         val access = signIn.access(server)
         return try {
             callWith(server, access, tool, arguments)
@@ -798,6 +820,7 @@ internal class Engine(
         private const val MAX_LOOKED = 40
         private const val REDRAW_MS = 60L
         private const val SAVE_EVERY = 50
+        private const val KEY_MS = 15 * 60_000L
         const val MAX_TOTAL = 24L * 1024 * 1024
     }
 }

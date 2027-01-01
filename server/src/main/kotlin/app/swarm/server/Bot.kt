@@ -1,5 +1,6 @@
 package app.swarm.server
 
+import app.swarm.core.ProtonPass
 import app.swarm.core.Attachment
 import app.swarm.core.ChatException
 import kotlinx.coroutines.CoroutineScope
@@ -67,7 +68,7 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         return new
     }
 
-    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved) }
+    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved, passwords = ProtonPass(File(config.data, "proton-pass"))) }
 
     /** Opens someone's assistant with what their browser or recovery code has. */
     fun unlock(resident: Resident, id: String, secret: String): Boolean {
