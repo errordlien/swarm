@@ -207,7 +207,7 @@ internal class Engine(
                     if (++shorter > MAX_SHORTER || !packer.shrink(e.limit)) throw e
                     continue
                 } catch (e: CrashedException) {
-                    if (text.isNotBlank() || reasoning.isNotBlank() || shorter > 0 || !provider.home || !packer.shrink(packer.sent / 2)) throw e
+                    if (text.isNotBlank() || reasoning.isNotBlank() || shorter > 0 || !provider.home || packer.sent <= SURELY_FITS || !packer.shrink(packer.sent / 2)) throw e
                     shorter = MAX_SHORTER
                     packer.crashed = true
                     continue
