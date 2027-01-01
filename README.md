@@ -223,7 +223,8 @@ Goes ahead by itself:
   change shows in the chat.
 - Everyday Git: looking, adding, committing, switching branches, fetching,
   merging, and pushing to a branch that isn't the main one. Git is asked first
-  where a push would go.
+  where a push would go. A push chained after other changes isn't run: the
+  model is told to push in a command of its own.
 - On GitHub: reading, and making branches, commits on them and pull requests in
   repositories you can push to.
 - Installing packages in the code sandbox.

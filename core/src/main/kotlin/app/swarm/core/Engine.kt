@@ -488,6 +488,7 @@ internal class Engine(
         tool.browser()?.let { place -> set { it.copy(browser = place) } }
         tool.before(arguments)?.let { before -> set { it.copy(before = before) } }
         val doubt = doubtOf(work, tool, arguments, outside)
+        doubt?.instead?.let { return done(ToolResult(it, failed = true)) }
         val covered = (doubt?.covers ?: listOf(tool.covers(arguments))).map { listOf(work.chatId, work.folder.orEmpty(), tool.shares ?: tool.name, if (tool.shares != null) "" else tool.title, it) }
         if (doubt != null && (doubt.once || covered.any { it !in allowed })) {
             val key = place(messageId, step, at)
