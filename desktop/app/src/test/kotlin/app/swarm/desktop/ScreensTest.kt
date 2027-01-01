@@ -414,8 +414,12 @@ class ScreensTest {
         thread(3, "Find a supplier")
         draw("coordinator-wide", 1180, 900, dark = true, open = lead, before = { it.openProject(project.id); it.open(lead) })
         draw("coordinator-phone", 400, 860, dark = false, open = lead)
+        // Another project and Main have threads of their own, each under it.
+        store.saveSettings(store.loadSettings().let { it.copy(projects = it.projects + MAIN_CHANNEL + Project(id = "shed", name = "Shed", icon = "home", color = "teal")) })
+        store.saveChat(Conversation("thread-00000000000a", "Price the timber", 1, 5, listOf(Message("p1", null, Role.USER, "Price it", createdAt = 1), reply("p2", "p1", "", state = MessageState.STOPPED)), "p2", model, projectId = "shed"))
+        store.saveChat(Conversation("thread-00000000000b", "Compare three plumbers", 1, 5, listOf(Message("q1", null, Role.USER, "Compare", createdAt = 1), reply("q2", "q1", "", state = MessageState.STOPPED)), "q2", model, projectId = MAIN_CHANNEL.id))
         // One thread in each stage, with the archive opened.
-        draw("thread-stages-wide", 1180, 900, dark = false, open = "thread-000000000002", before = { it.foldGroup(" archive", true) })
+        draw("thread-stages-wide", 1180, 900, dark = false, open = "thread-000000000002", before = { it.foldGroup(" archive garden", true) })
         draw("new-session-in-project", 1180, 800, dark = true, open = null, before = { it.openProject(project.id) })
         draw("thread-phone", 400, 860, dark = true, open = "thread-000000000001")
         for (dark in listOf(true, false)) for (wide in listOf(true, false)) draw("project-page-${if (wide) "wide" else "phone"}-${if (dark) "dark" else "light"}", if (wide) 1000 else 400, 900, dark, open = null) {

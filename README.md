@@ -229,7 +229,8 @@ a project, **New session** talks to Main, which does the same. To have one plain
 conversation instead, press the name above the message box and pick **A separate chat**.
 That's also the better choice for small models that lose track of tools.
 
-The sidebar keeps every thread in one of three places, so none goes missing:
+The sidebar keeps threads under their own project or channel, each in one of three
+places, so none goes missing:
 
 - **Active**: working, waiting its turn, or waiting for your OK.
 - **Idle**: nothing is going on, but there may be more to do. Threads that failed or
