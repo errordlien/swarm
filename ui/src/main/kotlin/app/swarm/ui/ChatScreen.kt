@@ -58,6 +58,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RateReview
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
@@ -151,7 +152,7 @@ import kotlinx.coroutines.withContext
 
 private val ReadingWidth = 768.dp
 
-data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false, val review: Boolean = false)
+data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false, val review: Boolean = false, /** The skill to use, by id. */ val skill: String? = null)
 
 @Composable
 fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: (SettingsPage?) -> Unit, onProject: (String) -> Unit) {
@@ -198,10 +199,10 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                     if (fresh && connected) SessionPick(state, swarm)
                     // Always at this place in the code, so it keeps the cursor when the first message moves it down.
                     if (chat?.isWatch == true) WatchFoot(chat, state, swarm) else Composer(
-                        draft, state, swarm, platform, starts, { onSettings(SettingsPage.MODELS) }, change,
+                        draft, state, swarm, platform, starts, { onSettings(SettingsPage.MODELS) }, { onSettings(SettingsPage.SKILLS) }, change,
                         onSend = {
                             val now = drafts[place] ?: Draft()
-                            if (swarm.begin(now.text, now.files, now.research && state.searches, now.review)) drafts.remove(place)
+                            if (swarm.begin(now.text, now.files, now.research && state.searches, now.review, now.skill)) drafts.remove(place)
                         },
                     )
                     if (centred) Box(Modifier.weight(1f)) { if (draft == Draft()) Starters(state, swarm, platform, start) }
@@ -312,9 +313,9 @@ private fun Starters(state: SwarmState, swarm: SwarmController, platform: Platfo
         Modifier.widthIn(max = ReadingWidth).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (state.searches) Starter(Icons.Outlined.TravelExplore, "Research a topic") { onChange { it.copy(research = true, review = false) } }
+        if (state.searches) Starter(Icons.Outlined.TravelExplore, "Research a topic") { onChange { it.copy(research = true, review = false, skill = null) } }
         Starter(Icons.Outlined.Description, "Make a document") { onChange { it.copy(text = "Make a Word document about ") } }
-        Starter(Icons.Outlined.RateReview, "Review code") { onChange { it.copy(research = false, review = true) } }
+        Starter(Icons.Outlined.RateReview, "Review code") { onChange { it.copy(research = false, review = true, skill = null) } }
         if (platform.isDesktop && state.device == null) Starter(Icons.Outlined.FolderOpen, "Work in a folder") { scope.launch { platform.pickFolder()?.let { swarm.workIn(it, HERE) } } }
     }
 }
@@ -384,7 +385,7 @@ private fun Messages(chat: Conversation, corrected: Set<String>, state: SwarmSta
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
                 if (message.fromWatch) WatchReport(message, state, swarm, platform)
                 else if (message.fromTeam) TeamMessage(if (message.fromMain) "From Main" else if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
-                else if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
+                else if (message.role == Role.USER) UserMessage(chat, message, message.skill?.let { id -> state.skills.firstOrNull { it.id == id }?.name }, state.replying, swarm, platform)
                 else Reply(chat, message, message.id in corrected, state, swarm, platform, onOpen)
             }
         }
@@ -399,7 +400,7 @@ private fun Messages(chat: Conversation, corrected: Set<String>, state: SwarmSta
 }
 
 @Composable
-private fun UserMessage(chat: Conversation, message: Message, busy: Boolean, swarm: SwarmController, platform: Platform) {
+private fun UserMessage(chat: Conversation, message: Message, skill: String?, busy: Boolean, swarm: SwarmController, platform: Platform) {
     var editing by remember { mutableStateOf(false) }
     val pointer = remember { MutableInteractionSource() }
     val under by pointer.collectIsHoveredAsState()
@@ -416,6 +417,7 @@ private fun UserMessage(chat: Conversation, message: Message, busy: Boolean, swa
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (message.research || message.review) Text(if (message.research) "Research" else "Code review", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            skill?.let { Text(it, Modifier.padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
             Versions(chat, message, busy, swarm)
             Row(Modifier.alpha(if (!platform.isDesktop || under) 1f else 0f)) {
                 Action(Icons.Outlined.ContentCopy, "Copy") { platform.copy(message.text) }
@@ -566,6 +568,7 @@ internal fun Composer(
     platform: Platform,
     starts: Int,
     onSettings: () -> Unit,
+    onSkills: () -> Unit,
     onChange: ((Draft) -> Draft) -> Unit,
     hint: String = "Ask anything",
     onSend: () -> Unit,
@@ -574,6 +577,8 @@ internal fun Composer(
     var choosing by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var ways by remember { mutableStateOf(false) }
+    var learning by remember { mutableStateOf(false) }
+    val skills = state.skills.filter { it.on }
     val researching = draft.research && state.searches
     var problem by remember { mutableStateOf<String?>(null) }
     val shape = RoundedCornerShape(24.dp)
@@ -617,6 +622,9 @@ internal fun Composer(
         if (researching || draft.review) {
             Tag(if (researching) Icons.Outlined.TravelExplore else Icons.Outlined.RateReview, if (researching) "Research" else "Code review", "An ordinary answer instead") { onChange { it.copy(research = false, review = false) } }
         }
+        draft.skill?.let { id -> skills.firstOrNull { it.id == id } }?.let { skill ->
+            Tag(Icons.Outlined.School, skill.name, "Don't use this skill") { onChange { it.copy(skill = null) } }
+        }
         problem?.let { Text(it, Modifier.padding(horizontal = 8.dp).clickable { problem = null }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         BasicTextField(
             typed, { now -> typed = now; onChange { it.copy(text = now.text) } },
@@ -656,7 +664,7 @@ internal fun Composer(
                 Box(
                     Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(role = ButtonRole.Button) { ways = true },
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.Add, "Add files, a folder, research or a code review", Modifier.size(20.dp)) }
+                ) { Icon(Icons.Outlined.Add, "Add files, a folder, research, a code review or a skill", Modifier.size(20.dp)) }
                 DropdownMenu(ways, { ways = false }) {
                     DropdownMenuItem({ Choice("Attach files", "Pictures, documents, text and code") }, { ways = false; attach() }, leadingIcon = { Icon(Icons.Outlined.AttachFile, null) })
                     if (away.isNotEmpty() || platform.isDesktop) DropdownMenuItem(
@@ -665,12 +673,13 @@ internal fun Composer(
                     )
                     DropdownMenuItem(
                         { Choice("Research", if (state.searches) "Search widely and write a report with sources" else "Needs web search. See Tools in Settings.") },
-                        { onChange { it.copy(research = true, review = false) }; ways = false }, enabled = state.searches, leadingIcon = { Icon(Icons.Outlined.TravelExplore, null) },
+                        { onChange { it.copy(research = true, review = false, skill = null) }; ways = false }, enabled = state.searches, leadingIcon = { Icon(Icons.Outlined.TravelExplore, null) },
                     )
                     DropdownMenuItem(
                         { Choice("Review code", "A pull request, a folder's changes or code you paste") },
-                        { onChange { it.copy(research = false, review = true) }; ways = false }, leadingIcon = { Icon(Icons.Outlined.RateReview, null) },
+                        { onChange { it.copy(research = false, review = true, skill = null) }; ways = false }, leadingIcon = { Icon(Icons.Outlined.RateReview, null) },
                     )
+                    DropdownMenuItem({ Choice("Use a skill", "Instructions for a kind of job, like changing code") }, { ways = false; learning = true }, leadingIcon = { Icon(Icons.Outlined.School, null) })
                 }
                 if (away.isNotEmpty()) DropdownMenu(choosing, { choosing = false }) {
                     if (device != null && device.folders.isEmpty()) Text("To work on ${device.name}, open Swarm's Settings there and add a folder for linked devices.", Modifier.widthIn(max = 280.dp).padding(16.dp))
@@ -697,6 +706,7 @@ internal fun Composer(
             }
         }
     }
+    if (learning) SkillPicker(skills, onSkills, { skill -> onChange { it.copy(skill = skill.id, research = false, review = false) } }) { learning = false }
     if (picking) ModelPicker(state, swarm, state.model ?: state.picked, swarm::pickModel, state.tied, swarm::runOn) { picking = false }
 }
 
@@ -749,9 +759,11 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
             val typed = query.trim()
             groups.forEachIndexed { i, group ->
-                val models = group.models.filter { it.contains(typed, ignoreCase = true) }
+                val models = group.shown.filter { it.contains(typed, ignoreCase = true) }
                 // Some providers don't list everything they serve.
                 val rows = if (typed.isNotEmpty() && group.models.none { it.equals(typed, ignoreCase = true) }) models + typed else models
+                // All of it is hidden, and it isn't what's being looked for.
+                if (rows.isEmpty() && group.models.isNotEmpty()) return@forEachIndexed
                 item(key = "group $i") { Text(group.name, Modifier.padding(start = 12.dp, top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = quiet) }
                 items(rows, key = { "$i/$it" }) { model ->
                     val listed = model in group.models
@@ -773,6 +785,8 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
                     }
                 }
             }
+            val hidden = groups.sumOf { g -> g.models.count { it !in g.shown && it.contains(typed, ignoreCase = true) } }
+            if (hidden > 0) item(key = "hidden") { Text("$hidden hidden. Change that in Settings, under Models.", Modifier.padding(12.dp), style = small, color = quiet) }
         }
     }
 }

@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
 fun ImageModelRow(state: SwarmState, swarm: SwarmController) {
     var picking by remember { mutableStateOf(false) }
     val used = state.settings.pictureModel()
-    val provider = state.settings.providers.firstOrNull { it.id == used?.providerId }
+    val provider = state.settings.near.firstOrNull { it.id == used?.providerId }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(if (provider != null) "Make pictures with ${used?.model} at ${provider.name}" else "Make and change pictures", style = MaterialTheme.typography.titleSmall)
@@ -51,7 +51,7 @@ fun ImageModelRow(state: SwarmState, swarm: SwarmController) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        TextButton({ picking = true }, enabled = state.settings.providers.isNotEmpty()) { Text(if (provider != null) "Change" else "Pick") }
+        TextButton({ picking = true }, enabled = state.settings.near.isNotEmpty()) { Text(if (provider != null) "Change" else "Pick") }
     }
     if (picking) ImageModelDialog(state, swarm) { picking = false }
 }
@@ -62,7 +62,7 @@ fun ImageModelDialog(state: SwarmState, swarm: SwarmController, onClose: () -> U
     /** Providers whose other models are shown too. */
     var opened by remember { mutableStateOf(emptySet<String>()) }
     val lists = remember { mutableStateMapOf<String, PictureModels>() }
-    LaunchedEffect(state.settings.providers) { state.settings.providers.forEach { provider -> launch { lists[provider.id] = swarm.pictureModels(provider) } } }
+    LaunchedEffect(state.settings.near) { state.settings.near.forEach { provider -> launch { lists[provider.id] = swarm.pictureModels(provider) } } }
     val used = state.settings.pictureModel()
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val small = MaterialTheme.typography.bodySmall
@@ -70,10 +70,11 @@ fun ImageModelDialog(state: SwarmState, swarm: SwarmController, onClose: () -> U
         SearchBox(typed, { typed = it }, "Search models", Icons.Outlined.Search, Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
             val wanted = typed.trim()
-            state.settings.providers.forEach { provider ->
+            state.settings.near.forEach { provider ->
+                fun List<String>?.wanted() = orEmpty().filter { it.contains(wanted, ignoreCase = true) && !state.settings.hides(provider.id, it) }
                 val list = lists[provider.id]
-                val known = list?.known.orEmpty().filter { it.contains(wanted, ignoreCase = true) }
-                val others = list?.others.orEmpty().filter { it.contains(wanted, ignoreCase = true) }
+                val known = list?.known.wanted()
+                val others = list?.others.wanted()
                 fun models(names: List<String>, typed: Boolean = false) = items(names, key = { "${provider.id}/$it" }) { model ->
                     val ref = ModelRef(provider.id, model)
                     Text(
@@ -94,13 +95,13 @@ fun ImageModelDialog(state: SwarmState, swarm: SwarmController, onClose: () -> U
                     )
                 }
                 models(known)
-                if (list != null && list.known.isNotEmpty() && list.others.isNotEmpty() && wanted.isEmpty()) item(key = "${provider.id} others") {
+                if (list != null && list.known.isNotEmpty() && others.isNotEmpty() && wanted.isEmpty()) item(key = "${provider.id} others") {
                     val open = provider.id in opened
-                    TextButton({ opened = if (open) opened - provider.id else opened + provider.id }) { Text(if (open) "Hide other models" else "Show ${list.others.size} other models") }
+                    TextButton({ opened = if (open) opened - provider.id else opened + provider.id }) { Text(if (open) "Hide other models" else "Show ${others.size} other models") }
                 }
                 // They're all there is to go by when none is known, and a search looks through them too.
                 if (list != null && (list.known.isEmpty() || wanted.isNotEmpty() || provider.id in opened)) models(others)
-                if (list != null && wanted.isNotEmpty() && known.isEmpty() && others.isEmpty()) models(listOf(wanted), typed = true)
+                if (list != null && wanted.isNotEmpty() && (list.known + list.others).none { it.contains(wanted, ignoreCase = true) }) models(listOf(wanted), typed = true)
             }
         }
     }

@@ -103,4 +103,57 @@ class ModelChoiceTest {
         assertEquals("game" to HERE, chat.copy(runsOn = null, folder = "/x", model = ModelRef("lumo", "lite", "game")).tied to chat.copy(runsOn = null, folder = "/x").tied)
         assertNull(chat.copy(runsOn = null, model = ModelRef("lumo", "lite", "game")).tied)
     }
+
+    @Test fun `a local provider is only used from the devices that have it`() {
+        val gpu = Provider("gpu", "Ollama", "http://localhost:11434/v1", on = listOf("game"))
+        val phone = SwarmState(settings = Settings(listOf(cloud, gpu), me = "ph", models = mapOf("gpu" to listOf("stale"))), withKey = setOf("lumo"))
+        val qwen = ModelRef("gpu", "qwen")
+        assertEquals(listOf("Lumo"), phone.modelGroups.map { it.name })
+        assertEquals("qwen only runs on a device that isn't linked, and Swarm hasn't heard from there yet. Open Swarm on it, or pick another model.", phone.obstacle(qwen, null))
+        val linked = phone.copy(settings = phone.settings.copy(devices = listOf(game)))
+        assertEquals(ModelRef("gpu", "qwen", "game"), linked.usable(qwen))
+        // On the one that has it.
+        assertEquals(qwen, phone.copy(settings = phone.settings.copy(me = "game")).usable(qwen))
+        // At home, whatever the address looks like.
+        assertEquals(true, Provider("x", "X", "https://ai.example.com/v1", on = listOf("game")).home)
+    }
+
+    @Test fun `finds a provider by an id it had before`() {
+        val one = SwarmState(settings = Settings(listOf(cloud.copy(was = listOf("old"))), models = mapOf("lumo" to listOf("lite")), devices = listOf(Device("tab", "Tablet", "", listOf(Offer("old", "Mine", listOf("lite"), home = false))))), withKey = setOf("lumo"))
+        assertEquals(listOf(null, "tab"), one.modelGroups.single().devices)
+        assertEquals(ModelRef("lumo", "lite"), one.usable(ModelRef("old", "lite")))
+        assertEquals(ModelRef("lumo", "lite"), one.usable(ModelRef("old", "lite", "gone")))
+        assertEquals(ModelRef("old", "lite", "tab"), one.usable(ModelRef("lumo", "lite"), "tab"))
+    }
+
+    @Test fun `leaves out hidden models, but still runs them`() {
+        fun with(hidden: HiddenModels) = state.copy(settings = state.settings.copy(hiddenModels = mapOf("lumo" to hidden)))
+        val some = with(HiddenModels().with("max", true))
+        assertEquals(listOf("lite") to listOf("lite", "max"), some.modelGroups[0].run { shown to models })
+        assertEquals("max", some.usable(ModelRef("lumo", "max"))?.model)
+        val most = with(HiddenModels(all = true).with("max", false))
+        assertEquals(listOf("max"), most.modelGroups[0].shown)
+        assertEquals(true, most.settings.hides("lumo", "one that comes later"))
+        assertEquals(HiddenModels(), HiddenModels().with("max", true).with("max", false))
+    }
+
+    @Test fun `a chat stays on the machine whose localhost it used`() {
+        fun offer() = Offer("gpu", "Ollama", listOf("qwen"), home = true, own = true)
+        val laptop = SwarmState(settings = Settings(listOf(Provider("gpu", "Ollama", "http://localhost:11434/v1", on = listOf("game", "lap"))), me = "lap", models = mapOf("gpu" to listOf("qwen")), devices = listOf(Device("game", "GAME", "", listOf(offer())))))
+        val there = ModelRef("gpu", "qwen", "game")
+        assertEquals(there, laptop.usable(there))
+        assertEquals(there, laptop.copy(reached = mapOf("game" to false)).usable(there))
+        assertEquals(ModelRef("gpu", "qwen"), laptop.usable(ModelRef("gpu", "qwen")))
+    }
+
+    @Test fun `two devices that change where a provider is don't undo each other`() {
+        val first = Provider("a", "Ollama", "http://localhost:11434/v1", on = listOf("pc")).marked(null, 10)
+        val laptop = first.copy(on = listOf("pc", "lap")).marked(first, 20)
+        val desktop = first.copy(on = listOf("desk")).marked(first, 30)
+        assertEquals(listOf("desk", "lap"), desktop.withPlaces(laptop).on)
+        assertEquals(laptop.withPlaces(desktop), desktop.withPlaces(laptop))
+        // Ticked again later.
+        val again = desktop.copy(on = listOf("desk", "pc")).marked(desktop, 5)
+        assertEquals(listOf("desk", "lap", "pc"), again.withPlaces(laptop).on)
+    }
 }

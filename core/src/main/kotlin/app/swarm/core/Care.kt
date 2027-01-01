@@ -1,8 +1,9 @@
 package app.swarm.core
 
-import okhttp3.HttpUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl
 import java.io.IOException
 
 /**
@@ -103,18 +104,10 @@ internal object GitHubCare {
     private val WRITES = setOf("create_or_update_file", "push_files", "delete_file")
     private val NAME = Regex("[\\w.-]{1,100}")
 
-    suspend fun doubt(tool: ServerTool, args: kotlinx.serialization.json.JsonObject, look: suspend (String) -> Repository?): Doubt? {
+    suspend fun doubt(tool: ServerTool, args: JsonObject, look: suspend (String) -> Repository?): Doubt? {
         if (tool.reads) return null
         val repository = listOf(args.text("owner").orEmpty(), args.text("repo").orEmpty()).takeIf { it.all { part -> NAME.matches(part) && part != "." && part != ".." } }?.joinToString("/") ?: return Doubt()
-        if (tool.name in WRITES) {
-            val known = look(repository)
-            val branch = args.text("branch")
-            if (branch.isNullOrBlank() || isMainBranch(branch, known?.main)) return Doubt("This goes straight to ${branch?.takeIf { it.isNotBlank() }?.let { "\"${visible(it)}\"" } ?: "the main branch"} of $repository, with no pull request where it can be checked first.", once = true)
-            if (known == null) return Doubt("Swarm couldn't check which branch of $repository is the main one.")
-            if (!known.pushes) return Doubt("$repository isn't a repository you can push to.")
-            val paths = listOfNotNull(args.text("path")) + args.list("files").map { ((it as? kotlinx.serialization.json.JsonObject)?.text("path")).orEmpty() }
-            return if (paths.isEmpty()) Doubt() else paths.firstNotNullOfOrNull { path -> touchy(path)?.let { Doubt("${visible(path)}: $it") } }
-        }
+        if (tool.name in WRITES) return write(repository, args.text("branch"), listOfNotNull(args.text("path")) + args.list("files").map { ((it as? JsonObject)?.text("path")).orEmpty() }, look)
         return when (tool.name) {
             "create_branch", "update_pull_request_branch", "create_pull_request", "update_pull_request" -> when {
                 // They'd get a message about it.
@@ -124,5 +117,14 @@ internal object GitHubCare {
             }
             else -> Doubt()
         }
+    }
+
+    /** Why committing to these [paths] on [branch] needs the person. */
+    suspend fun write(repository: String, branch: String?, paths: List<String>, look: suspend (String) -> Repository?): Doubt? {
+        val known = look(repository)
+        if (branch.isNullOrBlank() || isMainBranch(branch, known?.main)) return Doubt("This goes straight to ${branch?.takeIf { it.isNotBlank() }?.let { "\"${visible(it)}\"" } ?: "the main branch"} of $repository, with no pull request where it can be checked first.", once = true)
+        if (known == null) return Doubt("Swarm couldn't check which branch of $repository is the main one.")
+        if (!known.pushes) return Doubt("$repository isn't a repository you can push to.")
+        return if (paths.isEmpty()) Doubt() else paths.firstNotNullOfOrNull { path -> touchy(path)?.let { Doubt("${visible(path)}: $it") } }
     }
 }

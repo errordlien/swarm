@@ -101,6 +101,68 @@ class ReviewTest {
         assertTrue(runCatching { read.run(args("pull_request" to "o/private#1")) }.exceptionOrNull()!!.message!!.contains("private"))
     }
 
+    private fun file(text: String, sha: String = "f1") = """{"type":"file","encoding":"base64","sha":"$sha","content":"${java.util.Base64.getMimeEncoder().encodeToString(text.encodeToByteArray()).replace("\r\n", "\\n")}"}"""
+    private fun tool(name: String) = gitHub.tools("token") { it == "o/r" }.first { it.name == name }
+    private fun saved() = parse(asked.last().body!!.utf8()) as JsonObject
+    private fun savedText() = String(java.util.Base64.getDecoder().decode(saved().text("content")))
+
+    @Test fun `reads files and folders on GitHub`() = runBlocking {
+        val read = tool("read_github_file")
+        assertTrue(read.known(args("repository" to "https://github.com/o/r.git")) && !read.known(args("repository" to "o/other")))
+        answers["/repos/o/r/contents/"] = """[{"name":"src","type":"dir"},{"name":"a.kt","type":"file"}]"""
+        assertEquals("src/\na.kt", read.run(args("repository" to "o/r", "path" to "")).text)
+        val long = (1..3000).joinToString("\n") { "line number $it" }
+        answers["/repos/o/r/contents/a.kt"] = file(long)
+        val first = read.run(args("repository" to "o/r", "path" to "/a.kt", "branch" to "fix/x")).text
+        assertEquals("fix/x", asked.last().url.queryParameter("ref"))
+        val next = Regex("Read on from line (\\d+)").find(first)!!.groupValues[1]
+        val second = read.run(args("repository" to "o/r", "path" to "a.kt", "start_line" to next)).text
+        // What a way out of the allowed repository would reach.
+        answers["/repos/x/secret/contents/a"] = file("secret")
+        // Together they're the whole file, and nothing is left out of either.
+        assertEquals(long, (first.substringBeforeLast("[3000 lines") + second).trimEnd())
+        listOf(args("repository" to "o/r/../x", "path" to "a"), args("repository" to "o/r", "path" to "../../../user"), args("repository" to "o/r", "path" to "a", "branch" to "../x"), args("repository" to "o/r", "path" to "a\\..\\..\\..\\..\\x\\secret\\contents\\a")).forEach { assertTrue(runCatching { read.run(it) }.exceptionOrNull() is ChatException) }
+    }
+
+    @Test fun `changes a piece of a file on GitHub, on a branch`() = runBlocking {
+        val edit = tool("edit_github_file")
+        assertTrue(edit.asks && !edit.known(args("repository" to "o/r")))
+        assertEquals(edit.covers(args("repository" to "o/r", "branch" to "fix", "path" to "a")), edit.covers(args("repository" to "O/R", "branch" to "fix", "path" to "b")))
+        answers["/repos/o/r"] = """{"default_branch":"trunk"}"""
+        answers["/repos/o/r/git/ref/heads/trunk"] = """{"object":{"sha":"t1"}}"""
+        answers["/repos/o/r/git/refs"] = "{}"
+        answers["/repos/o/r/contents/a.kt"] = file("one\r\ntwo\r\nthree\r\n")
+        suspend fun refused(vararg all: Pair<String, String>): String { val before = asked.size; return runCatching { edit.run(args("repository" to "o/r", *all)) }.exceptionOrNull()!!.message!!.also { assertTrue(it, asked.drop(before).all { r -> r.method == "GET" }) } }
+        suspend fun change(vararg all: Pair<String, String>) = edit.run(args("repository" to "o/r", "message" to "Why", *all)).text
+
+        // Starts the branch, once there's something to put on it.
+        assertTrue("which is new" in change("branch" to "fix", "path" to "a.kt", "old_text" to "one\ntwo", "new_text" to "1\n2"))
+        assertEquals("1\r\n2\r\nthree\r\n", savedText())
+        assertEquals(listOf("PUT", "fix", "f1", "Why"), listOf(asked.last().method, saved().text("branch"), saved().text("sha"), saved().text("message")))
+        val started = parse(asked.first { it.method == "POST" }.body!!.utf8()) as JsonObject
+        assertEquals("refs/heads/fix" to "t1", started.text("ref") to started.text("sha"))
+
+        answers["/repos/o/r/git/ref/heads/fix"] = """{"object":{"sha":"b1"}}"""
+        asked.clear()
+        change("branch" to "fix", "path" to "a.kt", "old_text" to "three", "new_text" to "")
+        assertEquals("one\r\ntwo\r\n\r\n", savedText())
+        assertEquals("fix", asked.first { it.url.encodedPath.endsWith("a.kt") }.url.queryParameter("ref"))
+        assertTrue(asked.none { it.method == "POST" })
+
+        assertTrue("main branch" in refused("branch" to "Trunk", "path" to "a.kt", "old_text" to "one", "new_text" to "1"))
+        assertTrue("already a file" in refused("branch" to "fix", "path" to "a.kt", "content" to "all of it"))
+        assertTrue("isn't in the file" in refused("branch" to "fix", "path" to "a.kt", "old_text" to "four", "new_text" to "4"))
+        assertTrue("no file" in refused("branch" to "fix", "path" to "b.kt", "old_text" to "a", "new_text" to "b"))
+        assertTrue("not both" in refused("branch" to "fix", "path" to "a.kt", "old_text" to "one", "new_text" to "1", "content" to "x"))
+        assertTrue("branch's name" in refused("branch" to "fix?x=1", "path" to "a.kt", "old_text" to "one", "new_text" to "1"))
+        // A new one goes in whole.
+        answers["/repos/o/r/contents/b.kt"]?.let { error("$it") }
+        runCatching { change("branch" to "fix", "path" to "b.kt", "content" to "new") }
+        assertEquals("new", savedText())
+        assertNull(saved().text("sha"))
+        assertEquals(1, GitHub(OkHttpClient()).tools(null) { true }.size)
+    }
+
     @Test fun `posts a review`() = runBlocking {
         answers["/repos/o/r/pulls/3"] = """{"head":{"sha":"abc"}}"""
         answers["/repos/o/r/pulls/3/reviews"] = """{"html_url":"https://github.com/o/r/pull/3#r1"}"""

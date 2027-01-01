@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlin.random.Random
@@ -99,6 +100,8 @@ internal class SettingsSync(
         suspend fun save()
         fun removeProvider(id: String)
         fun removeServer(id: String)
+        /** Makes one provider of those that are the same. */
+        fun tidy()
         /** Gives what's saved here under one id another, the one it has in the account. */
         fun renameProvider(id: String, to: String)
         fun renameServer(id: String, to: String)
@@ -429,10 +432,17 @@ internal class SettingsSync(
         if (!s.memory) put(MEMORY, JsonPrimitive(false))
         if (s.instructions.isNotBlank()) put(INSTRUCTIONS, JsonPrimitive(s.instructions))
         s.known.forEach { put(cardName(it.id), buildJsonObject { put("id", it.id); put("name", it.name); put("ticket", it.ticket) }) }
-        // Localhost is somewhere else on every device.
-        s.providers.filter { !isThisDevice(it.baseUrl) }.forEach { p ->
-            put(PROVIDER + p.id, buildJsonObject { put("name", p.name); put("url", p.baseUrl); secrets[p.id]?.let { put("key", it) } })
+        // Localhost is somewhere else on every device, so it has to say which.
+        s.providers.filter { !it.onlyHere }.forEach { p ->
+            put(PROVIDER + p.id, buildJsonObject {
+                put("name", p.name); put("url", p.baseUrl); secrets[p.id]?.let { put("key", it) }
+                p.on?.let { put("on", JsonArray(it.map(::JsonPrimitive))) }
+                if (p.onAt.isNotEmpty()) putJsonObject("onAt") { p.onAt.toSortedMap().forEach { (device, at) -> put(device, at) } }
+                if (p.was.isNotEmpty()) put("was", JsonArray(p.was.map(::JsonPrimitive)))
+            })
         }
+        // Apart from the provider, as an older Swarm would leave it out there.
+        s.hiddenModels.forEach { (id, hidden) -> put(HIDDEN + id, buildJsonObject { put("all", hidden.all); put("names", JsonArray(hidden.names.sorted().map(::JsonPrimitive))) }) }
         // Signing in to one is done on each device: the sign-ins renew themselves, which breaks if two share one.
         s.servers.filter { !isThisDevice(it.url) }.forEach { t ->
             put(SERVER + t.id, buildJsonObject {
@@ -449,7 +459,7 @@ internal class SettingsSync(
     /** Something that's here under this name, but only for this device. */
     private fun isOnlyHere(s: Settings, name: String): Boolean {
         val id = name.substringAfter('/', "")
-        return (name.startsWith(PROVIDER) && s.providers.any { it.id == id && isThisDevice(it.baseUrl) }) || (name.startsWith(SERVER) && s.servers.any { it.id == id && isThisDevice(it.url) })
+        return (name.startsWith(PROVIDER) && s.providers.any { it.id == id && it.onlyHere }) || (name.startsWith(SERVER) && s.servers.any { it.id == id && isThisDevice(it.url) })
     }
 
     /**
@@ -524,8 +534,9 @@ internal class SettingsSync(
         return Read(value?.takeIf { it != JsonNull })
     }
 
-    /** What a Swarm from before shared mailboxes, or before permissions for each tool, may have left out when it read [name]. */
+    /** What a Swarm from before shared mailboxes, before permissions for each tool, or before providers said which devices have them, may have left out when it read [name]. */
     private fun mayLack(name: String): List<String> {
+        if (name.startsWith(PROVIDER)) return mutable.value.settings.providers.firstOrNull { PROVIDER + it.id == name }?.let { listOfNotNull("on".takeIf { _ -> it.on == null }, "was".takeIf { _ -> it.was.isEmpty() }) }.orEmpty()
         val server = (if (name.startsWith(SERVER)) mutable.value.settings.servers.firstOrNull { SERVER + it.id == name } else null) ?: return emptyList()
         return listOfNotNull("mailboxes".takeIf { server.url == Microsoft365.URL && server.mailboxes.isEmpty() }, "rules".takeIf { server.rules == null })
     }
@@ -556,27 +567,31 @@ internal class SettingsSync(
             marks[name] = mark(entry)
             if (!isOnlyHere(mutable.value.settings, name)) news[name] = read.value
         }
-        val used = use(news, matching = key != null && !before.sealed)
+        val added = HashSet<String>()
+        val used = use(news, matching = key != null && !before.sealed, added)
         val settings = mutable.value.settings
         val here = mine(settings).mapValues { fingerprint(it.value) }
         edit { copy ->
             val seen = copy.seen.toMutableMap()
-            for ((name, mark) in marks) if (name in used || name !in news) seen[name] = Seen(here[name], mark)
+            for ((name, mark) in marks) if (name in used || name !in news) seen[name] = Seen(if (name in added) "" else here[name], mark)
             // The first time, whatever's here and not there gets added next, except what's from another account's days.
             for ((name, print) in here) if (name !in seen && settings.apart[name] == print && (if (isSealed(name)) key != null else true)) seen[name] = Seen(print, "")
             copy.copy(sections = joined, seen = seen, plain = true, sealed = copy.sealed || key != null)
         }
+        // After that, so what it changes goes to the account too.
+        if (key != null) host.tidy()
         notice()
         return copy?.sections
     }
 
-    /** Changes the settings here. Gives the names of those it could use. */
-    private fun use(news: Map<String, JsonElement?>, matching: Boolean): Set<String> {
+    /** Changes the settings here. Gives the names of those it could use, and puts those that this device still knew more about in [added]. */
+    private fun use(news: Map<String, JsonElement?>, matching: Boolean, added: MutableSet<String>): Set<String> {
         val used = HashSet<String>()
         val providers = ArrayList<Provider>()
         val servers = ArrayList<ToolServer>()
         fun set(change: Settings.() -> Settings) = mutable.update { it.copy(settings = it.settings.change()) }
-        for ((name, value) in news) {
+        // What's gone goes last, as it may have become part of something that's new.
+        for ((name, value) in news.entries.sortedBy { it.value == null }) {
             val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
             val id = name.substringAfter('/', "")
             val now = mutable.value.settings
@@ -600,26 +615,46 @@ internal class SettingsSync(
                         true
                     }
                 }
+                name.startsWith(HIDDEN) -> {
+                    val names = ((value as? JsonObject)?.get("names") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+                    val hidden = HiddenModels((value as? JsonObject)?.text("all") == "true", names)
+                    set { copy(hiddenModels = if (hidden == HiddenModels()) hiddenModels - id else hiddenModels + (id to hidden)) }
+                    true
+                }
                 value == null -> {
                     // One that's now at localhost was only taken out of the account.
-                    if (name.startsWith(PROVIDER)) now.providers.firstOrNull { it.id == id && !isThisDevice(it.baseUrl) }?.let { host.removeProvider(id) }
+                    if (name.startsWith(PROVIDER)) now.providers.firstOrNull { it.id == id && !it.onlyHere }?.let { host.removeProvider(id) }
                     else now.servers.firstOrNull { it.id == id && !isThisDevice(it.url) }?.let { host.removeServer(id) }
                     true
                 }
                 value !is JsonObject -> false
                 name.startsWith(PROVIDER) -> {
-                    val new = Provider(id, value.text("name").orEmpty().trim().take(200), value.text("url").orEmpty())
-                    if (new.name.isEmpty() || normaliseBaseUrl(new.baseUrl) != new.baseUrl || isThisDevice(new.baseUrl)) false else {
+                    fun ids(name: String) = (value[name] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    val here = now.providers.firstOrNull { it.id == id && it.baseUrl == value.text("url") }
+                    val at = (value["onAt"] as? JsonObject).orEmpty().mapNotNull { (device, at) -> (at as? JsonPrimitive)?.longOrNull?.let { device to it } }.toMap()
+                    // An older Swarm changed something about it, and left these out.
+                    var new = Provider(id, value.text("name").orEmpty().trim().take(200), value.text("url").orEmpty(), ids("on") ?: here?.on, ids("was").orEmpty(), at)
+                    val said = new
+                    if (new.name.isEmpty() || normaliseBaseUrl(new.baseUrl) != new.baseUrl || new.onlyHere) false else {
                         val key = value.text("key")
                         // Added on both before either synced.
-                        if (matching && now.providers.none { it.id == id }) now.providers.firstOrNull { it.baseUrl == new.baseUrl && PROVIDER + it.id !in news && (secrets[it.id] ?: key) == key }?.let { host.renameProvider(it.id, id) }
+                        if (matching && !new.local && now.providers.none { it.id == id }) now.providers.firstOrNull { !it.local && it.baseUrl == new.baseUrl && PROVIDER + it.id !in news && (secrets[it.id] ?: key) == key }?.let { mine ->
+                            host.renameProvider(mine.id, id)
+                            new = new.copy(was = new.was + mine.was + mine.id)
+                        }
                         val old = mutable.value.settings.providers.firstOrNull { it.id == id }
                         val same = old?.baseUrl == new.baseUrl && secrets[id] == key
+                        // Two devices may have added themselves at once, and only one of them got to say so.
+                        if (old != null && old.baseUrl == new.baseUrl) new = new.withPlaces(old)
+                        new = new.copy(was = (new.was + old?.was.orEmpty() - id).distinct().sorted())
+                        if (new.on?.toSet() != said.on?.toSet() || new.was.toSet() != said.was.toSet()) added += name
                         // Never the old key with the new address, or the other way round.
                         if (!same) secrets.remove(id)
                         set { copy(providers = if (old == null) this.providers + new else this.providers.map { if (it.id == id) new else it }) }
                         if (key != null) secrets[id] = key
-                        if (!same) providers += new
+                        // Or this device can get to it only now.
+                        val near = { p: Provider? -> p != null && (!p.local || now.me in p.on!!) }
+                        if (!same || (near(new) && !near(old))) providers += new
                         true
                     }
                 }
@@ -671,7 +706,8 @@ internal class SettingsSync(
         private const val WEB_PAGES = "webPages"
         private const val MEMORY = "memory"
         private const val INSTRUCTIONS = "instructions"
-        private const val PROVIDER = "provider/"
+        const val PROVIDER = "provider/"
+        private const val HIDDEN = "hidden/"
         private const val SERVER = "server/"
         private const val DEVICE = "device/"
 
@@ -686,10 +722,10 @@ internal class SettingsSync(
         /** Of the keys that go with settings, and not Swarm's own. */
         fun keysPrint(secrets: Map<String, String>): String = fingerprint(JsonObject(secrets.filterKeys { '#' !in it }.mapValues { JsonPrimitive(it.value) }))
 
-        private fun isSealed(name: String) = name == INSTRUCTIONS || name.startsWith(PROVIDER) || name.startsWith(SERVER) || name.startsWith(DEVICE)
+        private fun isSealed(name: String) = name == INSTRUCTIONS || name.startsWith(PROVIDER) || name.startsWith(HIDDEN) || name.startsWith(SERVER) || name.startsWith(DEVICE)
 
         /** Ids go among this device's own secrets, so they can't be just anything. */
-        private val NAMED = Regex("(provider|server|device)/[A-Za-z0-9-]{4,64}")
+        private val NAMED = Regex("(provider|hidden|server|device)/[A-Za-z0-9-]{4,64}")
         private fun isKnown(type: String, name: String) = if (type == SHARED) name == THEME else name == WEB_PAGES || name == MEMORY || name == INSTRUCTIONS || NAMED.matches(name)
     }
 }
