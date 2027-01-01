@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
 import app.swarm.core.Conversation
 import app.swarm.core.Project
+import app.swarm.core.Stage
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
@@ -227,37 +228,22 @@ private val PageWidth = 1080.dp
 
 @Composable
 private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, wide: Boolean, side: Dp, onTab: (Int) -> Unit, onSettings: (SettingsPage?) -> Unit, onChat: () -> Unit) {
-    var team by rememberSaveable(project.id) { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    // The message box is about a new chat here, whatever chat was last open.
+    // Goes to the coordinator, unless they pick a separate chat.
     val ask: @Composable () -> Unit = {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.widthIn(max = 768.dp).fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Choices(listOf("New chat", "Coordinator"), if (team) 1 else 0) { team = it == 1 }
-                if (wide) Text(if (team) "Splits the job into threads that work side by side" else "One conversation", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
-            }
+            SessionPick(state, swarm, inside = true)
             Composer(
                 drafts[""] ?: Draft(), state, swarm, platform, 0, { onSettings(SettingsPage.MODELS) }, { how -> drafts[""] = how(drafts[""] ?: Draft()) },
-                hint = if (team) "What should get done?" else "Ask about ${project.name}",
+                hint = if (state.solo) "Ask about ${project.name}" else "What should get done?",
             ) {
                 val said = drafts[""] ?: Draft()
-                if (said.text.isNotBlank() || said.files.isNotEmpty()) {
-                    if (team) {
-                        val (model, folder, tied) = Triple(state.draftModel, state.draftFolder, state.tied)
-                        swarm.openCoordinator(project.id)
-                        state.draftRunsOn?.let(swarm::runOn)
-                        model?.let(swarm::pickModel)
-                        folder?.let { swarm.workIn(it, tied) }
-                    }
-                    if (swarm.send(said.text, said.files, said.research && state.searches, said.review)) { drafts.remove(""); onChat() }
-                    // Still here, with what they wrote.
-                    else if (team) swarm.openProject(project.id)
-                }
+                if (swarm.begin(said.text, said.files, said.research && state.searches, said.review)) { drafts.remove(""); onChat() }
             }
         }
     }
     val lead = state.coordinator(project.id)
-    val threads = state.threads(project.id).groupBy { stage(state.threadState(it)) }
+    val threads = state.staged(state.threads(project.id))
     val chats = state.chats.values.filter { it.projectId == project.id && !state.onTeam(it) }.sortedByDescending { it.updatedAt }
     fun open(id: String) { swarm.open(id); onChat() }
     Row(Modifier.weight(1f).widthIn(max = PageWidth).fillMaxWidth().padding(horizontal = side), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -268,8 +254,9 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
                 val state = state.threadState(lead)
                 Panel { OpenRow(SwarmController.COORDINATOR, lead.lastWords() ?: "Ask it to get something done", { open(lead.id) }, start = { if (lead.busy) ThreadMark(state) else Icon(Icons.Outlined.Hub, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) }) }
             }
-            Stages.forEach { name ->
-                val some = threads[name].orEmpty()
+            Stage.entries.forEach { stage ->
+                val name = stage.words
+                val some = threads[stage].orEmpty()
                 if (some.isNotEmpty()) {
                     item(key = "stage $name") { Section(name, some.size) }
                     item(key = "threads $name") {
@@ -290,7 +277,7 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
             } else if (lead == null && threads.isEmpty()) item(key = "empty") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Nothing here yet", style = MaterialTheme.typography.titleMedium)
-                    Text("Start a chat, or give the coordinator a job and watch its threads work here.", style = MaterialTheme.typography.bodyMedium, color = quiet, textAlign = TextAlign.Center)
+                    Text("Say what should get done. The coordinator takes it from there, and its threads show up here.", style = MaterialTheme.typography.bodyMedium, color = quiet, textAlign = TextAlign.Center)
                 }
             }
             if (!wide) item(key = "about") { About(project, onTab) }
@@ -324,14 +311,6 @@ private fun About(project: Project, onTab: (Int) -> Unit) = Column(verticalArran
             if (names.size > 5) Text("${names.size - 5} more", style = MaterialTheme.typography.bodySmall, color = quiet)
         }
     }
-}
-
-private val Stages = listOf("Needs you", "Working", "Finished")
-
-private fun stage(state: ThreadState) = when (state) {
-    ThreadState.NEEDS_YOU -> Stages[0]
-    ThreadState.WORKING, ThreadState.QUEUED -> Stages[1]
-    ThreadState.DONE, ThreadState.FAILED, ThreadState.STOPPED -> Stages[2]
 }
 
 /** The start of the newest answer, without its formatting. */

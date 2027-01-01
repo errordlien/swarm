@@ -39,10 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Conversation
+import app.swarm.core.Stage
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
 import app.swarm.core.nameOf
+import app.swarm.core.stage
 import app.swarm.core.usable
 
 internal val ThreadState.words: String
@@ -54,6 +56,19 @@ internal val ThreadState.words: String
         ThreadState.FAILED -> "Didn't work"
         ThreadState.STOPPED -> "Stopped"
     }
+
+internal val Stage.words: String
+    get() = when (this) {
+        Stage.ACTIVE -> "Active"
+        Stage.IDLE -> "Idle"
+        Stage.ARCHIVE -> "Archive"
+    }
+
+/** Threads by where they are in their life, newest first. Those that need the person come before the rest. */
+internal fun SwarmState.staged(threads: Collection<Conversation>): Map<Stage, List<Conversation>> {
+    val now = System.currentTimeMillis()
+    return threads.sortedWith(compareBy({ threadState(it) != ThreadState.NEEDS_YOU }, { -it.updatedAt })).groupBy { stage(it, now) }
+}
 
 @Composable
 fun ThreadMark(state: ThreadState) {

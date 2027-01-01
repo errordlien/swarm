@@ -87,11 +87,14 @@ import app.swarm.core.Conversation
 import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Project
 import app.swarm.core.ProjectGroup
+import app.swarm.core.Stage
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
+import app.swarm.core.isThread
 import app.swarm.core.isWatch
 import app.swarm.core.searchChats
+import app.swarm.core.stage
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -263,6 +266,9 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
     var query by remember { mutableStateOf("") }
     val all = remember(state.chats) { state.chats.values.filter { !it.isWatch }.sortedByDescending { it.updatedAt } }
     val hits = remember(all, query) { searchChats(all, query) }
+    val threads = remember(state.chats, state.settings) { state.staged(all.filter { it.isThread && state.onTeam(it) }) }
+    // Stages with every thread showing, rather than the newest few.
+    var full by remember { mutableStateOf(emptySet<Stage>()) }
     var adding by remember { mutableStateOf(false) }
     var addingChannel by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -280,9 +286,9 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             if (query.isBlank()) {
                 item(key = "new") {
-                    // Lit up while there's a new chat on screen, like the chats below.
+                    // Lit up while nothing's been said yet, like the chats below.
                     val here = screen == Screen.CHAT && state.openId == null && !state.meeting && state.project == null
-                    PlaceRow("New chat", here, { swarm.openProject(null); onScreen(Screen.CHAT) }) {
+                    PlaceRow("New session", here, { swarm.openProject(null); onScreen(Screen.CHAT) }) {
                         Box(Modifier.size(22.dp).clip(CircleShape).background(Look.honey), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Add, null, Modifier.size(16.dp), tint = Look.onHoney) }
                     }
                 }
@@ -320,10 +326,19 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
                                     if (lead?.busy == true) ThreadMark(state.threadState(lead)) else Icon(Icons.Outlined.Hub, null, Modifier.size(18.dp), tint = quiet)
                                 }
                             }
-                            // The rest are on the project's page.
-                            val threads = state.threads(project.id).filter { it.id == openId || state.threadState(it) in setOf(ThreadState.NEEDS_YOU, ThreadState.WORKING, ThreadState.QUEUED) }.take(6)
-                            items(threads, key = { it.id }) { PlaceRow(it.title, it.id == openId, { swarm.open(it.id); onScreen(Screen.CHAT) }, inside = true) { ThreadMark(state.threadState(it)) } }
                         }
+                    }
+                }
+                // All of them, in every project, whatever is on screen: a thread that's done with its work is still somewhere.
+                if (threads.isNotEmpty()) item(key = "threads") { Heading("Threads") }
+                if (threads.isNotEmpty()) Stage.entries.forEach { stage ->
+                    val some = threads[stage].orEmpty()
+                    val open = stage.open(state)
+                    item(key = "stage ${stage.name}") { StageRow(stage, some, open, state) { swarm.foldGroup(stage.key, if (stage == Stage.ARCHIVE) !open else open) } }
+                    if (open) {
+                        val shown = if (stage == Stage.ACTIVE || stage in full) some else some.take(FEW).let { few -> few + some.drop(FEW).filter { it.id == openId } }
+                        items(shown, key = { it.id }) { ThreadRow(it, it.id == openId, state, swarm, platform) { swarm.open(it.id); onScreen(Screen.CHAT) } }
+                        if (shown.size < some.size) item(key = "more ${stage.name}") { TextButton({ full = full + stage }, Modifier.padding(start = 26.dp)) { Text("Show all ${some.size}") } }
                     }
                 }
                 val chats = all.filter { !state.onTeam(it) }
@@ -396,6 +411,38 @@ private fun ProjectRow(project: Project, state: SwarmState, selected: Boolean, o
     }
 }
 
+private const val FEW = 8
+
+/** What [SwarmController.foldGroup] knows it by. No group a person makes can start with a space. */
+private val Stage.key: String get() = " ${name.lowercase()}"
+/** The archive starts out closed, so for that it's the other way round. */
+private fun Stage.open(state: SwarmState) = (key in state.settings.foldedGroups) == (this == Stage.ARCHIVE)
+
+/** A heading that opens and closes the threads under it. */
+@Composable
+private fun StageRow(stage: Stage, threads: List<Conversation>, open: Boolean, state: SwarmState, onClick: () -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = if (open) "Close" else "Open", role = Role.Button, onClick = onClick).heightIn(min = 36.dp).padding(start = 10.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (open) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = quiet)
+        Text(stage.words, Modifier.weight(1f).padding(start = 6.dp), maxLines = 1, style = MaterialTheme.typography.labelLarge, color = quiet)
+        if (!open && threads.any { state.threadState(it) == ThreadState.NEEDS_YOU }) Box(Modifier.padding(end = 8.dp)) { ThreadMark(ThreadState.NEEDS_YOU) }
+        Text("${threads.size}", style = MaterialTheme.typography.labelMedium, color = quiet)
+    }
+}
+
+/** A thread in the sidebar, with the project it's in. */
+@Composable
+private fun ThreadRow(thread: Conversation, selected: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, onClick: () -> Unit) {
+    val stage = state.stage(thread)
+    ChatRow(
+        thread, selected, null, state.synced, emptyList(), swarm, platform, state.project(thread.projectId), mark = { ThreadMark(state.threadState(thread)) },
+        file = if (stage == Stage.ACTIVE) null else (if (stage == Stage.ARCHIVE) "Move to Idle" else "Archive") to { swarm.archive(thread.id, stage == Stage.IDLE) }, onClick = onClick,
+    )
+}
+
 @Composable
 private fun Heading(text: String) = Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp).heightIn(min = 32.dp), contentAlignment = Alignment.CenterStart) {
     Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -417,7 +464,7 @@ private fun PlaceRow(title: String, selected: Boolean, onClick: () -> Unit, insi
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, within: Project? = null, onClick: () -> Unit) {
+internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, within: Project? = null, mark: (@Composable () -> Unit)? = null, file: Pair<String, () -> Unit>? = null, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -432,6 +479,7 @@ internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, sy
             .clickable(onClick = onClick).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (mark != null) Box(Modifier.padding(end = 10.dp)) { mark() }
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             if (snippet != null) Text(snippet, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -441,6 +489,7 @@ internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, sy
             IconButton({ menu = true }, Modifier.size(if (platform.isDesktop) 36.dp else 44.dp).alpha(if (dots) 1f else 0f)) { Icon(Icons.Outlined.MoreHoriz, "Options for ${chat.title}", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Rename") }, { menu = false; renaming = true })
+                if (file != null) DropdownMenuItem({ Text(file.first) }, { menu = false; file.second() })
                 if (projects.isNotEmpty()) DropdownMenuItem({ Text("Move to a project") }, { menu = false; moving = true })
                 DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = true })
             }

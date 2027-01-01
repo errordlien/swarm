@@ -442,6 +442,7 @@ internal class Engine(
                 }
             }
             if (message.fromTeam) text.append(if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else NOT_THE_PERSON).append('\n')
+            if (message.refines) text.append(WHILE_WORKING).append('\n')
             text.append(message.text)
         }
         endTurn()
@@ -493,7 +494,7 @@ internal class Engine(
             }))
         })
         step.calls.forEach { call ->
-            add(buildJsonObject { put("role", "tool"); put("tool_call_id", idFor(call)); put("content", call.result ?: "The person stopped this before it finished.") })
+            add(buildJsonObject { put("role", "tool"); put("tool_call_id", idFor(call)); put("content", call.result ?: "This was stopped before it finished. It may have done some of its work, so check before doing it again.") })
         }
     }
 

@@ -282,6 +282,14 @@ class ScreensTest {
         draw("new-chat-wide-light", 1180, 800, dark = false, open = null)
         draw("new-chat-phone", 400, 860, dark = true, open = null)
         draw("new-chat-in-project", 1180, 800, dark = false, open = null, before = { it.openProject("home") })
+        draw("new-chat-separate-phone", 400, 860, dark = false, open = null, before = { it.goSolo(true) })
+        store.saveChat(Conversation("fixed", "Dinner for eight", 1, 1, listOf(
+            Message("a", null, Role.USER, "Plan a dinner for eight", createdAt = 1),
+            Message("b", "a", Role.ASSISTANT, "Start with a **beef brisket**, which", model = model, createdAt = 2, state = MessageState.STOPPED, notice = "Stopped."),
+            Message("c-tweak", "b", Role.USER, "Two of them are vegetarian", createdAt = 3),
+            Message("d", "c-tweak", Role.ASSISTANT, "Then make the **mushroom lasagne** the main, with the brisket beside it.", model = model, createdAt = 4),
+        ), "d", model))
+        draw("corrected-phone", 400, 860, dark = true, open = "fixed")
     }
 
     @Test fun `draws a project's folders`() {
@@ -401,6 +409,9 @@ class ScreensTest {
         thread(3, "Find a supplier")
         draw("coordinator-wide", 1180, 900, dark = true, open = lead, before = { it.openProject(project.id); it.open(lead) })
         draw("coordinator-phone", 400, 860, dark = false, open = lead)
+        // One thread in each stage, with the archive opened.
+        draw("thread-stages-wide", 1180, 900, dark = false, open = "thread-000000000002", before = { it.foldGroup(" archive", true) })
+        draw("new-session-in-project", 1180, 800, dark = true, open = null, before = { it.openProject(project.id) })
         draw("thread-phone", 400, 860, dark = true, open = "thread-000000000001")
         for (dark in listOf(true, false)) for (wide in listOf(true, false)) draw("project-page-${if (wide) "wide" else "phone"}-${if (dark) "dark" else "light"}", if (wide) 1000 else 400, 900, dark, open = null) {
             val swarm = remember { SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default)) }

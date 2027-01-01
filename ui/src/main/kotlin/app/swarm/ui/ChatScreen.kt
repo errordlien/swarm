@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Menu
@@ -139,6 +141,7 @@ import app.swarm.core.HERE
 import app.swarm.core.choice
 import app.swarm.core.nameOf
 import app.swarm.core.obstacle
+import app.swarm.core.refines
 import app.swarm.core.spot
 import app.swarm.core.thread
 import java.time.LocalTime
@@ -169,6 +172,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
     val start = { how: (Draft) -> Draft -> change(how); starts++; Unit }
     // Nothing said yet, so the message box can be the middle of the screen where there's room.
     val fresh = chat == null && !state.meeting
+    val corrected = remember(chat) { chat?.path().orEmpty().let { path -> path.indices.filter { path[it].refines }.mapNotNullTo(HashSet()) { at -> path.take(at).lastOrNull { it.role == Role.ASSISTANT }?.id } } }
     val connected = state.settings.providers.isNotEmpty() || state.settings.devices.isNotEmpty()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val panel: @Composable () -> Unit = { if (made != null && open != null) ArtifactPanel(made, open, platform, onOpen) }
@@ -182,7 +186,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = if (centred) Alignment.BottomCenter else Alignment.Center) {
                         when {
                             chat != null && chat.messages.isEmpty() && channel != null && connected -> ChannelStart(channel, state, swarm, platform)
-                            chat != null -> Messages(chat, state, swarm, platform, ::show)
+                            chat != null -> Messages(chat, corrected, state, swarm, platform, ::show)
                             !connected -> Welcome(onSettings)
                             state.meeting && state.project != null -> MeetCoordinator()
                             else -> {
@@ -191,12 +195,13 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                             }
                         }
                     }
+                    if (fresh && connected) SessionPick(state, swarm)
                     // Always at this place in the code, so it keeps the cursor when the first message moves it down.
                     if (chat?.isWatch == true) WatchFoot(chat, state, swarm) else Composer(
                         draft, state, swarm, platform, starts, { onSettings(SettingsPage.MODELS) }, change,
                         onSend = {
                             val now = drafts[place] ?: Draft()
-                            if (swarm.send(now.text, now.files, now.research && state.searches, now.review)) drafts.remove(place)
+                            if (swarm.begin(now.text, now.files, now.research && state.searches, now.review)) drafts.remove(place)
                         },
                     )
                     if (centred) Box(Modifier.weight(1f)) { if (draft == Draft()) Starters(state, swarm, platform, start) }
@@ -225,7 +230,7 @@ private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmControlle
         if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
         if (project != null) Box(Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(enabled = channel == null || !lead, onClickLabel = "Open the project") { if (channel != null) up() else onProject(project.id) }.semantics { contentDescription = "Open ${project.name}" }) { ProjectIcon(project, 32.dp) }
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            val title = if (channel != null && lead) channel.name else chat?.title ?: if (state.meeting) SwarmController.COORDINATOR else if (project != null) "New chat" else ""
+            val title = if (channel != null && lead) channel.name else chat?.title ?: if (state.solo) "Separate chat" else if (project != null) SwarmController.COORDINATOR else ""
             if (title.isNotEmpty()) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
             val back = thread || chat?.isWatch == true
             if (channel != null && lead) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -259,6 +264,42 @@ private fun Greeting(state: SwarmState) {
         Box(Modifier.padding(bottom = 8.dp)) { SwarmMark(60.dp) }
         Text(hello, style = MaterialTheme.typography.headlineLarge, textAlign = TextAlign.Center)
         Text(state.project?.let { "What's next for ${it.name}?" } ?: "What are we working on?", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        val host = state.host
+        Text(
+            if (host == null) "A separate chat knows nothing of the others, and can't start threads."
+            else "${if (host.isChannel) host.name else "The coordinator"} ${if (state.target?.messages.isNullOrEmpty()) "answers, and" else "carries on from last time, and"} can split a big job into threads.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** Who the next message goes to. It's a coordinator unless they want a separate chat. [inside] a project's page, only that project's. */
+@Composable
+internal fun SessionPick(state: SwarmState, swarm: SwarmController, inside: Boolean = false) {
+    var open by remember { mutableStateOf(false) }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val main = state.channels.first()
+    val project = state.project
+    Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = ButtonRole.Button, onClickLabel = "Choose who to talk to") { open = true }.heightIn(min = 40.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (state.solo) Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(18.dp), tint = quiet) else if (inside) Icon(Icons.Outlined.Hub, null, Modifier.size(18.dp), tint = quiet) else ProjectIcon(project ?: main, 20.dp)
+            Text(
+                if (state.solo) "Separate chat" + (project?.takeIf { !inside }?.let { " in ${it.name}" } ?: "") else if (inside) "With the coordinator" else "With ${(project ?: main).name}",
+                Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
+            )
+            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp), tint = quiet)
+        }
+        DropdownMenu(open, { open = false }) {
+            fun pick(how: () -> Unit) { open = false; how() }
+            if (inside) DropdownMenuItem({ Choice("The coordinator", "Knows the project, and splits big jobs into threads") }, { pick { swarm.goSolo(false) } }, leadingIcon = { Icon(Icons.Outlined.Hub, null) })
+            else (listOf(main) + state.projects).forEach { one ->
+                DropdownMenuItem({ if (one.isChannel) Choice(one.name, "For anything that isn't in a project") else Text(one.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, { pick { swarm.openProject(one.id.takeIf { !one.isChannel }) } }, leadingIcon = { ProjectIcon(one, 24.dp) })
+            }
+            DropdownMenuItem({ Choice("A separate chat", "One conversation, with no coordinator") }, { pick { swarm.goSolo(true) } }, leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) })
+        }
     }
 }
 
@@ -319,7 +360,7 @@ private fun Way(icon: ImageVector, name: String, about: String, onClick: () -> U
 }
 
 @Composable
-private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (String) -> Unit) {
+private fun Messages(chat: Conversation, corrected: Set<String>, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (String) -> Unit) {
     val path = remember(chat) { chat.path() }
     val list = rememberLazyListState()
     // Follow the reply as it's written, until the person scrolls up to read.
@@ -344,7 +385,7 @@ private fun Messages(chat: Conversation, state: SwarmState, swarm: SwarmControll
                 if (message.fromWatch) WatchReport(message, state, swarm, platform)
                 else if (message.fromTeam) TeamMessage(if (message.fromMain) "From Main" else if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
                 else if (message.role == Role.USER) UserMessage(chat, message, state.replying, swarm, platform)
-                else Reply(chat, message, state, swarm, platform, onOpen)
+                else Reply(chat, message, message.id in corrected, state, swarm, platform, onOpen)
             }
         }
         // On its way, once this chat is free or there's room for another thread.
@@ -395,7 +436,7 @@ private fun UserMessage(chat: Conversation, message: Message, busy: Boolean, swa
 }
 
 @Composable
-private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (String) -> Unit) {
+private fun Reply(chat: Conversation, message: Message, corrected: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, onOpen: (String) -> Unit) {
     val busy = state.replying
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val streaming = message.state == MessageState.STREAMING
@@ -424,7 +465,7 @@ private fun Reply(chat: Conversation, message: Message, state: SwarmState, swarm
         message.notice?.let {
             val failed = message.state == MessageState.FAILED
             Text(
-                it,
+                if (corrected && message.state == MessageState.STOPPED) "You stepped in here." else it,
                 if (failed) Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.errorContainer).padding(12.dp) else Modifier,
                 color = if (failed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
@@ -577,7 +618,7 @@ internal fun Composer(
             typed, { now -> typed = now; onChange { it.copy(text = now.text) } },
             Modifier.fillMaxWidth().focusRequester(cursor).heightIn(min = 44.dp, max = 220.dp).padding(horizontal = 10.dp, vertical = 8.dp).onPreviewKeyEvent {
                 if (platform.isDesktop && it.key == Key.Enter && !it.isShiftPressed) {
-                    if (it.type == KeyEventType.KeyDown && !state.replying) onSend()
+                    if (it.type == KeyEventType.KeyDown) onSend()
                     true
                 } else false
             },
@@ -585,7 +626,7 @@ internal fun Composer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { field ->
                 Box {
-                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.open?.messages.isNullOrEmpty()) hint else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.replying) "Add something, or change course" else if (state.open?.messages.isNullOrEmpty()) hint else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     field()
                 }
             },
@@ -644,8 +685,12 @@ internal fun Composer(
             }
             val queued = state.open?.takeIf { it.isThread && state.onTeam(it) && state.threadState(it) == ThreadState.QUEUED && state.mailFor(it.id).isNotEmpty() }
             if (queued != null && !ready) HoneyButton(Icons.Outlined.Stop, "Stop") { swarm.stopThread(queued.id) }
-            else if (state.replying) HoneyButton(Icons.Outlined.Stop, "Stop") { swarm.stop() }
-            else HoneyButton(Icons.Outlined.ArrowUpward, "Send", ready, onSend)
+            else if (state.replying && !ready) HoneyButton(Icons.Outlined.Stop, "Stop") { swarm.stop() }
+            else {
+                // Sending ends the reply too, but not everyone who wants it to end has more to say.
+                if (state.replying) IconButton({ swarm.stop() }, Modifier.size(40.dp)) { Icon(Icons.Outlined.Stop, "Stop", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                HoneyButton(Icons.Outlined.ArrowUpward, "Send", ready, onSend)
+            }
         }
     }
     if (picking) ModelPicker(state, swarm, state.model ?: state.picked, swarm::pickModel, state.tied, swarm::runOn) { picking = false }
