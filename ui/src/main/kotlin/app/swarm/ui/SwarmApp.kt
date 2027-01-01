@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -82,6 +83,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Conversation
 import app.swarm.core.MAIN_CHANNEL
@@ -266,9 +268,9 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
     var query by remember { mutableStateOf("") }
     val all = remember(state.chats) { state.chats.values.filter { !it.isWatch }.sortedByDescending { it.updatedAt } }
     val hits = remember(all, query) { searchChats(all, query) }
-    val threads = remember(state.chats, state.settings) { state.staged(all.filter { it.isThread && state.onTeam(it) }) }
-    // Stages with every thread showing, rather than the newest few.
-    var full by remember { mutableStateOf(emptySet<Stage>()) }
+    val threads = remember(state.chats, state.settings) { all.filter { it.isThread && state.onTeam(it) }.groupBy { it.projectId }.mapValues { (_, some) -> state.staged(some) } }
+    // Stages, by key, with every thread showing rather than the newest few.
+    var full by remember { mutableStateOf(emptySet<String>()) }
     var adding by remember { mutableStateOf(false) }
     var addingChannel by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -283,6 +285,18 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
         }
         SearchBox(query, { query = it }, "Search chats", Icons.Outlined.Search, Modifier.fillMaxWidth())
         val synced = state.synced
+        // A project's or channel's threads, by stage. All of them: one that's done with its work is still somewhere.
+        fun LazyListScope.threadsOf(project: Project, inset: Dp, line: Boolean = false) = Stage.entries.forEach { stage ->
+            val some = threads[project.id]?.get(stage) ?: return@forEach
+            val key = stage.key(project.id)
+            val open = stage.open(project.id, state)
+            item(key = "stage$key") { Box(if (line) Modifier.branch(48.dp) else Modifier) { StageRow(stage, some, open, inset) { swarm.foldGroup(key, if (stage == Stage.ARCHIVE) !open else open) } } }
+            if (open) {
+                val few = if (stage == Stage.ACTIVE || key in full) some else some.take(FEW) + some.drop(FEW).filter { it.id == openId }
+                items(few, key = { it.id }) { Box(if (line) Modifier.branch(48.dp) else Modifier) { ThreadRow(it, it.id == openId, state, swarm, platform, inset + 8.dp) { swarm.open(it.id); onScreen(Screen.CHAT) } } }
+                if (few.size < some.size) item(key = "more$key") { Box((if (line) Modifier.branch(48.dp) else Modifier).fillMaxWidth()) { TextButton({ full = full + key }, Modifier.padding(start = inset + 16.dp)) { Text("Show all ${some.size}") } } }
+            }
+        }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             if (query.isBlank()) {
                 item(key = "new") {
@@ -302,43 +316,37 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
                 // The others sit under Main. Closed, only those with something going on show.
                 val under = state.channels.drop(1)
                 val closed = MAIN_CHANNEL.id in state.settings.foldedGroups
-                items(state.channels.filter { it.id == MAIN_CHANNEL.id || !closed || it.id == state.open?.projectId || state.stirs(it) }, key = { "channel ${it.id}" }) { channel ->
+                state.channels.filter { it.id == MAIN_CHANNEL.id || !closed || it.id == state.open?.projectId || state.stirs(it) }.forEach { channel ->
                     val main = channel.id == MAIN_CHANNEL.id
-                    PlaceRow(channel.name, state.open?.let { it.projectId == channel.id && it.id == openId } == true, { swarm.openChannel(channel.id); onScreen(Screen.CHAT) }, inside = true, under = !main, end = {
+                    item(key = "channel ${channel.id}") { PlaceRow(channel.name, state.open?.let { it.projectId == channel.id && it.id == openId } == true, { swarm.openChannel(channel.id); onScreen(Screen.CHAT) }, inside = true, under = !main, end = {
                         Box(Modifier.padding(end = if (main && under.isNotEmpty()) 0.dp else 10.dp)) { ChannelMark(channel, state) }
                         if (main && under.isNotEmpty()) IconButton({ swarm.foldGroup(MAIN_CHANNEL.id, !closed) }, Modifier.size(36.dp)) {
                             Icon(if (closed) Icons.Outlined.ChevronRight else Icons.Outlined.KeyboardArrowDown, if (closed) "Show the channels under Main" else "Hide the channels under Main", Modifier.size(18.dp), tint = quiet)
                         }
-                    }) { ProjectIcon(channel, 22.dp) }
+                    }) { ProjectIcon(channel, 22.dp) } }
+                    if (main) threadsOf(channel, 52.dp) else threadsOf(channel, 80.dp, line = true)
                 }
                 item(key = "projects") {
                     PlaceRow("Projects", screen == Screen.PROJECTS && shown == null, { onScreen(Screen.PROJECTS) }, end = { IconButton({ adding = true }, Modifier.size(38.dp)) { Icon(Icons.Outlined.Add, "New project", Modifier.size(18.dp), tint = quiet) } }) { Icon(Screen.PROJECTS.icon, null, Modifier.size(20.dp), tint = quiet) }
                 }
                 state.groups.forEach { group ->
                     val folded = group.name.isNotEmpty() && group.name.lowercase() in state.settings.foldedGroups
-                    if (group.name.isNotEmpty()) item(key = "group ${group.name.lowercase()}") { GroupRow(group, folded, swarm) }
+                    if (group.name.isNotEmpty()) item(key = "group ${group.name.lowercase()}") { GroupRow(group, folded, state, swarm) }
                     if (!folded) group.projects.forEach { project ->
-                        item(key = "project ${project.id}") { ProjectRow(project, state, project.id == shown) { onProject(project.id) } }
-                        if (project.id == within) {
+                        val shut = projectKey(project.id) in state.settings.foldedGroups
+                        item(key = "project ${project.id}") {
+                            ProjectRow(project, state, project.id == shown, shut.takeIf { project.id in threads }, { swarm.foldGroup(projectKey(project.id), !shut) }) { onProject(project.id) }
+                        }
+                        // With nothing under it yet, the coordinator only shows while they're there.
+                        if (if (project.id in threads) !shut else project.id == within) {
                             val lead = state.coordinator(project.id)
-                            item(key = "coordinator") {
-                                PlaceRow(SwarmController.COORDINATOR, screen == Screen.CHAT && (state.meeting || (lead != null && lead.id == openId)), { swarm.openCoordinator(project.id); onScreen(Screen.CHAT) }, inside = true) {
+                            item(key = "coordinator ${project.id}") {
+                                PlaceRow(SwarmController.COORDINATOR, screen == Screen.CHAT && ((state.meeting && state.projectId == project.id) || (lead != null && lead.id == openId)), { swarm.openCoordinator(project.id); onScreen(Screen.CHAT) }, inside = true) {
                                     if (lead?.busy == true) ThreadMark(state.threadState(lead)) else Icon(Icons.Outlined.Hub, null, Modifier.size(18.dp), tint = quiet)
                                 }
                             }
+                            threadsOf(project, 30.dp)
                         }
-                    }
-                }
-                // All of them, in every project, whatever is on screen: a thread that's done with its work is still somewhere.
-                if (threads.isNotEmpty()) item(key = "threads") { Heading("Threads") }
-                if (threads.isNotEmpty()) Stage.entries.forEach { stage ->
-                    val some = threads[stage].orEmpty()
-                    val open = stage.open(state)
-                    item(key = "stage ${stage.name}") { StageRow(stage, some, open, state) { swarm.foldGroup(stage.key, if (stage == Stage.ARCHIVE) !open else open) } }
-                    if (open) {
-                        val shown = if (stage == Stage.ACTIVE || stage in full) some else some.take(FEW).let { few -> few + some.drop(FEW).filter { it.id == openId } }
-                        items(shown, key = { it.id }) { ThreadRow(it, it.id == openId, state, swarm, platform) { swarm.open(it.id); onScreen(Screen.CHAT) } }
-                        if (shown.size < some.size) item(key = "more ${stage.name}") { TextButton({ full = full + stage }, Modifier.padding(start = 26.dp)) { Text("Show all ${some.size}") } }
                     }
                 }
                 val chats = all.filter { !state.onTeam(it) }
@@ -376,7 +384,7 @@ private fun Sidebar(state: SwarmState, swarm: SwarmController, platform: Platfor
 
 /** A heading that opens and closes the projects under it. */
 @Composable
-private fun GroupRow(group: ProjectGroup, folded: Boolean, swarm: SwarmController) {
+private fun GroupRow(group: ProjectGroup, folded: Boolean, state: SwarmState, swarm: SwarmController) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -386,6 +394,10 @@ private fun GroupRow(group: ProjectGroup, folded: Boolean, swarm: SwarmControlle
     ) {
         Icon(if (folded) Icons.Outlined.ChevronRight else Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp), tint = quiet)
         Text(group.name, Modifier.weight(1f).padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = quiet)
+        // Closed, it still shows when something inside goes on.
+        if (folded) group.projects.map { it.id }.let { ids -> state.chats.values.filter { it.busy && it.projectId in ids }.map(state::threadState) }.ifEmpty { null }?.let { busy ->
+            Box(Modifier.padding(end = 8.dp)) { ThreadMark(if (ThreadState.NEEDS_YOU in busy) ThreadState.NEEDS_YOU else ThreadState.WORKING) }
+        }
         if (folded) Text("${group.projects.size}", style = MaterialTheme.typography.labelMedium, color = quiet)
         Box {
             IconButton({ menu = true }, Modifier.size(38.dp)) { Icon(Icons.Outlined.MoreHoriz, "Options for ${group.name}", Modifier.size(18.dp), tint = quiet) }
@@ -398,47 +410,51 @@ private fun GroupRow(group: ProjectGroup, folded: Boolean, swarm: SwarmControlle
     if (renaming) GroupDialog(group.name, swarm) { renaming = false }
 }
 
+/** With threads, it opens and closes: [shut] is null without. */
 @Composable
-private fun ProjectRow(project: Project, state: SwarmState, selected: Boolean, onClick: () -> Unit) {
+private fun ProjectRow(project: Project, state: SwarmState, selected: Boolean, shut: Boolean?, onFold: () -> Unit, onClick: () -> Unit) {
     val busy = state.chats.values.filter { it.projectId == project.id && it.busy }.map(state::threadState)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable(onClick = onClick).heightIn(min = 40.dp).padding(start = 12.dp, end = if (shut == null) 12.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ProjectIcon(project, 26.dp)
         Text(project.name, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         if (busy.isNotEmpty()) ThreadMark(if (ThreadState.NEEDS_YOU in busy) ThreadState.NEEDS_YOU else ThreadState.WORKING)
+        if (shut != null) IconButton(onFold, Modifier.size(36.dp)) {
+            Icon(if (shut) Icons.Outlined.ChevronRight else Icons.Outlined.KeyboardArrowDown, (if (shut) "Show" else "Hide") + " what's in ${project.name}", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
 private const val FEW = 8
 
-/** What [SwarmController.foldGroup] knows it by. No group a person makes can start with a space. */
-private val Stage.key: String get() = " ${name.lowercase()}"
+/** What [SwarmController.foldGroup] knows these by. No group a person makes can start with a space. */
+private fun projectKey(projectId: String) = " project $projectId"
+private fun Stage.key(projectId: String) = " ${name.lowercase()} $projectId"
 /** The archive starts out closed, so for that it's the other way round. */
-private fun Stage.open(state: SwarmState) = (key in state.settings.foldedGroups) == (this == Stage.ARCHIVE)
+private fun Stage.open(projectId: String, state: SwarmState) = (key(projectId) in state.settings.foldedGroups) == (this == Stage.ARCHIVE)
 
 /** A heading that opens and closes the threads under it. */
 @Composable
-private fun StageRow(stage: Stage, threads: List<Conversation>, open: Boolean, state: SwarmState, onClick: () -> Unit) {
+private fun StageRow(stage: Stage, threads: List<Conversation>, open: Boolean, inset: Dp, onClick: () -> Unit) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = if (open) "Close" else "Open", role = Role.Button, onClick = onClick).heightIn(min = 36.dp).padding(start = 10.dp, end = 12.dp),
+        Modifier.fillMaxWidth().padding(start = inset).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = if (open) "Close" else "Open", role = Role.Button, onClick = onClick).heightIn(min = 34.dp).padding(start = 6.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(if (open) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = quiet)
         Text(stage.words, Modifier.weight(1f).padding(start = 6.dp), maxLines = 1, style = MaterialTheme.typography.labelLarge, color = quiet)
-        if (!open && threads.any { state.threadState(it) == ThreadState.NEEDS_YOU }) Box(Modifier.padding(end = 8.dp)) { ThreadMark(ThreadState.NEEDS_YOU) }
         Text("${threads.size}", style = MaterialTheme.typography.labelMedium, color = quiet)
     }
 }
 
-/** A thread in the sidebar, with the project it's in. */
+/** A thread in the sidebar, under its project. */
 @Composable
-private fun ThreadRow(thread: Conversation, selected: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, onClick: () -> Unit) {
+private fun ThreadRow(thread: Conversation, selected: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, inset: Dp, onClick: () -> Unit) {
     val stage = state.stage(thread)
     ChatRow(
-        thread, selected, null, state.synced, emptyList(), swarm, platform, state.project(thread.projectId), mark = { ThreadMark(state.threadState(thread)) },
+        thread, selected, null, state.synced, emptyList(), swarm, platform, inset = inset, mark = { ThreadMark(state.threadState(thread)) },
         file = if (stage == Stage.ACTIVE) null else (if (stage == Stage.ARCHIVE) "Move to Idle" else "Archive") to { swarm.archive(thread.id, stage == Stage.IDLE) }, onClick = onClick,
     )
 }
@@ -464,7 +480,7 @@ private fun PlaceRow(title: String, selected: Boolean, onClick: () -> Unit, insi
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, within: Project? = null, mark: (@Composable () -> Unit)? = null, file: Pair<String, () -> Unit>? = null, onClick: () -> Unit) {
+internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, within: Project? = null, inset: Dp = 0.dp, mark: (@Composable () -> Unit)? = null, file: Pair<String, () -> Unit>? = null, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -474,7 +490,7 @@ internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, sy
     // With a mouse, a column of dots is only in the way. They're still there for a screen reader.
     val dots = !platform.isDesktop || under || selected || menu
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).hoverable(pointer)
+        Modifier.fillMaxWidth().padding(start = inset).clip(RoundedCornerShape(10.dp)).hoverable(pointer)
             .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
             .clickable(onClick = onClick).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
