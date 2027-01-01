@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
+import app.swarm.core.DocUpload
 import app.swarm.core.DocVersion
 import app.swarm.core.Project
 import app.swarm.core.ProjectDoc
@@ -33,12 +34,16 @@ import app.swarm.core.documents
 import kotlinx.coroutines.launch
 
 /** The documents a project's chats and the person keep together. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DocsTab(project: Project, swarm: SwarmController, platform: Platform) {
     var opened by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val docs = project.documents
+    val scope = rememberCoroutineScope()
+    var uploading by remember { mutableStateOf(false) }
+    var uploaded by remember { mutableStateOf<Uploaded?>(null) }
     Text("Notes the AI keeps about this project, like decisions, plans and how things work. It reads and updates them as you chat, and you can change them too.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     if (docs.isNotEmpty()) Panel {
         docs.forEachIndexed { i, doc ->
@@ -46,13 +51,46 @@ fun DocsTab(project: Project, swarm: SwarmController, platform: Platform) {
             OpenRow(doc.name, changed(doc.version), { opened = doc.name }, start = { Tile(Icons.Outlined.Description, 34.dp) })
         }
     } else Text("None yet. The AI writes the first one when there's something worth keeping, or you can.", style = MaterialTheme.typography.bodyMedium)
-    FilledTonalButton({ adding = true }) { Text("New document") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton({ adding = true }) { Text("New document") }
+        FilledTonalButton({
+            uploading = true
+            uploaded = null
+            scope.launch { try { uploaded = upload(project.id, swarm, platform) } finally { uploading = false } }
+        }, enabled = !uploading) { Text(if (uploading) "Uploading…" else "Upload files") }
+    }
+    uploaded?.let { UploadedText(it) } ?: Text("Upload Markdown or text files, several at once. A file with the same name as a document updates it.", style = MaterialTheme.typography.bodySmall, color = quiet)
     if (adding) DocEditor(project.id, null, "", swarm, { adding = false }) { adding = false; opened = it }
     opened?.let { name ->
         // Deleted here or elsewhere, there's nothing left to show.
         val doc = docs.firstOrNull { it.name.equals(name, ignoreCase = true) }
         if (doc != null) DocPopup(project.id, doc, swarm, platform) { opened = null }
     }
+}
+
+/** How picking files went. */
+class Uploaded(val added: List<String>, val updated: List<String>, val same: List<String>, val problems: List<String>)
+
+/** Lets the person pick files for a project's documents. One that can't go in doesn't hold up the rest. */
+private suspend fun upload(project: String, swarm: SwarmController, platform: Platform): Uploaded {
+    val done = LinkedHashMap<String, DocUpload>()
+    val problems = mutableListOf<String>()
+    try {
+        platform.pickFiles { file ->
+            try { swarm.uploadDoc(project, file.name, file.bytes, done.keys).let { (name, how) -> done[name] = how } } catch (e: ChatException) { problems += e.message.orEmpty() }
+        }
+    } catch (e: ChatException) {
+        problems += e.message.orEmpty() + " Any files after it weren't uploaded."
+    }
+    fun of(how: DocUpload) = done.filterValues { it == how }.keys.toList()
+    return Uploaded(of(DocUpload.ADDED), of(DocUpload.UPDATED), of(DocUpload.SAME), problems)
+}
+
+@Composable
+fun UploadedText(now: Uploaded) {
+    fun said(how: String, names: List<String>) = if (names.isEmpty()) null else "$how ${if (names.size <= 3) names.joinToString() else "${names.size} documents"}."
+    listOfNotNull(said("Added", now.added), said("Updated", now.updated), said("Already the same:", now.same)).joinToString(" ").ifEmpty { null }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    now.problems.forEach { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
 }
 
 private fun changed(version: DocVersion) = "${ago(version.at)}, by ${if (version.by.isEmpty()) "you" else "the AI"}"

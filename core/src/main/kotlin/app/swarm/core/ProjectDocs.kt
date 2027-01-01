@@ -67,8 +67,17 @@ data class ProjectDoc(
             val name = typed.trim().removePrefix("./").removePrefix("docs/").trim().replace(Regex("\\.(md|markdown)$", RegexOption.IGNORE_CASE), "").trim().replace(Regex(" +"), " ")
             return if (name.length <= MAX_NAME && (name.firstOrNull()?.isLetterOrDigit() == true) && name.all { it.isLetterOrDigit() || it in " -_.()" }) "$name.md" else null
         }
+
+        /** What a picked file's document is called. Anything a name can't have makes way, so only a file with no name left gets null. */
+        internal fun nameFromFile(file: String): String? {
+            val plain = file.replace(Regex("\\.(md|markdown|txt)$", RegexOption.IGNORE_CASE), "").map { if (it.isLetterOrDigit() || it in "-_.()") it else ' ' }.joinToString("")
+            return nameFor(plain.replace(Regex(" +"), " ").dropWhile { !it.isLetterOrDigit() }.take(MAX_NAME).trim())
+        }
     }
 }
+
+/** What became of a picked file. */
+enum class DocUpload { ADDED, UPDATED, SAME }
 
 /** Its documents, by name. */
 val Project.documents: List<ProjectDoc> get() = if (deleted) emptyList() else docs.filter { !it.gone }.sortedBy { it.key }
