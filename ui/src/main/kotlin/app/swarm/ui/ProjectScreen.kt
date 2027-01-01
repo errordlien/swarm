@@ -215,7 +215,7 @@ fun ProjectScreen(project: Project, state: SwarmState, swarm: SwarmController, p
                         Column(Modifier.widthIn(max = PageWidth).fillMaxWidth().padding(start = side, end = side, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             // A long line of settings is hard to follow across.
                             Column(Modifier.widthIn(max = 680.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                when (now) { 1 -> FilesTab(project, state, swarm, platform); DOCS -> DocsTab(project, swarm, platform); else -> SettingsTab(project, state, swarm, onBack) }
+                                when (now) { 1 -> FilesTab(project, state, swarm, platform); DOCS -> DocsTab(project, swarm, platform); else -> SettingsTab(project, state, swarm, platform, onBack) }
                             }
                         }
                     }
@@ -384,7 +384,7 @@ private fun SwarmController.change(id: String, how: (Project) -> Project) {
 }
 
 @Composable
-private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmController, onGone: () -> Unit) {
+private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmController, platform: Platform, onGone: () -> Unit) {
     var styling by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -398,6 +398,9 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
         instructions, { instructions = it }, Modifier.fillMaxWidth().heightIn(min = 150.dp, max = 360.dp), shape = RoundedCornerShape(16.dp),
         placeholder = { Text("What the AI should know or do in every chat here") },
     )
+    Section("Instruction files")
+    Text("The ones from Settings count here too. Change one to give this project its own version, turn one off, or add files only this project needs.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    GuidesSection(project, state, swarm, platform)
     Section("Threads")
     Text("Which models do the work, and how many threads run side by side.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     ThreadModels(project.id, state, swarm)

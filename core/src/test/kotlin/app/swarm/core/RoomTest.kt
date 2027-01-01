@@ -144,7 +144,7 @@ class RoomTest {
     }
 
     @Test fun `leaves short chats and the cloud's alone`() = runBlocking {
-        val swarm = open(turns = 2, size = 500)
+        val swarm = open(turns = 2, size = 500, settings = { copy(guides = builtInGuides.map { Guide(it.id, it.name, on = false) }) })
         assertNull(swarm.ask("Hi").notice)
         assertEquals(1, server.requestCount)
     }

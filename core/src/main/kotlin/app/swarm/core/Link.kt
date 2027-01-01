@@ -94,9 +94,9 @@ internal sealed interface Ask {
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
     /** Get both devices' chats the same. This is a fingerprint of each one here. */
-    @Serializable data class Compare(val chats: Map<String, String>, val projects: String = "", val notes: String = "", val skills: String = "") : Ask
-    /** The end of a comparison: these were deleted here. The projects, notes and skills are all of them, or none if they already match. */
-    @Serializable data class Buried(val chats: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList(), val skills: List<Skill> = emptyList()) : Ask
+    @Serializable data class Compare(val chats: Map<String, String>, val projects: String = "", val notes: String = "", val skills: String = "", val guides: String = "") : Ask
+    /** The end of a comparison: these were deleted here. The projects, notes, skills and instruction files are all of them, or none if they already match. */
+    @Serializable data class Buried(val chats: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList(), val skills: List<Skill> = emptyList(), val guides: List<Guide> = emptyList()) : Ask
     /** A file that a tool made for this reply, over there. */
     @Serializable data class Made(val messageId: String, val id: String) : Ask
     /** A file attached to a chat both have. */
@@ -129,7 +129,7 @@ internal sealed interface Told {
     /** Added to the end since the last [Now] or [More]. */
     @Serializable data class More(val text: String, val reasoning: String) : Told
     /** This many chats come next, one frame each. Then it wants these back, the same way. The [deleted] ones are gone there. */
-    @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val sameProjects: Boolean = true, val notes: List<Note> = emptyList(), val sameNotes: Boolean = true, val skills: List<Skill> = emptyList(), val sameSkills: Boolean = true) : Told
+    @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val sameProjects: Boolean = true, val notes: List<Note> = emptyList(), val sameNotes: Boolean = true, val skills: List<Skill> = emptyList(), val sameSkills: Boolean = true, val guides: List<Guide> = emptyList(), val sameGuides: Boolean = true) : Told
     /** What came of an [Ask.Folder]. A [size] means a file's content comes next. */
     @Serializable data class Folder(val entries: List<FolderEntry> = emptyList(), val version: String? = null, val size: Int? = null, val hits: List<String> = emptyList(), val more: Boolean = false) : Told
     /** What came of an [Ask.Code] comes next. Until then it says [Ok] now and again. */

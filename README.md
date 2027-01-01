@@ -276,6 +276,36 @@ Still asks:
 This makes it hard to misuse a model, not impossible. Turn off **Do routine work
 without asking** in Settings to be asked every time on that device.
 
+## Instruction files
+
+Swarm comes with four short Markdown files that tell models how to go about things:
+**Answers**, **Work**, **Facts** and **Care**. They go with every chat and project,
+for every model. Under **Instructions and memory** in Settings you can change them,
+turn them off, write more or open a `.md` file of your own.
+
+Under **Settings** in a project, change one of them to give that project its own
+version, turn one off for only that project, or add files only it needs. A project's
+files win over the general ones, and what you say in the chat wins over both.
+
+An update to Swarm can bring better versions of its files. One you've changed stays
+as you left it, and Swarm shows that there's a newer one to look at. You can go back
+to Swarm's version at any time.
+
+They take room in every message, so a file can have up to 10,000 letters, and about
+6,000 tokens of them go with a chat. If they don't fit, whole files are left out and
+Swarm says which. The four that come with it are under 1,000 tokens together.
+
+Which place is for what:
+
+- **Instruction files**: how to work, always.
+- **Skills**: how to do one kind of job, only when it comes up.
+- **Memory**: facts about you.
+- **Docs in projects**: facts about a project, which models look up and keep current.
+
+Models can't change instruction files. They go to your other devices with your chats,
+over the device link and through Honeycomb, encrypted like them. The assistant on
+Honeycomb uses them too.
+
 ## Skills
 
 A skill is a set of instructions for one kind of job. Models see what each skill

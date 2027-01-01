@@ -298,8 +298,11 @@ private fun PersonalPage(state: SwarmState, swarm: SwarmController, platform: Pl
     var instructions by remember { mutableStateOf(state.settings.instructions) }
     // Changed on another device while this was open.
     LaunchedEffect(state.settings.instructions) { instructions = swarm.state.value.settings.instructions }
-    Text("Instructions", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleMedium)
-    Text("Sent with every chat, on top of your message.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("Instruction files", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleMedium)
+    Text("How the AI goes about things, in every chat and project. Change them to suit you, or turn one off. A project can have its own, under its Settings. For one kind of job, write a skill instead.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    GuidesSection(null, state, swarm, platform)
+    Text("Anything else", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleMedium)
+    Text("Also sent with every chat, and wins over the files above.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     OutlinedTextField(
         instructions, { instructions = it; swarm.setInstructions(it) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
         placeholder = { Text("Use Australian English. Keep answers short.") }, shape = RoundedCornerShape(16.dp),
