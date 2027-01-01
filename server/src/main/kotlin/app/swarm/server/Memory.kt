@@ -5,6 +5,7 @@ import app.swarm.core.MAX_NOTES
 import app.swarm.core.Note
 import app.swarm.core.Tool
 import app.swarm.core.ToolResult
+import app.swarm.core.moment
 import app.swarm.core.schema
 import kotlinx.serialization.json.JsonObject
 
@@ -82,7 +83,7 @@ internal fun memoryTools(assistant: Assistant): List<Tool> = listOf(
         about = { args -> args.text("id")?.trim('[', ']')?.let { id -> assistant.swarm.state.value.notes.firstOrNull { it.id == id }?.text } },
     ) { args ->
         val text = SharedMemory.clean(args.text("text").orEmpty())
-            ?: return@Tool ToolResult("There was nothing to remember that fits in a short note. Keep it under ${MAX_NOTE} characters.", failed = true)
+            ?: return@Tool ToolResult("There was nothing to remember that fits in a short note. Keep it under $MAX_NOTE characters.", failed = true)
         val id = args.text("id")?.trim(' ', '[', ']')?.ifEmpty { null }
         val core = args.text("always")?.toBooleanStrictOrNull()
         val notes = assistant.swarm.state.value.notes
@@ -114,74 +115,45 @@ internal fun memoryTools(assistant: Assistant): List<Tool> = listOf(
 )
 
 /**
- * Something the assistant suggests doing, which waits for the person to say yes.
+ * The [propose] tool: the assistant offers to do something, and does none of it.
  *
- * The owner was unsure about the assistant acting on its own, so this is the
- * cautious shape of it: the assistant says what it would do and why, and does
- * nothing until the person agrees. A yes only carries out that one suggestion.
- * There is no "always" for these, and no suggestion is carried out silently.
- */
-internal data class Proposal(
-    /** What the suggestion is, in a few words. */
-    val title: String,
-    /** What the assistant would do. Shown to the person before they agree. */
-    val about: String,
-    /** What to do once the person says yes. Runs only then. */
-    val doIt: suspend () -> Unit,
-)
-
-/**
- * The [propose] tool. The model calls it with what it wants to suggest; the
- * person is asked in the chat, and nothing happens until they answer yes.
- *
- * It reuses the assistant's own question machinery ([Assistant.questions]): the
- * same message the tool questions use, the same yes/no/emoji answers and reply
- * threading, and the same 12-hour patience, after which no answer means no.
+ * The owner was unsure about the assistant acting on its own, so the
+ * cautious shape of it is: say what you would do and why, and wait. The offer
+ * is sent as an ordinary message in the chat, so the person answers it the way
+ * they answer anything else. Only their reply, reaching the model in the next
+ * turn, leads to [schedule_task] being used. Nothing is created here, and
+ * there is no "always": each offer is agreed to on its own.
  */
 internal fun proposeTool(assistant: Assistant): Tool = Tool(
     "propose", "Suggest something to do",
-    "Offers the person something you could do for them, without doing it. Use it when you notice they might want a reminder or a next step. " +
-        "Tell them plainly what you would do and why; they say yes or no in the chat, and nothing happens unless they say yes. " +
-        "For a reminder to send later, suggest that they ask for one, then use schedule_task once they agree. " +
-        "Never claim to have done something you only proposed.",
+    "Offers the person something you could do for them, without doing any of it. Use it when you notice they might want a reminder or a next step. " +
+        "Tell them plainly what you would do and why, then stop and wait: they reply yes or no, and nothing happens unless they say yes. " +
+        "When they say yes, use schedule_task then. Never claim to have done something you only proposed.",
     schema(
         Triple("title", "string", "A few words for what you're suggesting"),
         Triple("about", "string", "What you would do and why, in one or two sentences they'll read before deciding"),
-        Triple("do", "string", "What to carry out once they say yes. One of: schedule_task"),
-        Triple("when", "string?", "For schedule_task: when, as date and time like 2027-01-01T09:00"),
-        Triple("repeat", "string?", "For schedule_task: once, daily, weekly or minutes"),
-        Triple("instructions", "string?", "For schedule_task: what to do when it runs"),
+        Triple("when", "string", "For the reminder: when, as a date and time like 2027-01-01T09:00"),
+        Triple("repeat", "string?", "For the reminder: once, daily, weekly or minutes"),
     ),
     asks = false, wary = true,
     about = { args -> args.text("about") },
 ) { args ->
     val title = args.text("title").orEmpty().trim().ifEmpty { "Something I could do" }.take(80)
     val about = args.text("about").orEmpty().trim().take(1_000).ifEmpty { return@Tool ToolResult("Say what you're suggesting.", failed = true) }
-    val what = args.text("do").orEmpty().trim().lowercase()
-    when (what) {
-        "schedule_task" -> {
-            val whenText = args.text("when").orEmpty().trim()
-            val instructions = args.text("instructions").orEmpty().trim()
-            if (whenText.isEmpty() || instructions.isEmpty()) return@Tool ToolResult("A suggested task needs \"when\" and \"instructions\".", failed = true)
-            val repeat = rowOf(args.text("repeat"))
-            val plan = runCatching { app.swarm.core.planIn(args) }.getOrNull()
-            val problem = plan?.problem()
-            if (plan == null || problem != null) return@Tool ToolResult(problem ?: "I couldn't work out when that would be. Give a date and time like 2027-01-01T09:00.", failed = true)
-            if (plan.next(java.time.Instant.ofEpochMilli(assistant.clock()), assistant.zone) == null) return@Tool ToolResult("That time has already gone. It's ${app.swarm.core.moment(assistant.clock(), assistant.zone)}.", failed = true)
-            // The person is asked first. The task is made only if they say yes.
-            val made = assistant.propose(title, about) {
-                assistant.save(Task(title = title, instructions = instructions, plan = plan))
-            }
-            return@Tool made
-        }
-        else -> return@Tool ToolResult("I can only suggest scheduling a task for now. Say so plainly instead.", failed = true)
+    val whenText = args.text("when").orEmpty().trim()
+    val repeat = when (args.text("repeat")?.trim()?.lowercase()) {
+        "daily", "day", "every day", "everyday" -> "every day"
+        "weekly", "week", "every week" -> "every week"
+        "minutes", "hourly", "every hour", "hour" -> "regularly"
+        else -> "once"
     }
-}
-
-/** Reads a repeat the way a model might write it. */
-private fun rowOf(text: String?): String = when (text?.trim()?.lowercase()) {
-    "daily", "day", "every day", "everyday" -> "daily"
-    "weekly", "week", "every week" -> "weekly"
-    "minutes", "hourly", "every hour", "hour" -> "minutes"
-    else -> "once"
+    val offer = buildString {
+        append("**").append(Assistant.plain(title)).append("**\n\n")
+        append(about).append("\n\n")
+        append(if (whenText.isEmpty()) "Shall I set that up?" else "Shall I set that up for $whenText, $repeat?")
+        append("\n\nReply yes or no.")
+    }
+    // Posted as an ordinary message. The person's answer is what sets anything going.
+    assistant.say(offer)
+    ToolResult("Offered to them and nothing has been done. Wait for their reply. If they say yes, use schedule_task with what you offered; if they say no, carry on without it.")
 }
