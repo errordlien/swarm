@@ -142,6 +142,8 @@ data class SwarmState(
     val notes: List<Note> get() = settings.notes.filter { !it.deleted }.sortedBy { it.changedAt }
     /** Swarm's own and the person's, those that are off too. */
     val skills: List<Skill> get() = settings.skills.all()
+    /** The instruction files as they count in [project], or outside any, those that are off too. */
+    fun guides(project: Project? = null): List<GuideNow> = settings.guides.general().let { project?.guides?.within(it) ?: it }
     /** Projects and channels. */
     internal val all: List<Project> get() = settings.projects.filter { !it.deleted }
     val projects: List<Project> get() = all.filter { !it.isChannel }.sortedBy { it.name.lowercase() }
@@ -526,13 +528,16 @@ class SwarmController(
     /** What the model is told ahead of a chat [about] this. */
     private suspend fun instructions(general: String, project: Project?, about: String): String {
         val remembered = state.value.settings.takeIf { it.memory }?.let { state.value.notes.forModel(about) }.orEmpty()
-        if (project == null) return listOf(general.trim(), ARTIFACT_HINT, remembered).filter { it.isNotEmpty() }.joinToString("\n\n")
+        val (guides, own) = state.value.guides(project).forModel(project != null)
+        if (project == null) return listOf(guides, general.trim(), ARTIFACT_HINT, remembered).filter { it.isNotEmpty() }.joinToString("\n\n")
         return withContext(Dispatchers.IO) {
             buildList {
+                add(guides)
                 add(general)
                 add(ARTIFACT_HINT)
                 add(remembered)
                 add("This chat is part of the person's project \"${project.name}\".")
+                add(own)
                 add(project.instructions)
                 project.files.forEach { file ->
                     if (!store.hasFile(file.id)) throw ChatException("The project's file \"${file.name}\" hasn't reached this device yet. Open Swarm on the device you added it on.")
@@ -1575,6 +1580,60 @@ class SwarmController(
     }
 
     fun deleteSkill(id: String) = skill { all -> all.map { if (it.id == id && !it.builtIn) Skill(id, "", "", "", changedAt = maxOf(now(), it.changedAt + 1), deleted = true) else it } }
+
+    // Instruction files
+
+    /** Changes the general ones, or with [projectId], those of a project. */
+    private fun guide(projectId: String?, change: (List<Guide>) -> List<Guide>) {
+        mutable.update { s -> if (projectId == null) s.copy(settings = s.settings.copy(guides = change(s.settings.guides))) else s.withProject(projectId) { it.copy(guides = change(it.guides)) } }
+        saveSettings()
+        links.changed()
+    }
+
+    /**
+     * Adds an instruction file, or changes the one with this [id]. In a project,
+     * changing a general one makes a version for only that project. Throws a
+     * [ChatException] that says what's wrong with it.
+     */
+    fun saveGuide(name: String, text: String, id: String? = null, projectId: String? = null): Guide {
+        val now = state.value
+        val project = projectId?.let { now.project(it) ?: throw ChatException("This project was deleted.") }
+        val all = now.guides(project)
+        val before = all.firstOrNull { it.guide.id == id }
+        // Swarm's own keep their names, and so does a general one in a project.
+        val title = if (before != null && (before.general || before.guide.builtIn)) before.guide.name else guideName(name)
+        val said = text.trim()
+        if (title.isEmpty() || said.isEmpty()) throw ChatException("An instruction file needs a name and some text. To stop using one, turn it off.")
+        if (title.length > Guide.MAX_NAME) throw ChatException("The name can have up to ${Guide.MAX_NAME} letters.")
+        if (said.length > Guide.MAX_TEXT) throw ChatException("An instruction file can have up to ${Guide.MAX_TEXT / 1000},000 letters, as it goes with every message.")
+        all.firstOrNull { it.guide.id != before?.guide?.id && it.guide.name.equals(title, ignoreCase = true) }?.let { throw ChatException("There's already a file called ${it.guide.fileName}.") }
+        val saved = project?.guides ?: now.settings.guides
+        if (before == null && saved.count { !it.deleted && !it.builtIn && it.text.isNotBlank() } >= Guide.MOST) throw ChatException("You have ${Guide.MOST} files of your own ${if (project == null) "here" else "in this project"}, which is the most there can be. Delete one first.")
+        val ours = builtInGuides.firstOrNull { it.id == before?.guide?.id }?.text?.takeIf { project == null }
+        val new = Guide(before?.guide?.id ?: newId(), title, if (said == ours) "" else said, before?.guide?.on ?: true, basis = ours?.let(::digest))
+        guide(projectId) { some -> some.filter { it.id != new.id } + new.copy(changedAt = later(some, new.id)) }
+        return new
+    }
+
+    private fun later(all: List<Guide>, id: String) = maxOf(now(), (all.firstOrNull { it.id == id }?.changedAt ?: 0) + 1)
+
+    /** In general, or with [projectId] only there. */
+    fun switchGuide(id: String, on: Boolean, projectId: String? = null) {
+        val now = state.value
+        val project = projectId?.let { now.project(it) ?: return }
+        val it = now.guides(project).firstOrNull { it.guide.id == id }?.guide ?: return
+        guide(projectId) { all ->
+            val old = all.firstOrNull { it.id == id && !it.deleted } ?: Guide(id, it.name)
+            // The same as outside the project again, so it goes along with changes there.
+            val same = project != null && old.text.isBlank() && now.guides().any { it.guide.id == id && it.guide.on == on }
+            all.filter { it.id != id } + old.copy(on = on, changedAt = later(all, id), deleted = same)
+        }
+    }
+
+    /** Back to what it says by default, or if there's no default, gone. */
+    fun dropGuide(id: String, projectId: String? = null) = guide(projectId) { all ->
+        if (all.none { it.id == id && !it.deleted }) all else all.filter { it.id != id } + Guide(id, "", changedAt = later(all, id), deleted = true)
+    }
 
     fun useMemory(on: Boolean) {
         account.whole { mutable.update { it.copy(settings = it.settings.copy(memory = on)) } }

@@ -285,6 +285,8 @@ data class Project(
     val watches: List<Watch> = emptyList(),
     /** What its chats and the person write down about it, and what's left of ones deleted. Use [documents]. */
     val docs: List<ProjectDoc> = emptyList(),
+    /** Instruction files of its own, and what's different here about the general ones. Use [SwarmState.guides]. */
+    val guides: List<Guide> = emptyList(),
 ) {
     val watching: List<Watch> get() = if (deleted) emptyList() else watches.filter { !it.gone }
     /** Changes one watch, if it's still here. */
@@ -347,7 +349,7 @@ data class Project(
         val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
         val folders = (folders + other.folders).groupBy { it.id }.toSortedMap().values.map { copies -> copies.maxWith(compareBy({ it.at }, { it.toString() })) }
         val watches = (watches + other.watches).groupBy { it.id }.toSortedMap().values.map { it.reduce(Watch::join) }
-        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs))
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs), guides = joinGuides(guides, other.guides))
     }
 
     companion object {
@@ -466,6 +468,8 @@ data class Settings(
     val notes: List<Note> = emptyList(),
     /** The person's own, and which of Swarm's are off. Use [SwarmState.skills]. */
     val skills: List<Skill> = emptyList(),
+    /** The person's general instruction files, and what they changed about Swarm's. Use [SwarmState.guides]. */
+    val guides: List<Guide> = emptyList(),
     /** Read finished chats for notes that were missed. Not synced: the server could turn it on, and it spends tokens. */
     val learn: Boolean = true,
     /** Tokens that may take here in a day, what it has used, and on which day. */

@@ -122,8 +122,10 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import app.swarm.core.Guide
 import app.swarm.core.Skill
 import app.swarm.core.builtInSkills
+import app.swarm.ui.GuideEditor
 import app.swarm.ui.SkillEditor
 import app.swarm.ui.SkillPicker
 
@@ -560,6 +562,20 @@ class ScreensTest {
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         draw("skill-pick-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { SkillPicker(builtInSkills + own, {}, {}) {} } }
         draw("skill-edit-wide", 1000, 800, dark = false, open = null) { Box(Modifier.fillMaxSize()) { SkillEditor(own, true, swarm) {} } }
+    }
+
+    @Test fun `draws instruction files`() {
+        val mine = listOf(Guide("answers", "Answers", "- Keep it to three lines.", basis = "older"), Guide("facts", "Facts", on = false), Guide("mine-1", "Emails", "- Under ten lines.\n- Sign off with \"Cheers\"."))
+        val project = Project("g", "Garden", "Plants only.", guides = listOf(Guide("work", "Work", "- Ask before buying plants."), Guide("own-1", "Plant names", "- Give the Latin name too.")))
+        val settings = Settings(guides = mine, projects = listOf(project))
+        ChatStore(folder.root).saveSettings(settings)
+        draw("guides-wide", 1180, 900, dark = true, open = null, settings = true, page = SettingsPage.PERSONAL)
+        draw("guides-phone", 400, 1000, dark = false, open = null, settings = true, page = SettingsPage.PERSONAL)
+        val state = SwarmState(loaded = true, settings = settings)
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        draw("guides-project-wide", 1000, 1000, dark = true, open = null) { ProjectScreen(project, state, swarm, DesktopPlatform(), mutableMapOf(), tab = 2, onBack = {}, onSettings = {}, onChat = {}) }
+        val one = state.guides().first()
+        draw("guide-edit-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { GuideEditor(one.guide, one, null, swarm) {} } }
     }
 
     @Test fun `draws memory`() {

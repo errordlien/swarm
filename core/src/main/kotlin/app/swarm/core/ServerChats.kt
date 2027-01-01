@@ -143,9 +143,9 @@ internal class ServerChats(
     @Serializable
     private data class Shelf(val at: String, val items: Map<String, Stored> = emptyMap(), val used: Long = 0, val limit: Long = 0)
 
-    /** Projects, notes, skills and deletions, which every device needs whole. */
+    /** Projects, notes, skills, instruction files and deletions, which every device needs whole. */
     @Serializable
-    private data class Rest(val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList(), val deleted: Map<String, List<String>> = emptyMap(), val skills: List<Skill> = emptyList())
+    private data class Rest(val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList(), val deleted: Map<String, List<String>> = emptyMap(), val skills: List<Skill> = emptyList(), val guides: List<Guide> = emptyList())
 
     /** Left in a deleted chat's place while there's no room to add it to the rest. */
     @Serializable
@@ -242,7 +242,7 @@ internal class ServerChats(
         }
     }
 
-    private fun untouched() = mutable.value.run { chats.isEmpty() && settings.projects.isEmpty() && settings.notes.isEmpty() && settings.skills.isEmpty() && settings.deleted.isEmpty() }
+    private fun untouched() = mutable.value.run { chats.isEmpty() && settings.projects.isEmpty() && settings.notes.isEmpty() && settings.skills.isEmpty() && settings.guides.isEmpty() && settings.deleted.isEmpty() }
 
     /** Sends what's new once more, before the app closes. */
     suspend fun finish() {
@@ -344,7 +344,7 @@ internal class ServerChats(
 
     private val prints = HashMap<String, Pair<Conversation, String>>()
 
-    private fun rest() = mutable.value.settings.run { Rest(projects.sortedBy { it.id }, notes.sortedBy { it.id }, deleted.toSortedMap().mapValues { it.value.sorted() }, skills.sortedBy { it.id }) }
+    private fun rest() = mutable.value.settings.run { Rest(projects.sortedBy { it.id }, notes.sortedBy { it.id }, deleted.toSortedMap().mapValues { it.value.sorted() }, skills.sortedBy { it.id }, guides.sortedBy { it.id }) }
 
     private fun print(rest: Rest) = ChatSync.print(json.encodeToString(rest))
 
@@ -420,7 +420,7 @@ internal class ServerChats(
                     val theirs = plain?.let { read<Rest>(it) }
                     if (theirs != null) {
                         sync.bury(theirs.deleted.mapValues { it.value.toSet() })
-                        sync.adopt(theirs.projects, theirs.notes, theirs.skills)
+                        sync.adopt(theirs.projects, theirs.notes, theirs.skills, guided = theirs.guides)
                     }
                     known[rest] = VaultMemory.Item(tag, theirs?.let(::print))
                 } catch (e: ChatVault.NewerException) {

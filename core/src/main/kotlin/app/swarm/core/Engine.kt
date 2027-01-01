@@ -230,7 +230,7 @@ internal class Engine(
                     if (++shorter > MAX_SHORTER || !packer.shrink(e.limit)) throw e
                     continue
                 } catch (e: CrashedException) {
-                    if (text.isNotBlank() || reasoning.isNotBlank() || shorter > 0 || !provider.home || packer.sent <= SURELY_FITS || !packer.shrink(packer.sent / 2)) throw e
+                    if (text.isNotBlank() || reasoning.isNotBlank() || shorter > 0 || !provider.home || packer.sent <= SHORT_CHAT || !packer.shrink(packer.sent / 2)) throw e
                     shorter = MAX_SHORTER
                     packer.crashed = true
                     continue
@@ -838,6 +838,8 @@ internal class Engine(
         private const val LEAST_ROOM = 1_000
         /** Any model takes this much, so there's no need to ask how much it could. */
         private const val SURELY_FITS = 2_500
+        /** What a new chat can take, with the tools and instruction files that go along. A model that crashes on this has something else wrong. */
+        private const val SHORT_CHAT = 4_000
         /** What's left free for the answer, at most. */
         private const val MOST_ANSWER = 12_000
         /** Letters of one message that are read to sum up a chat, and the most goes that takes. */

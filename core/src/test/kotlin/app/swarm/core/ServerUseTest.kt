@@ -40,7 +40,7 @@ class ServerUseTest {
 
     @Before fun start() = runBlocking {
         server.start()
-        swarm = SwarmController(ChatStore(folder.root), secrets, scope, tools = bell, allowed = allowed)
+        swarm = SwarmController(ChatStore(folder.root), secrets, scope, asksRoom = false, tools = bell, allowed = allowed)
         withTimeout(10_000) { swarm.state.first { it.loaded } }
         server.enqueue(MockResponse(body = """{"data":[{"id":"m1"}]}"""))
         swarm.saveProvider(Provider(name = "Home", baseUrl = server.url("/v1").toString()), "secret")
