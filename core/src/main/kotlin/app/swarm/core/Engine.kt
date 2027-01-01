@@ -126,6 +126,9 @@ internal class Engine(
     /** Keys that came from the password manager, by server and the address there, so its log doesn't get an entry for each call. */
     private val opened = ConcurrentHashMap<Pair<String, String>, Pair<String, Long>>()
 
+    /** After the password manager was disconnected. Sessions go too, as they were opened with those keys. */
+    fun forgetKeys() { opened.keys.toList().forEach { (server, _) -> forget(server) } }
+
     private suspend fun real(server: ToolServer, key: String?): String? {
         if (key == null || !key.startsWith("pass://")) return key
         val vault = vault?.takeIf { it.on } ?: throw ChatException("The key for ${server.name} is in a password manager that isn't connected on this device. Connect it in Settings, or enter the key itself.")

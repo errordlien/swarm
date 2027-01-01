@@ -2565,6 +2565,7 @@ class SwarmController(
     fun disconnectVault() {
         connecting?.cancel()
         keys.remove(VAULT_KEY)
+        engine.forgetKeys()
         mutable.update { it.copy(settings = it.settings.copy(vault = null), vaultBusy = false, vaultNote = null) }
         scope.launch { passwords?.close(); writeKeys(); writeSettings() }
     }
