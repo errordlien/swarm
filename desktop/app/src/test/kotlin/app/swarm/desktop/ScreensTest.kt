@@ -105,6 +105,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.junit.Assert.assertTrue
@@ -433,7 +434,10 @@ class ScreensTest {
             swarm.saveDoc("home", "overview.md", "# Home energy\n\nCutting the power bill.", new = true)
             swarm.saveDoc("home", "decisions.md", "# Decisions\n\n- Battery first", new = true)
             swarm.saveDoc("home", "decisions.md", "# Decisions\n\n## Battery before panels\n\nThe roof needs work in winter, so the **battery** goes in first.\n\n- Installer: still to pick\n- Budget: \$12,000\n")
-            swarm.state.value.project("home")!!
+            val made = swarm.state.value.project("home")!!
+            // Each picture starts Swarm again in this folder, which deletes files the saved settings don't know.
+            withTimeout(10_000) { while (ChatStore(folder.root).loadSettings().projects != listOf(made)) delay(20) }
+            made
         }
         for ((name, width, dark) in listOf(Triple("phone", 400, true), Triple("wide", 1000, false))) {
             draw("project-docs-$name", width, 860, dark, open = null) { ProjectScreen(project, swarm.state.value, swarm, DesktopPlatform(), mutableMapOf(), DOCS, {}, {}) {} }
