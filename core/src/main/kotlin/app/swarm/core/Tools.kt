@@ -109,6 +109,17 @@ internal fun shorten(text: String, limit: Int = 30_000): String {
     return "${text.take(half)}\n\n[${text.length - 2 * half} characters left out]\n\n${text.takeLast(half)}"
 }
 
+private val CUT = Regex("\\n\\n(\\[\\d+ characters left out])\\n\\n")
+/** What a call looks for, which may well be such a mark: that's how one gets cleaned up. */
+private val LOOKED_FOR = Regex("^(old|search|query|find|pattern)", RegexOption.IGNORE_CASE)
+
+/** The mark that [shorten] leaves, if a model is about to write it somewhere as though it were the whole text. */
+internal fun cutIn(arguments: JsonElement): String? = when (arguments) {
+    is JsonObject -> arguments.entries.firstNotNullOfOrNull { (name, value) -> if (LOOKED_FOR.containsMatchIn(name)) null else cutIn(value) }
+    is JsonArray -> arguments.firstNotNullOfOrNull(::cutIn)
+    is JsonPrimitive -> if (arguments.isString) CUT.find(arguments.content)?.groupValues?.get(1) else null
+}
+
 /** Reads one web page. Asks once per site, so a page can't talk the model into visiting others, except for pages a search [found]. */
 internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages()): Tool {
     val direct = http.newBuilder().followRedirects(false).followSslRedirects(false).build()

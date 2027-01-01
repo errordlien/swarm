@@ -257,6 +257,7 @@ internal class Engine(
         }
         val tool = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
+        cutIn(arguments)?.let { return done(ToolResult("Nothing was done. This has \"$it\" in it, where Swarm shortened something you read, so the part in between would be lost. Get the missing part first, or change only the lines that need it instead of sending the whole text.", failed = true)) }
         tool.about(arguments)?.let { about -> set { it.copy(about = about) } }
         tool.before(arguments)?.let { before -> set { it.copy(before = before) } }
         val covered = listOf(work.chatId, work.folder.orEmpty(), tool.name, tool.title, tool.covers(arguments))
