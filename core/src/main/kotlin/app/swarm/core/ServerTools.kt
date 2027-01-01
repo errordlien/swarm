@@ -210,6 +210,7 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
     asks = internet, extra = true,
     // Names that don't make sense are turned down below, without bothering anyone.
     known = { Sites.of(it).isNullOrEmpty() },
+    doubt = { args, _ -> Sites.of(args).orEmpty().let { sites -> if (Sites.onlyPackages(sites, args.text("code").orEmpty())) null else Doubt(covers = sites, always = "Allow these sites in this chat") } },
     covers = { Sites.of(it).orEmpty().joinToString(" ") },
     about = { args -> Sites.of(args)?.takeIf { internet && it.isNotEmpty() }?.let(Sites::question) },
 ) { args ->
@@ -289,7 +290,7 @@ internal fun saveTool(files: ChatFiles, folders: Spots, seen: MutableMap<String,
     "save_to_folder", "Save a file in a folder",
     "Puts a file from this chat into a linked folder, or replaces the one that's there. The chat keeps the one it replaces. Use it when the person wanted a file in a folder changed, or something new put in one.",
     schema(Triple("file_name", "string", "Name of the file in this chat"), Triple("path", "string", if (folders.named) "Where it goes, starting with the folder's name and ending in the file's" else "Where it goes in the working folder, ending in the file's name")),
-    extra = true, covers = { folders.orNull(it.text("path"))?.mount?.key.orEmpty() }, about = { if (folders.named) folders.orNull(it.text("path"))?.mount?.where else null },
+    extra = true, doubt = { args, _ -> changeDoubt(folders.orNull(args.text("path"))) }, covers = { folders.orNull(it.text("path"))?.mount?.key.orEmpty() }, about = { if (folders.named) folders.orNull(it.text("path"))?.mount?.where else null },
 ) { args ->
     try {
         val typed = args.text("file_name") ?: throw ChatException("\"file_name\" is missing.")
@@ -359,13 +360,22 @@ private fun mimeOf(name: String) = MIMES[name.substringAfterLast('.', "").lowerc
  */
 internal class FoundPages {
     private val pages: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val guesses = ConcurrentHashMap<String, MutableSet<String>>()
+
+    /** Counts an address the model made up. False once there are more than [most] on that site. */
+    fun madeUp(url: HttpUrl, most: Int): Boolean {
+        val site = guesses.getOrPut(url.host.split('.').takeLast(if (url.host.substringAfterLast('.').length == 2) 3 else 2).joinToString(".")) { ConcurrentHashMap.newKeySet() }
+        return plain(url) in site || (site.size < most && site.add(plain(url)))
+    }
 
     fun add(url: HttpUrl) { if (pages.size < 5_000 && isPublic(url)) pages += plain(url) }
     operator fun contains(url: HttpUrl) = plain(url) in pages
 
     private fun plain(url: HttpUrl) = url.newBuilder().fragment(null).build().toString()
-    /** A site's name. An address made of numbers would skip [PublicOnly]. */
-    private fun isPublic(url: HttpUrl) = '.' in url.host && ':' !in url.host && !url.host.last().isDigit()
+    companion object {
+        /** A site's name. An address made of numbers would skip [PublicOnly]. */
+        fun isPublic(url: HttpUrl) = '.' in url.host && ':' !in url.host && !url.host.last().isDigit()
+    }
 }
 
 /** Finds sites on the internet, but nothing on the person's own network. */

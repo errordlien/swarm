@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 /** A pull request on GitHub. */
 internal data class PullRequest(val owner: String, val repo: String, val number: Int) {
@@ -65,6 +66,13 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
 
     private suspend fun json(url: HttpUrl, token: String?): JsonElement = parse(send(url, token)) ?: throw ChatException("GitHub's answer didn't make sense.")
 
+    private val known = ConcurrentHashMap<Pair<String, String>, GitHubCare.Repository>()
+
+    /** What [repository] is like for whoever's [token] this is, or null if that can't be seen. */
+    suspend fun look(repository: String, token: String?): GitHubCare.Repository? = known[repository to token.orEmpty()] ?: try {
+        (json(url("repos/$repository"), token) as? JsonObject)?.let { GitHubCare.Repository(it.text("default_branch"), it.obj("permissions")?.text("push") == "true") }?.also { known[repository to token.orEmpty()] = it }
+    } catch (_: ChatException) { null }
+
     /** [said] tells whether the person themselves wrote something in this chat. */
     fun tools(token: String?, said: (String) -> Boolean): List<Tool> {
         val link = Triple("pull_request", "string", "Its address, like https://github.com/owner/repo/pull/12")
@@ -81,6 +89,8 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
             extra = true,
             // The person's own link is their go-ahead.
             known = { args -> of(args)?.let { said(it.spot) || said("${it.repository}#${it.number}") } == true },
+            // It only ever asks GitHub, so nothing can get out this way.
+            doubt = { _, _ -> null },
             covers = { args -> of(args)?.repository.orEmpty() },
         ) { args ->
             val pull = of(args) ?: return@Tool ToolResult("That isn't the address of a pull request on GitHub.", failed = true)
@@ -152,7 +162,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
             "read_github_file", "Read a file on GitHub",
             "Returns a text file from a repository on GitHub, or lists a folder. A long file comes in parts, each saying where to read on. Use this rather than other tools for files you mean to change.",
             schema(where, Triple("path", "string", "Path of the file or folder. Empty for the top folder."), Triple("branch?", "string", "The main branch unless set"), Triple("start_line?", "integer", "First line to read, from 1")),
-            extra = true, known = { args -> of(args)?.let { said(it) } == true }, covers = { of(it)?.lowercase().orEmpty() },
+            extra = true, known = { args -> of(args)?.let { said(it) } == true }, doubt = { _, _ -> null }, covers = { of(it)?.lowercase().orEmpty() },
         ) { args ->
             val repository = repository(args)
             val path = path(args)
@@ -178,7 +188,8 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
                 Triple("old_text?", "string", "Text in it now, copied exactly, that appears only once"), Triple("new_text?", "string", "What goes in its place"),
                 Triple("content?", "string", "Only for a new file, instead of old_text and new_text: all of it"), Triple("message", "string", "What this changes, in one line"),
             ),
-            extra = true, covers = { args -> "${of(args)?.lowercase()} ${args.text("branch")?.trim()}" },
+            extra = true, doubt = { args, _ -> of(args)?.let { GitHubCare.write(it, args.text("branch"), listOf(args.text("path").orEmpty())) { place -> look(place, token) } } },
+            covers = { args -> "${of(args)?.lowercase()} ${args.text("branch")?.trim()}" },
         ) { args ->
             val repository = repository(args)
             val branch = branch(args) ?: throw ChatException("Say which branch.")

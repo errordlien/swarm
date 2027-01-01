@@ -12,7 +12,8 @@ import kotlin.concurrent.thread
 
 /**
  * Tools for working in one folder of this computer. Reading inside the folder
- * is what picking it allows. Changing files and running commands ask first.
+ * is what picking it allows. Changing files and running commands ask first,
+ * except for what's routine: see [changeDoubt] and [commandDoubt].
  * The file tools can't leave the folder; a command can, which is why "always"
  * covers only that exact command.
  */
@@ -27,8 +28,13 @@ internal fun commandTool(mounts: List<Mount>, named: Boolean = true): Tool {
     fun find(args: JsonObject) = if (!named) mounts.single() else mounts.firstOrNull { it.name.equals(args.text("folder")?.trim('/', '\\'), ignoreCase = true) }
     return Tool(
         "run_command", "Run a command",
-        "Runs a command in ${if (isWindows) "Windows PowerShell" else "sh"}, starting in ${if (named) "a linked folder on this computer" else "the working folder"}, and returns what it prints. It can't answer questions, so use options that avoid prompts.",
+        "Runs a command in ${if (isWindows) "Windows PowerShell" else "sh"}, starting in ${if (named) "a linked folder on this computer" else "the working folder"}, and returns what it prints. It can't answer questions, so use options that avoid prompts. Everyday Git commands, looking at files, and pushing to a branch of its own run straight away when they're written plainly, without variables, redirects or scripts. Push in a command of its own. The person is asked about anything else, and about pushing to the main branch, so work on another branch and use the file tools to change files.",
         schema(*listOfNotNull(which.takeIf { named }, Triple("command", "string", "The command"), Triple("timeout_seconds?", "integer", "Give up after this long. 120 unless set, 1800 at most.")).toTypedArray()),
+        doubt = { args, _ ->
+            val folder = find(args)?.folder
+            // Nothing is routine about a command that's handed something besides its own words.
+            if (folder == null || args.keys.any { it !in setOf("folder", "command", "timeout_seconds") }) Doubt() else commandDoubt(folder, args.text("command").orEmpty())
+        },
         covers = { listOf(find(it)?.key.orEmpty(), it.text("command").orEmpty()).joinToString("\n") },
         about = { args -> if (named) find(args)?.where else null },
     ) { args ->
@@ -42,7 +48,7 @@ internal fun commandTool(mounts: List<Mount>, named: Boolean = true): Tool {
     }
 }
 
-private val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows")
+internal val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows")
 
 internal suspend fun runCommand(folder: File, command: String, seconds: Long): ToolResult = withContext(Dispatchers.IO) {
     val line = if (isWindows) {

@@ -29,6 +29,8 @@ data class ServerTool(val name: String, val title: String? = null, val descripti
 enum class Permission {
     /** Run whenever a model wants to. */
     ALLOW,
+    /** Go ahead with what's routine and ask about the rest. Only where Swarm knows the tools: see [ToolServer.known]. */
+    AUTO,
     /** Ask the person each time. */
     ASK,
     /** Models don't get to see it. */
@@ -51,7 +53,7 @@ data class ToolRules(
 
     /** For another address, which may be someone else's: nothing is allowed there yet. */
     fun elsewhere(): ToolRules {
-        fun less(may: Permission) = if (may == Permission.ALLOW) Permission.ASK else may
+        fun less(may: Permission) = if (may == Permission.ALLOW || may == Permission.AUTO) Permission.ASK else may
         return ToolRules(less(all), each.mapValues { less(it.value) }.filterValues { it != less(all) })
     }
 }
@@ -76,7 +78,11 @@ data class ToolServer(
     /** What each tool may do, once the person has said. It never goes back to null, so other devices can tell that from an older Swarm leaving it out. */
     val rules: ToolRules? = null,
 ) {
-    fun permission(tool: String): Permission = rules?.of(tool) ?: if (asks) Permission.ASK else Permission.ALLOW
+    /** Whether it's one whose tools Swarm knows, at its own address: GitHub's, and those that only look up public documentation. */
+    val known: Boolean get() = (preset == GITHUB || preset in DOCS) && serverPresets.any { it.id == preset && it.url == url }
+
+    fun permission(tool: String): Permission = (rules?.of(tool) ?: if (!asks) Permission.ALLOW else if (known) Permission.AUTO else Permission.ASK)
+        .let { if (it == Permission.AUTO && !known) Permission.ASK else it }
 
     /** The tools models get to see. */
     val offered: List<ServerTool> get() = tools.filter { permission(it.name) != Permission.OFF }

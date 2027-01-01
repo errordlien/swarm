@@ -164,8 +164,8 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
     // What each file was when the model last saw it, so it can't undo someone else's work without knowing.
     val seen = ConcurrentHashMap<Pair<String, String>, String>()
 
-    fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean, before: suspend (JsonObject) -> String? = { null }, run: suspend (JsonObject) -> ToolResult) =
-        Tool(name, title, about, schema, asks, covers = { spotOrNull(it)?.mount?.key.orEmpty() }, about = { args -> if (named && asks) spotOrNull(args)?.mount?.where else null }, before = before) { args ->
+    fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean, before: suspend (JsonObject) -> String? = { null }, doubt: (suspend (JsonObject) -> Doubt?)? = null, run: suspend (JsonObject) -> ToolResult) =
+        Tool(name, title, about, schema, asks, doubt = doubt?.let { look -> { args, _ -> look(args) } }, covers = { spotOrNull(it)?.mount?.key.orEmpty() }, about = { args -> if (named && asks) spotOrNull(args)?.mount?.where else null }, before = before) { args ->
             try {
                 run(args)
             } catch (e: ChatException) {
@@ -247,6 +247,14 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         spotOrNull(args)?.let { it.mount.files.read(it.path, MAX_SHOWN) }?.bytes?.let(::plain)
     } catch (_: IOException) { null }
 
+    suspend fun replaceDoubt(args: JsonObject): Doubt? {
+        val spot = spotOrNull(args)
+        changeDoubt(spot)?.let { return it }
+        val there = try { spot!!.mount.files.version(spot.path) != null } catch (_: IOException) { return Doubt() }
+        // The chat keeps what was there, unless it's too long for that.
+        return if (there && now(args) == null) Doubt("This replaces a whole file that's too big, or not text, for the chat to keep the version before.") else null
+    }
+
     suspend fun edit(args: JsonObject): ToolResult {
         val spot = changeable(spot(args.need("path")))
         val content = spot.mount.files.read(spot.path, MAX_READ)
@@ -268,8 +276,8 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         tool("list_folder", "List a folder", "Lists the files and folders in a folder.", schema(Triple(some, "string", listed)), false, run = ::list),
         tool("read_file", "Read a file", "Reads a text file, up to 2000 lines at a time, or the words in a Word, Excel, PowerPoint or PDF file.", schema(path, Triple("start_line?", "integer", "First line to read, from 1")), false, run = ::read),
         tool("search_files", "Search files", "Finds lines containing some text, in every text file under a folder. Not case sensitive.", schema(Triple("text", "string", "Text to look for"), Triple(some, "string", "Folder to search. Leave out for everything.")), false, run = ::search),
-        tool("write_file", "Write a file", "Creates a text file, or replaces everything in it. Not for Word, Excel, PowerPoint or PDF files.", schema(path, Triple("content", "string", "The whole new content")), true, ::now, ::write),
-        tool("edit_file", "Change a file", "Replaces one piece of a text file. The old text must match exactly and appear only once.", schema(path, Triple("old_text", "string", "Text to replace"), Triple("new_text", "string", "Text to put there")), true, run = ::edit),
+        tool("write_file", "Write a file", "Creates a text file, or replaces everything in it. Not for Word, Excel, PowerPoint or PDF files.", schema(path, Triple("content", "string", "The whole new content")), true, ::now, ::replaceDoubt, ::write),
+        tool("edit_file", "Change a file", "Replaces one piece of a text file. The old text must match exactly and appear only once.", schema(path, Triple("old_text", "string", "Text to replace"), Triple("new_text", "string", "Text to put there")), true, doubt = { changeDoubt(spotOrNull(it)) }, run = ::edit),
     )
     return if (mounts.all { it.readOnly }) all.filter { !it.asks } else all
 }
@@ -319,6 +327,22 @@ class LocalFiles(folder: File) : FolderFiles {
         }
         return false
     }
+
+    /** Whether [path] is inside, whatever links are on the way. */
+    suspend fun holds(path: String): Boolean = try { disk { resolve(path) }; true } catch (_: ChatException) { false }
+
+    /** Where [path] really is within the Git repository it's in, if it's in one that's inside this folder. */
+    suspend fun inRepository(path: String): String? = try {
+        disk {
+            val root = folder.toRealPath()
+            var known = resolve(path)
+            val missing = ArrayDeque<String>()
+            while (!Files.exists(known)) { missing.addFirst(known.fileName.toString()); known = known.parent }
+            val real = missing.fold(known.toRealPath()) { at, name -> at.resolve(name) }
+            val top = generateSequence(real.parent) { it.parent }.takeWhile { it.startsWith(root) }.firstOrNull { Files.exists(it.resolve(".git")) }
+            top?.relativize(real)?.toString()
+        }
+    } catch (_: ChatException) { null }
 
     private fun name(path: Path) = folder.toRealPath().relativize(path).toString().replace('\\', '/')
 

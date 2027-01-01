@@ -102,6 +102,11 @@ val serverPresets = listOf(
     ServerPreset("stripe", "Stripe", "https://mcp.stripe.com", ServerAccess.SIGN_IN, "Payments, customers and invoices. It can move money, so keep it asking first. You'll sign in again every 14 days."),
 )
 
+/** Its tools are sorted in [GitHubCare]. */
+internal const val GITHUB = "github"
+/** Public documentation, with no account behind it, from companies that only see what's looked up. */
+internal val DOCS = setOf("microsoft-learn", "terraform-registry", "aws-knowledge")
+
 /** The ones that search the web. */
 internal val SEARCHERS = setOf("exa", "tavily")
 

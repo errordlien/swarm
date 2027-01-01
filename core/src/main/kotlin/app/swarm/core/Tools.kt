@@ -6,9 +6,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
 
 /** What a tool sends back to the model. */
 data class ToolResult(val text: String, val failed: Boolean = false, val files: List<MadeFile> = emptyList(), val kept: List<Attachment> = emptyList(), val looks: List<Look> = emptyList())
@@ -36,6 +38,14 @@ class Tool(
     val wary: Boolean = false,
     /** Whether this call is one that needn't be asked about after all. */
     val known: (JsonObject) -> Boolean = { false },
+    /**
+     * Looks at a call before it's asked about: null if it's routine and can go ahead. The flag says whether
+     * there's something in the chat the person may not have written. For a tool that doesn't ask, only a
+     * [Doubt.once] counts. Left out, every call is asked about.
+     */
+    val doubt: (suspend (JsonObject, Boolean) -> Doubt?)? = null,
+    /** Only looks at what's public, so routine calls are fine with nobody watching too. */
+    val looks: Boolean = false,
     /** What "always in this chat" covers. Calls with the same answer here are allowed together. */
     val covers: (JsonObject) -> String = { "" },
     /** What the person should see besides the arguments. */
@@ -120,21 +130,26 @@ internal fun cutIn(arguments: JsonElement): String? = when (arguments) {
     is JsonPrimitive -> if (arguments.isString) CUT.find(arguments.content)?.groupValues?.get(1) else null
 }
 
-/** Reads one web page. Asks once per site, so a page can't talk the model into visiting others, except for pages a search [found]. */
+/** Reads one web page. It asks when the address could carry something out, or isn't on the public internet: see [Pages]. */
 internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages()): Tool {
     val direct = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
     val public = direct.newBuilder().dns(PublicOnly).build()
+    /** What the person was asked about. Anything else only gets the public internet. */
+    val asked = ConcurrentHashMap.newKeySet<HttpUrl>()
     return Tool(
         name = "read_web_page",
         title = "Read a web page",
         description = "Fetches one web page and returns its text. Needs a full address. It can't search or sign in.",
         schema = schema(Triple("url", "string", "Full address, starting with https://")),
         extra = true,
-        known = { args -> args.text("url")?.toHttpUrlOrNull()?.let { it in found } == true },
+        // Turned down below, without bothering anyone.
+        known = { args -> args.text("url")?.toHttpUrlOrNull().let { it == null || it in found } },
+        doubt = { args, outside -> args.text("url")?.toHttpUrlOrNull()?.let { url -> Pages.doubt(url, found, outside).also { if (it != null) asked += url } } },
+        looks = true,
         covers = { args -> args.text("url")?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty() },
     ) { args ->
         val url = args.text("url")?.toHttpUrlOrNull() ?: return@Tool ToolResult("That isn't a full web address.", failed = true)
-        val listed = url in found
+        val listed = url !in asked
         (if (listed) public else direct).fetch(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (compatible; Swarm)").build(), "The site") { response ->
             val moved = response.header("Location")?.let(url::resolve)
             val type = response.body.contentType()
@@ -148,7 +163,8 @@ internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages()): 
                 type != null && type.type != "text" && type.subtype.none(listOf("json", "xml", "javascript")) -> ToolResult("That's a $type file, not a page of text.", failed = true)
                 else -> {
                     val text = response.peekBody(MAX_PAGE).string()
-                    ToolResult(shorten(if (type?.subtype?.contains("html") == true) htmlToText(text) else text))
+                    // Following a link tells a site only that someone followed it.
+                    ToolResult(shorten(if (type?.subtype?.contains("html") == true) htmlToText(text) { link -> url.resolve(link)?.let(found::add) } else text))
                 }
             }
         }
@@ -161,12 +177,13 @@ private fun String.none(parts: List<String>) = parts.none { it in this }
 
 private val HIDDEN = setOf("script", "style", "noscript", "svg", "template")
 private val BLOCKS = setOf("p", "div", "br", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "nav", "pre", "blockquote", "title")
+private val LINK = Regex("\\bhref\\s*=\\s*(?:\"([^\"]{1,2000})\"|'([^']{1,2000})')", RegexOption.IGNORE_CASE)
 private val HREF = Regex("\\bhref\\s*=\\s*[\"'](https?://[^\"']+)", RegexOption.IGNORE_CASE)
 private val ENTITY = Regex("&(#x?[0-9a-fA-F]+|[a-zA-Z]+);")
 private val NAMED = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ", "ndash" to "–", "mdash" to "—", "hellip" to "…", "rsquo" to "’", "lsquo" to "‘", "rdquo" to "”", "ldquo" to "“", "copy" to "©")
 
 /** Goes through the page once, front to back, so a page built to be slow can't be. */
-internal fun htmlToText(html: String): String {
+internal fun htmlToText(html: String, onLink: (String) -> Unit = {}): String {
     val out = StringBuilder()
     var link: String? = null
     var at = 0
@@ -189,7 +206,10 @@ internal fun htmlToText(html: String): String {
                 at = html.indexOf("</$name", at, ignoreCase = true).let { if (it < 0) html.length else it }
             }
             tag.startsWith("/a") && name == "a" -> { link?.let { out.append(" ($it)") }; link = null }
-            name == "a" -> link = HREF.find(tag)?.groupValues?.get(1)
+            name == "a" -> {
+                link = HREF.find(tag)?.groupValues?.get(1)
+                LINK.find(tag)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.let { onLink(it.replace("&amp;", "&")) }
+            }
             name in BLOCKS -> out.append(BREAK)
         }
     }

@@ -92,7 +92,7 @@ function questionCard(q) {
     h('p.quiet', {}, q.task ? `For your task "${q.task}", I'd like to use:` : "I'd like to use:"),
     h('h3', {}, q.title),
     q.arguments.length > 0 && h('dl.arguments', {}, q.arguments.map(([name, value]) => [h('dt', {}, name), h('dd', {}, value)])),
-    h('.row', {}, h('button.main', { onclick: say('yes') }, 'Yes, once'), h('button', { onclick: say('no') }, 'No'), h('button.text', { onclick: say('always') }, q.task ? 'Always for this task' : 'Always in our chat')))
+    h('.row', {}, h('button.main', { onclick: say('yes') }, q.once ? 'Yes' : 'Yes, once'), h('button', { onclick: say('no') }, 'No'), !q.once && h('button.text', { onclick: say('always') }, q.task ? 'Always for this task' : 'Always in our chat')))
 }
 
 const STEP = { WAITING: '…', RUNNING: '…', DONE: '✓', FAILED: 'failed', REFUSED: 'you said no', STOPPED: 'stopped' }
@@ -246,7 +246,7 @@ function server(s, preset) {
   return form
 }
 
-const MAY = { ALLOW: 'Allow', ASK: 'Ask me', OFF: 'Off' }
+const MAY = { ALLOW: 'Allow', AUTO: 'Auto', ASK: 'Ask me', OFF: 'Off' }
 
 /** What a server offers, and what each tool may do, some of them, or all. Every change is saved at once. */
 async function tools(id) {
@@ -258,7 +258,7 @@ async function tools(id) {
     const may = this.value
     try { await send('server/permit', { id, may, tools: names }); change(may) } catch (e) { problem.textContent = e.message }
     show()
-  } }, h('option', { value: '', hidden: true }, 'Mixed'), Object.entries(MAY).map(([v, text]) => h('option', { value: v, selected: v === value }, text)))
+  } }, h('option', { value: '', hidden: true }, 'Mixed'), Object.entries(MAY).filter(([v]) => v !== 'AUTO' || s.known).map(([v, text]) => h('option', { value: v, selected: v === value }, text)))
   const now = Object.fromEntries(s.tools.map(t => [t.name, t.may]))
   const show = () => picks.forEach(([e, names]) => { const all = new Set(names.map(n => now[n])); e.value = all.size === 1 ? [...all][0] : '' })
   const row = (title, about, names, sent = names) => {
@@ -272,7 +272,7 @@ async function tools(id) {
   const SAYS = "That's what the service says about them. I can't check."
   dialog.replaceChildren(h('form', { method: 'dialog' }, h('h2', {}, s.name), problem,
     row(h('b', {}, `All ${s.tools.length} tools`), 'And those it adds later.', names(s.tools), null),
-    h('p.quiet', {}, '"Allow" runs a tool without asking. "Off" hides it from me. Scheduled tasks and watches always ask, unless you\'ve said always for that one. A web page or file I read could trick me into misusing what\'s allowed.'),
+    h('p.quiet', {}, (s.known ? '"Auto" goes ahead with routine work and asks you about the rest. ' : '') + '"Allow" runs a tool without asking. "Off" hides it from me. Scheduled tasks and watches always ask, unless you\'ve said always for that one. A web page or file I read could trick me into misusing what\'s allowed.'),
     looks.length && others.length
       ? [row(h('b', {}, 'Only look things up'), SAYS, names(looks)), each(looks), row(h('b', {}, 'May change things'), 'Also those the service says nothing about.', names(others)), each(others)]
       : [others.length === 0 && h('p.quiet', {}, SAYS), each(s.tools)],
@@ -281,7 +281,7 @@ async function tools(id) {
   if (!dialog.open) dialog.showModal()
 }
 
-const mayLine = s => [count(s.tools, 'tool'), s.may.ALLOW && `${s.may.ALLOW} allowed`, s.may.ASK && `${s.may.ASK} ask first`, s.may.OFF && `${s.may.OFF} off`].filter(Boolean).join(', ')
+const mayLine = s => [count(s.tools, 'tool'), s.may.ALLOW && `${s.may.ALLOW} allowed`, s.may.AUTO && `${s.may.AUTO} on auto`, s.may.ASK && `${s.may.ASK} ask first`, s.may.OFF && `${s.may.OFF} off`].filter(Boolean).join(', ')
 
 const matrixIntro = () => ask({
   title: 'Use your Swarm settings and devices here?', yes: 'Sign in with Matrix',
@@ -376,7 +376,7 @@ const settingsView = () => [
   h('.card', {}, h('h3', {}, 'About you'), h('p', {}, state.instructions || h('span.quiet', {}, 'Nothing yet. Tell me what to know or how to answer, like "Answer in Australian English".')),
     h('.row', {}, h('button', { onclick: () => ask({ title: 'About you', body: field('What should I know, and how should I answer?', 'instructions', { rows: 8, value: state.instructions }), async work(f) { await send('settings', { instructions: f.get('instructions') }) } }) }, 'Change'))),
   h('.card', {}, h('h3', {}, 'Time zone'), h('p', {}, state.zone), h('.row', {}, h('button', { onclick: () => ask({ title: 'Time zone', body: h('label', {}, 'Where you are', h('select', { name: 'zone' }, Intl.supportedValuesOf('timeZone').map(z => h('option', { selected: z === state.zone }, z)))), async work(f) { await send('settings', { zone: f.get('zone') }) } }) }, 'Change'))),
-  h('.card', {}, toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages })), toggle('Remember things about you between chats', state.memory, memory => send('settings', { memory }))),
+  h('.card', {}, toggle('Let me do routine work without asking, like reading public websites and working on a branch of your repositories', state.routine, routine => send('settings', { routine })), toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages })), toggle('Remember things about you between chats', state.memory, memory => send('settings', { memory }))),
   state.notes.length > 0 && h('.card', {}, h('h3', {}, 'What I remember'), state.notes.map(n => h('.row', {}, h('p.grow', {}, n.text), h('button.danger', { onclick: act('note/remove', { id: n.id }) }, 'Forget')))),
   h('.card', {}, h('h3', {}, 'What I may do without asking'), state.grants.length ? state.grants.map(g => h('.row', {}, h('p.grow', {}, g.title, h('br'), h('span.quiet', {}, [g.where, g.what].filter(Boolean).join(' · '))), h('button.danger', { onclick: act('grant/remove', { grant: g.grant }) }, 'Ask again'))) : h('p.quiet', {}, 'Nothing. When I ask to use a tool and you say always, it\'s listed here.')),
   lockCard(),

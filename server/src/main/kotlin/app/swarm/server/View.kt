@@ -92,7 +92,7 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     }
     putAll("questions", a.questions.value.map { q ->
         buildJsonObject {
-            put("key", q.key); put("title", visible(q.what.title)); put("task", q.task)
+            put("key", q.key); put("title", visible(q.what.title)); put("task", q.task); put("once", q.what.once)
             putAll("arguments", q.arguments.map { texts(listOf(it.first, it.second)) })
         }
     })
@@ -127,7 +127,7 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     s.model?.let { put("model", ref(it, "")) }
     putAll("servers", set.servers.map { x ->
         buildJsonObject {
-            put("id", x.id); put("name", x.name); put("url", x.url); put("on", x.on); put("tools", x.tools.size); put("preset", x.preset)
+            put("id", x.id); put("name", x.name); put("url", x.url); put("on", x.on); put("tools", x.tools.size); put("preset", x.preset); put("known", x.known)
             putJsonObject("may") { x.tools.groupingBy { x.permission(it.name).name }.eachCount().forEach { (may, count) -> put(may, count) } }
             put("key", x.id in s.withKey); put("signedIn", x.id + SwarmController.SIGN_IN in s.withKey)
         }
@@ -135,6 +135,7 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
     put("signingIn", s.signingIn > 0)
     put("instructions", set.instructions)
     put("webPages", set.webPages)
+    put("routine", set.routine)
     put("memory", set.memory)
     putAll("notes", s.notes.map { buildJsonObject { put("id", it.id); put("text", it.text) } })
     putAll("grants", (p.allowed + set.watchGrants).map { g ->

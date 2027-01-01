@@ -2621,6 +2621,12 @@ class SwarmController(
         saveSettings()
     }
 
+    /** Whether routine work goes ahead on this device, or everything is asked about. */
+    fun allowRoutine(on: Boolean) {
+        mutable.update { it.copy(settings = it.settings.copy(routine = on)) }
+        saveSettings()
+    }
+
     fun allowWebPages(on: Boolean) {
         account.whole { mutable.update { it.copy(settings = it.settings.copy(webPages = on)) } }
         saveSettings()
