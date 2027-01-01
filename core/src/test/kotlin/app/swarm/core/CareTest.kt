@@ -145,7 +145,10 @@ class CareTest {
         fun why(path: String, tool: String = "write_file") = runBlocking { tools.first { it.name == tool }.doubt!!(JsonObject(mapOf("path" to kotlinx.serialization.json.JsonPrimitive(path))), true) }
         listOf("repo/src/a.txt", "repo/new/deep/x.kt", "repo/.gitignore", "repo/build.gradle.kts").forEach { assertNull(it, why(it)) }
         assertNull(why("repo/src/a.txt", "edit_file"))
-        listOf("loose.txt", "repo/.git/config", "repo/.GIT/hooks/x", "repo/.github/workflows/x.yml", "repo/.env", "repo/a/id_rsa", "repo/key.pem", "repo/.husky/pre-commit", "repo/GIT~1/config", "repo/src/../.git/config", "../x", "repo/src/a.txt.").forEach { assertNotNull(it, why(it)) }
+        listOf("loose.txt", "repo/.git/config", "repo/.GIT/hooks/x", "repo/.github/workflows/x.yml", "repo/.env", "repo/a/id_rsa", "repo/key.pem", "repo/.husky/pre-commit", "repo/GIT~1/config", "repo/src/../.git/config", "../x", "repo/src/new.txt.", "repo/.env.", "repo/.git./config").forEach { assertNotNull(it, why(it)) }
+        // Windows drops a dot at the end, so there a name like that is whatever file it really opens.
+        File(repo, ".env").writeText("x")
+        assertNotNull(why("repo/.env."))
         File(repo, "pic").writeBytes(ByteArray(10))
         assertNotNull("can't be shown", why("repo/pic"))
         if (runCatching { Files.createSymbolicLink(File(repo, "g").toPath(), File(repo, ".git").toPath()) }.isSuccess) assertNotNull(why("repo/g/config"))
