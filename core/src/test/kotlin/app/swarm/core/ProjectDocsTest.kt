@@ -125,6 +125,29 @@ class ProjectDocsTest {
         assertEquals(emptyList<ProjectDoc>(), now().documents)
     }
 
+    @Test fun `takes files from the person's device`() = runBlocking {
+        suspend fun up(name: String, text: String, taken: Set<String> = emptySet()) = swarm.uploadDoc(project.id, name, text.encodeToByteArray(), taken)
+        suspend fun no(name: String, bytes: ByteArray, taken: Set<String> = emptySet()) = runCatching { swarm.uploadDoc(project.id, name, bytes, taken) }.exceptionOrNull() as ChatException
+        assertEquals("Plan scope.md" to DocUpload.ADDED, up("Plan & scope.MD", "One\r\nTwo"))
+        assertEquals("One\nTwo", textOf("plan scope.md"))
+        // Uploading it again changes nothing, and a newer one keeps the old one behind it.
+        assertEquals("Plan scope.md" to DocUpload.SAME, up("plan & scope.md", "One\nTwo"))
+        assertEquals("Plan scope.md" to DocUpload.UPDATED, up("plan scope.md", "Three"))
+        assertEquals(listOf(digest("One\nTwo")), now().document("plan scope.md")!!.past.map { it.file })
+        assertEquals("notes.md" to DocUpload.ADDED, up("notes.txt", "Hi"))
+        // Notepad's other ways of saving text.
+        swarm.uploadDoc(project.id, "wide.txt", byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "Café".toByteArray(Charsets.UTF_16LE))
+        assertEquals("Café", textOf("wide.md"))
+        swarm.uploadDoc(project.id, "marked.md", "\uFEFF# Hi".encodeToByteArray())
+        assertEquals("# Hi", textOf("marked.md"))
+        // Two picked together can't both be it.
+        assertTrue("same name" in no("Notes.md", "Other".encodeToByteArray(), setOf("notes.md")).message!!)
+        assertEquals("Hi", textOf("notes.md"))
+        for ((name, bytes) in listOf("a.pdf" to "x".encodeToByteArray(), "b.md" to byteArrayOf(1, 0, -1), "c.md" to "  ".encodeToByteArray(), "d.md" to ByteArray(200_001) { 'a'.code.toByte() }, "&.md" to "x".encodeToByteArray())) no(name, bytes)
+        assertEquals(4, now().documents.size)
+        assertEquals("x".repeat(80) + ".md", up("_" + "x".repeat(90) + ".md", "Long").first)
+    }
+
     @Test fun `outside a project there are none`() = runBlocking {
         swarm.openProject(null)
         ask("Hello", says("Hi"))

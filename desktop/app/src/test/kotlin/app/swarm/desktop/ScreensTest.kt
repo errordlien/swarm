@@ -91,6 +91,8 @@ import app.swarm.ui.SwarmMark
 import app.swarm.ui.SwarmTheme
 import app.swarm.ui.WatchDialog
 import app.swarm.ui.WatchList
+import app.swarm.ui.Uploaded
+import app.swarm.ui.UploadedText
 import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
@@ -446,6 +448,11 @@ class ScreensTest {
         for ((name, width, dark) in listOf(Triple("phone", 400, true), Triple("wide", 1000, false))) {
             draw("project-docs-$name", width, 860, dark, open = null) { ProjectScreen(project, swarm.state.value, swarm, DesktopPlatform(), mutableMapOf(), DOCS, {}, {}) {} }
             draw("project-doc-$name", width, 860, dark, open = null) { Box(Modifier.fillMaxSize()) { DocPopup("home", project.document("decisions.md")!!, swarm, DesktopPlatform()) {} } }
+        }
+        draw("project-docs-uploaded", 400, 860, dark = true, open = null) {
+            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                UploadedText(Uploaded(listOf("architecture.md", "roadmap.md", "bridges.md", "glossary.md"), listOf("decisions.md"), listOf("overview.md"), listOf("\"plan.pdf\" isn't Markdown or plain text. You can add it under Files instead.")))
+            }
         }
         draw("project-doc-new", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { DocEditor("home", null, "", swarm, {}) {} } }
     }

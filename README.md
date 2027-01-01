@@ -143,7 +143,9 @@ Every project keeps its own documentation: Markdown documents under **Docs** in
 the project. Models that can use tools look things up there, and write down what
 lasts, like decisions, plans and how things are built, without being asked. They
 can't delete a document, and the last ten earlier versions of each are kept, so
-you can bring one back. You can write and change them yourself too.
+you can bring one back. You can write and change them yourself too, or upload
+Markdown and text files, several at once. A file with the same name as a
+document updates it.
 
 They go to your other devices with the project, over the device link and through
 Honeycomb, encrypted like your chats. If two devices change the same one, the

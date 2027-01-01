@@ -1203,6 +1203,26 @@ class SwarmController(
         return clean
     }
 
+    /**
+     * Makes a picked Markdown or text file one of a project's documents, and
+     * returns its name there. One of that name gets the file's text, and keeps
+     * what it said as an earlier version. Throws a [ChatException] if it can't go in,
+     * also if its name is in [taken], from files picked along with it.
+     */
+    suspend fun uploadDoc(projectId: String, file: String, bytes: ByteArray, taken: Set<String> = emptySet()): Pair<String, DocUpload> {
+        val kind = file.substringAfterLast('.', "").lowercase()
+        if (kind !in setOf("md", "markdown", "txt", "")) throw ChatException("\"$file\" isn't Markdown or plain text. You can add it under Files instead.")
+        val text = plain(bytes)?.replace("\r\n", "\n") ?: throw ChatException("\"$file\" isn't plain text that Swarm can read.")
+        if (text.isBlank()) throw ChatException("\"$file\" is empty.")
+        if (text.encodeToByteArray().size > ProjectDoc.MAX_SIZE) throw ChatException("\"$file\" is over ${ProjectDoc.MAX_SIZE / 1000} KB. Split it into several documents.")
+        val name = ProjectDoc.nameFromFile(file) ?: throw ChatException("\"$file\" needs letters or numbers in its name.")
+        if (taken.any { it.equals(name, ignoreCase = true) }) throw ChatException("\"$file\" would have the same name as another file you picked, $name. Rename one of them.")
+        val old = state.value.project(projectId)?.document(name)
+        if (old != null && old.file == digest(text)) return old.name to DocUpload.SAME
+        saveDoc(projectId, name, text, new = old == null)
+        return (old?.name ?: name) to if (old == null) DocUpload.ADDED else DocUpload.UPDATED
+    }
+
     /** The old text needn't be here for that. */
     private fun replace(projectId: String, name: String, text: String) {
         synchronized(docLock) {
