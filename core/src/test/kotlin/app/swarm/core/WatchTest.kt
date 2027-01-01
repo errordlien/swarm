@@ -71,7 +71,7 @@ class WatchTest {
     private fun every(minutes: Int = 60, task: String = "Check the price", on: String = "") = Watch("w1", "Price", task, Plan("2026-12-31T09:00", Repeat.MINUTES, minutes), zone.id, on)
 
     private suspend fun create() {
-        swarm = SwarmController(ChatStore(folder.root), secrets, scope, now = ::now, computer = ::computerTools, runsWatches = true, usualName = "PC", tools = { listOf(Tool("pay", "Pay", "Pays.", schema()) { ToolResult("Paid") }) })
+        swarm = SwarmController(ChatStore(folder.root), secrets, scope, asksRoom = false, now = ::now, computer = ::computerTools, runsWatches = true, usualName = "PC", tools = { listOf(Tool("pay", "Pay", "Pays.", schema()) { ToolResult("Paid") }) })
         scope.launch(start = CoroutineStart.UNDISPATCHED) { swarm.news.collect { news += it } }
         until { it.loaded }
     }

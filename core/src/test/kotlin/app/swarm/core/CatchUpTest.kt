@@ -32,7 +32,7 @@ class CatchUpTest {
 
     @After fun stop() { scope.cancel(); server.close() }
 
-    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, now = { System.currentTimeMillis() + ahead.get() }, second = 5, catchesUp = true)
+    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, asksRoom = false, now = { System.currentTimeMillis() + ahead.get() }, second = 5, catchesUp = true)
     private fun sse(text: String, tokens: Int = 1000) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"${text.replace("\n", "\\n")}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":$tokens}}\n\ndata: [DONE]\n\n")
     private suspend fun SwarmController.until(test: (SwarmState) -> Boolean) = withTimeout(10_000) { state.first(test) }
     private fun settings(vararg notes: Note) = Settings(providers = listOf(Provider("p", "Home", server.url("/v1").toString())), model = here, webPages = false, notes = notes.toList())
