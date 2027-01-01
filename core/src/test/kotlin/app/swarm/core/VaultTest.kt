@@ -60,7 +60,6 @@ case "${'$'}*" in
   "item totp"*) echo '{"totp":"123 456"}';;
   *--field=password) cat "${'$'}d/secret"; echo;;
   *--field=*) echo "Error: field does not exist" >&2; exit 1;;
-  "item view -- pass://"*) cat "${'$'}d/secret"; echo;;
   "item view"*) cat "${'$'}d/view";;
 esac
 """)
@@ -83,7 +82,8 @@ esac
         assertEquals("123456", pass.code(token, hub, "x"))
         assertEquals(secret, pass.field(token, hub, "password", "x"))
         assertEquals(secret, pass.read(token, "pass://For Swarm/GitHub/password", "x"))
-        assertThrows(ChatException::class.java) { runBlocking { pass.read(token, "pass://GitHub", "x") } }
+        assertEquals(secret, pass.read(token, "pass://for swarm/github/password", "x"))
+        for (wrong in listOf("pass://GitHub", "pass://For Swarm/GitLab/password", "pass://Mine/GitHub/password")) assertThrows(wrong, ChatException::class.java) { runBlocking { pass.read(token, wrong, "x") } }
         // Ids can start with a dash, and the token is never where other programs can see it.
         assertTrue("item view --share-id=s1 --item-id=-i1 --output json | Swarm: sign in" in tool.log())
         assertTrue(tool.log().none { "pst_" in it })
@@ -102,7 +102,8 @@ esac
 
     @Test fun `says what's wrong without giving the token away`() = runBlocking {
         val bad = "pst_wrongwrong::wrongwrong"
-        val e = assertThrows(ChatException::class.java) { runBlocking { ProtonPass(folder.newFolder(), program = tool()).check(bad) {} } }
+        val pass = ProtonPass(folder.newFolder(), program = tool())
+        val e = assertThrows(ChatException::class.java) { runBlocking { pass.check(bad) {} } }
         assertTrue(e.message!!, "didn't accept" in e.message!! && bad !in e.message!!)
     }
 

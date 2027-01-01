@@ -67,8 +67,16 @@ class ProtonPass(private val folder: File, http: OkHttpClient = baseHttp, privat
     }
 
     override suspend fun read(token: String, address: String, why: String): String = turn.withLock {
-        if (address.any { it.isISOControl() } || address.removePrefix(scheme).split('/').let { it.size < 3 || it.any(String::isBlank) }) throw ChatException("\"${visible(address).take(200)}\" should look like pass://Vault/Item/field.")
-        ask(token, why, "item", "view", "--", address).trimEnd('\r', '\n')
+        // Proton's tool only takes ids in these, which people don't know.
+        val parts = address.removePrefix(scheme).split('/')
+        if (address.any { it.isISOControl() } || parts.size < 3 || parts.any(String::isBlank)) throw ChatException("\"${visible(address).take(200)}\" should look like pass://Vault/Item/field.")
+        val vault = parts.first()
+        val title = parts.drop(1).dropLast(1).joinToString("/")
+        fun among(all: List<Entry>) = all.filter { (it.item.vault.equals(vault, ignoreCase = true) || it.share == vault) && (it.item.title.equals(title, ignoreCase = true) || it.id == title) }
+            .let { found -> found.filter { it.item.title == title || it.id == title }.ifEmpty { found } }
+        val found = among(entries(token, fresh = false)).ifEmpty { among(entries(token, fresh = true)) }
+        val one = found.singleOrNull() ?: throw ChatException("There's ${if (found.isEmpty()) "nothing" else "more than one entry"} called \"${visible(title).take(100)}\" in the vault \"${visible(vault).take(100)}\", among what Swarm may see in Proton Pass.")
+        ask(token, why, "item", "view", "--share-id=${one.share}", "--item-id=${one.id}", "--field=${parts.last()}").trimEnd('\r', '\n')
     }
 
     override suspend fun close() = turn.withLock { end() }
@@ -148,6 +156,7 @@ class ProtonPass(private val folder: File, http: OkHttpClient = baseHttp, privat
             put("PROTON_PASS_ENCRYPTION_KEY", session.key)
             put("PROTON_PASS_AGENT_REASON", why)
             put("PROTON_PASS_DISABLE_TELEMETRY", "1")
+            put("PROTON_PASS_NO_UPDATE_CHECK", "1")
             put("PASS_LOG_LEVEL", "error")
             if (secret != null) put("PROTON_PASS_PERSONAL_ACCESS_TOKEN", secret)
         }
