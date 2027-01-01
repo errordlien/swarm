@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material3.FilledTonalButton
@@ -70,6 +71,7 @@ enum class SettingsPage(val title: String, val about: String, val icon: ImageVec
     MODELS("Models", "Where your models run. API keys are encrypted on this device and only sent to their own provider.", Icons.Outlined.AutoAwesome),
     TOOLS("Tools", "What models can do besides talk, if they support it.", Icons.Outlined.Build),
     PERSONAL("Instructions and memory", "What every chat knows from the start.", Icons.Outlined.Psychology),
+    SKILLS("Skills", "Instructions for a kind of job. A model picks one up when a job calls for it, so you don't have to explain it each time.", Icons.Outlined.School),
     DEVICES("Devices", "Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Swarm has to be open on both.", Icons.Outlined.Devices),
     ACCOUNT("Account and sync", "Keep your settings the same everywhere you use Swarm, through your Matrix account.", Icons.Outlined.Sync),
     LOOK("Appearance", "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", Icons.Outlined.Palette),
@@ -137,6 +139,7 @@ private fun summary(page: SettingsPage, state: SwarmState, platform: Platform): 
         SettingsPage.MODELS -> settings.providers.joinToString { it.name }.ifEmpty { "None connected yet" }
         SettingsPage.TOOLS -> settings.servers.filter { it.on }.joinToString { it.name }.ifEmpty { "Web pages, pictures, code and services" }
         SettingsPage.PERSONAL -> if (!settings.memory) "Memory is off" else if (state.notes.isEmpty()) "Nothing remembered yet" else if (state.notes.size == 1) "1 note" else "${state.notes.size} notes"
+        SettingsPage.SKILLS -> state.skills.filter { it.on }.joinToString { it.name }.ifEmpty { "All off" }
         SettingsPage.DEVICES -> settings.devices.joinToString { it.name }.ifEmpty { "None linked yet" }
         SettingsPage.ACCOUNT -> settings.hive?.userId ?: "Not signed in"
         SettingsPage.LOOK -> Themes.first { it.first == settings.theme || it.first == null && settings.theme !in setOf("light", "dark") }.second
@@ -167,6 +170,7 @@ private fun PageBody(page: SettingsPage, titled: Boolean, state: SwarmState, swa
                     SettingsPage.MODELS -> ModelsPage(state, swarm)
                     SettingsPage.TOOLS -> ToolsPage(state, swarm, platform)
                     SettingsPage.PERSONAL -> PersonalPage(state, swarm, platform)
+                    SettingsPage.SKILLS -> SkillsPage(state, swarm, platform)
                     SettingsPage.DEVICES -> DevicesSection(state, swarm, platform)
                     SettingsPage.ACCOUNT -> AccountSection(state, swarm, platform)
                     SettingsPage.LOOK -> LookPage(state, swarm)

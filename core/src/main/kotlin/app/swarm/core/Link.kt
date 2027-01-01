@@ -54,6 +54,8 @@ data class Device(
     val projectFolders: Boolean = false,
     /** Its Swarm is new enough for projects' documents. */
     val docs: Boolean = false,
+    /** Its Swarm is new enough to use [Skill]s in the replies it writes. */
+    val skills: Boolean = false,
     /** It runs watches by itself. */
     val watches: Boolean = false,
     /** An assistant on a server, which can be locked after a restart. */
@@ -85,14 +87,14 @@ internal sealed interface Ask {
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
     @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false, /** What this device can run. Null from an older Swarm. */ val offers: List<Offer>? = null) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
-    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false) : Ask
+    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false, val skills: List<Skill> = emptyList()) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
     /** Get both devices' chats the same. This is a fingerprint of each one here. */
-    @Serializable data class Compare(val chats: Map<String, String>, val projects: String = "", val notes: String = "") : Ask
-    /** The end of a comparison: these were deleted here. The projects and notes are all of them, or none if they already match. */
-    @Serializable data class Buried(val chats: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList()) : Ask
+    @Serializable data class Compare(val chats: Map<String, String>, val projects: String = "", val notes: String = "", val skills: String = "") : Ask
+    /** The end of a comparison: these were deleted here. The projects, notes and skills are all of them, or none if they already match. */
+    @Serializable data class Buried(val chats: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val notes: List<Note> = emptyList(), val skills: List<Skill> = emptyList()) : Ask
     /** A file that a tool made for this reply, over there. */
     @Serializable data class Made(val messageId: String, val id: String) : Ask
     /** A file attached to a chat both have. */
@@ -113,7 +115,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */
@@ -121,7 +123,7 @@ internal sealed interface Told {
     /** Added to the end since the last [Now] or [More]. */
     @Serializable data class More(val text: String, val reasoning: String) : Told
     /** This many chats come next, one frame each. Then it wants these back, the same way. The [deleted] ones are gone there. */
-    @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val sameProjects: Boolean = true, val notes: List<Note> = emptyList(), val sameNotes: Boolean = true) : Told
+    @Serializable data class Differ(val want: List<String>, val coming: List<String>, val deleted: Map<String, Set<String>>, val projects: List<Project> = emptyList(), val sameProjects: Boolean = true, val notes: List<Note> = emptyList(), val sameNotes: Boolean = true, val skills: List<Skill> = emptyList(), val sameSkills: Boolean = true) : Told
     /** What came of an [Ask.Folder]. A [size] means a file's content comes next. */
     @Serializable data class Folder(val entries: List<FolderEntry> = emptyList(), val version: String? = null, val size: Int? = null, val hits: List<String> = emptyList(), val more: Boolean = false) : Told
     /** What came of an [Ask.Code] comes next. Until then it says [Ok] now and again. */

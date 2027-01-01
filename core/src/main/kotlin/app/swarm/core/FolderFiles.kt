@@ -137,6 +137,21 @@ internal class Spots(val mounts: List<Mount>, val named: Boolean) {
     fun orNull(typed: String?) = typed?.let { try { of(it) } catch (_: ChatException) { null } }
 }
 
+/** [before] with the one piece that says [was] saying [now] instead. Throws a [ChatException] if it isn't there exactly once. */
+internal fun replaced(before: String, was: String, now: String): String {
+    var old = was.ifEmpty { throw ChatException("The old text was empty.") }
+    var new = now
+    // Models write \n, whatever the file uses.
+    if ("\r\n" in before) {
+        if (old !in before) old = old.replace("\r\n", "\n").replace("\n", "\r\n")
+        new = new.replace("\r\n", "\n").replace("\n", "\r\n")
+    }
+    val at = before.indexOf(old)
+    if (at < 0) throw ChatException("The old text isn't in the file. Read it again and copy the text exactly.")
+    if (before.indexOf(old, at + 1) >= 0) throw ChatException("The old text appears more than once. Include more of what's around it.")
+    return before.replaceRange(at, at + old.length, new)
+}
+
 /**
  * Tools for the files in [mounts]. When they're [named], paths start with the
  * folder's name. Without, there's one, and paths are inside it.
@@ -237,17 +252,8 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         val content = spot.mount.files.read(spot.path, MAX_READ)
         val before = textOf(spot.shown, content)
         if (!before.encodeToByteArray().contentEquals(content.bytes)) throw ChatException("\"${spot.shown}\" isn't UTF-8 text, so changing it could damage it.")
-        var old = args.need("old_text").ifEmpty { throw ChatException("The old text was empty.") }
-        var new = args.need("new_text")
-        // Models write \n, whatever the file uses.
-        if ("\r\n" in before) {
-            if (old !in before) old = old.replace("\r\n", "\n").replace("\n", "\r\n")
-            new = new.replace("\r\n", "\n").replace("\n", "\r\n")
-        }
-        val at = before.indexOf(old)
-        if (at < 0) throw ChatException("The old text isn't in the file. Read it again and copy the text exactly.")
-        if (before.indexOf(old, at + 1) >= 0) throw ChatException("The old text appears more than once. Include more of what's around it.")
-        val written = spot.mount.files.write(spot.path, before.replaceRange(at, at + old.length, new).encodeToByteArray(), content.version)
+        val after = replaced(before, args.need("old_text"), args.need("new_text"))
+        val written = spot.mount.files.write(spot.path, after.encodeToByteArray(), content.version)
         val place = spot.mount.key to spot.path
         // The old text matching doesn't mean the model knows of anything else that's new in there.
         if (seen[place] == content.version) seen[place] = written

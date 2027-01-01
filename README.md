@@ -166,6 +166,28 @@ that changes something.
   them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
   pages, but not change the words on a page.
 
+## Skills
+
+A skill is a set of instructions for one kind of job. Models see what each skill
+is for, and take one into use when a job calls for it. To be sure, or for a model
+without tools, press **+** beside the message box and pick **Use a skill**. Its
+instructions stay whole for the rest of the chat, even when the chat itself has to
+be shortened to fit the model.
+
+**Make a code change** comes with Swarm. It has the model work on a branch, read
+whole files, change them piece by piece, run the tests and then open a pull
+request. It works in a folder on a PC, or with only GitHub, where the checks on
+the pull request are the test. For that, add GitHub in Settings with a token:
+models then get tools that read long files in parts and change one piece of a file,
+so they never send a whole one back. Those tools can't touch the main branch.
+
+Write your own under **Skills** in Settings, or open a `SKILL.md`, the kind Claude
+uses. Scripts and other files that come with one aren't used. Models do what a
+skill says, so read one from someone else before you add it.
+
+Skills go to your other devices with your chats, over the device link and through
+Honeycomb, encrypted like them. Turning one off turns it off on all of them.
+
 ## Docs in projects
 
 Every project keeps its own documentation: Markdown documents under **Docs** in
