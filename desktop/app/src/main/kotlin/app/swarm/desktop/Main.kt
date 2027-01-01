@@ -25,6 +25,7 @@ import app.swarm.core.ProtonPass
 import app.swarm.core.LocalCode
 import app.swarm.core.LocalFiles
 import app.swarm.core.News
+import app.swarm.core.PcBrowser
 import app.swarm.core.PdfBox
 import app.swarm.core.SwarmController
 import app.swarm.core.UpdateState
@@ -76,7 +77,7 @@ fun main() {
     clearPages()
     ProtonPass.clearOld()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) }, docker = DockerCode(File(dataDir, "docker")), passwords = ProtonPass(File(dataDir, "proton-pass")), runsWatches = true, catchesUp = true)
+    val swarm = SwarmController(ChatStore(dataDir, chatKeys(dataDir)), secretStore(File(dataDir, "keys.bin")), scope, computer = { computerTools(it, PdfBox) }, usualName = System.getenv("COMPUTERNAME") ?: "My PC", places = FolderPlaces({ LocalFiles(File(it)) }, paths = true, network = true), pdf = PdfBox, localCode = computerBrowser(File(dataDir, "running"))?.let { LocalCode(File(dataDir, "python"), it) }, docker = DockerCode(File(dataDir, "docker")), pcBrowser = PcBrowser.find(File(dataDir, "browser")), browses = true, passwords = ProtonPass(File(dataDir, "proton-pass")), runsWatches = true, catchesUp = true)
     val updates = desktopUpdates(File(dataDir, "updates"), scope)
     application(exitProcessOnExit = false) {
         val platform = remember { DesktopPlatform(updates) }

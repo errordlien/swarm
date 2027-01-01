@@ -42,7 +42,7 @@ class PcBrowser(private val profile: File, private val program: File, private va
             portFile.delete()
             ProcessBuilder(
                 listOf(
-                    program.path, "--user-data-dir=${profile.path}", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--hide-crash-restore-bubble",
+                    program.path, "--user-data-dir=${profile.path}", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--hide-crash-restore-bubble", "--disable-background-mode",
                     // Or Edge can hand over to another copy of itself without these.
                     "--edge-skip-compat-layer-relaunch",
                     // Pages carry on behind other windows.

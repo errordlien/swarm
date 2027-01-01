@@ -83,6 +83,10 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
     /** What the chat last saw, without asking the browser. */
     fun glance(chat: String): BrowserTab? = chats[chat]?.tabs?.lastOrNull()
 
+    /** An empty tab that no other chat has, like the one a browser starts with. */
+    private suspend fun empty(cdp: Cdp): String? = cdp.call("Target.getTargets").list("targetInfos").filterIsInstance<JsonObject>().firstOrNull { it.text("type") == "page" && it.text("url") == "about:blank" && it.text("openerId") == null && claimed.add(it.text("targetId").orEmpty()) }?.text("targetId")
+    private val claimed = ConcurrentHashMap.newKeySet<String>()
+
     private suspend fun attach(place: String, cdp: Cdp, target: String) = BrowserTab(cdp, scope, target, places.name(place), places.atHome(place), keepsFiles = place != BrowserPlace.HONEYCOMB).attach()
 
     /** Has the chat's tab do something, once the person has let go of it. */
@@ -117,7 +121,7 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
             val last = mine.tabs.lastOrNull()
             if (last == null || !last.open) using(mine.place) { cdp ->
                 val again = last?.let { runCatching { attach(mine.place, cdp, it.target) }.getOrNull() }
-                val tab = again ?: attach(mine.place, cdp, cdp.call("Target.createTarget", "url" to "about:blank").text("targetId") ?: throw BrowserGoneException())
+                val tab = again ?: attach(mine.place, cdp, empty(cdp) ?: cdp.call("Target.createTarget", "url" to "about:blank").text("targetId") ?: throw BrowserGoneException())
                 last?.let { tab.allowed += it.allowed }
                 mine.tabs.clear()
                 mine.tabs += tab

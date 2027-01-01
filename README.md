@@ -27,8 +27,19 @@ the chats are there, remove the old app.
 
 ## Connecting a model
 
-Open Settings, then **Add a provider**. There are shortcuts for Ollama, LM
-Studio, Mesh LLM, OpenAI, Claude and OpenRouter, or type any address.
+Open Settings, then **Add models**. Pick OpenAI, Claude, Gemini or OpenRouter and
+enter your API key, or pick **Custom** for anything else that speaks OpenAI's API,
+like Ollama (`localhost:11434`) or LM Studio (`localhost:1234`).
+
+- **Local** says that a custom one runs on your own hardware. Tick the devices that
+  can reach it. Your other devices see its models too, and go through a ticked one.
+  At `localhost`, every ticked device uses its own.
+- With [Matrix](#the-same-settings-everywhere), you set each one up once, on any
+  device, and all of them have it. Ones with the same address and key, like those
+  you added on each device before, become one. If the keys differ, both stay until
+  you open one and choose which key to use.
+- **Choose which models to show**, in each one's settings, leaves models you never use
+  out of every list on all your devices. Chats that use one keep working.
 
 To use a PC's models from your phone, the server on the PC has to accept
 connections from your network. For Ollama, set `OLLAMA_HOST=0.0.0.0` and use the
@@ -86,6 +97,9 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
 - **Passwords and keys** can stay in Proton Pass. See [Passwords](#passwords).
 - **Web pages** can be read. Swarm asks when an address could carry something out
   of the chat.
+- **A browser** for sites that have to be used: the model opens pages, clicks and
+  fills things in, and you can watch, step in or stop it from your phone or PC.
+  See [The AI's browser](#the-ais-browser).
 - **Web search** goes through your own [Honeycomb](https://github.com/errordlien/Honeycomb)
   once its admin turns on AI tools and you're signed in with Matrix. No Honeycomb? Add Exa or Tavily under **Add tools**.
 - **Research** (under **+** beside the message box) has the model search widely,
@@ -160,6 +174,43 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
   pages, but not change the words on a page.
 
+### The AI's browser
+
+Some sites have to be used rather than read: a form to fill in, a booking to look
+up, a page behind a sign-in. For those the model has a real browser. It gets each
+page as text with numbers in front of what can be clicked, so models that can't
+see pictures can use it too.
+
+You choose where it runs, in **Settings > Tools**, for each device. Only places
+that work at that moment are offered:
+
+- **This PC**: a window of its own in Edge or Chrome. It keeps its own sign-ins,
+  apart from the browser you normally use.
+- **A linked PC**, from your phone or another PC, while Swarm is open there and
+  that PC lets this device use it (in its **Settings > Devices**).
+- **Your Honeycomb**, once its admin turns the browser on under **AI tools**. Everyone gets
+  a separate one that starts when it's needed. Swarm never picks this by itself:
+  your sign-ins are kept there, where whoever runs the server could get at them.
+
+**Watch** beside the last step in a chat shows the browser as it happens, on your
+phone or PC. **Step in** makes the model wait while you use it, and **Stop the AI**
+ends the reply.
+
+- You fill in passwords, codes and card details yourself, or have Swarm take the
+  sign-in from Proton Pass ([Passwords](#passwords)). The model is told that
+  such a field is there, never what's in it, and Swarm won't type into one.
+  It tells them by how the page marks and names them, in English.
+- Opening pages, following links, reading and searching go ahead by
+  themselves. Swarm asks once per site and chat before it types or presses
+  buttons there, and every time before a button that says it sends, buys, books,
+  posts, deletes or the like. That goes by English words too, so look closer on
+  sites in other languages.
+- It stays off your home network unless you say yes to an address there.
+- Parts of a page that come from another site, like some payment boxes and
+  sign-in frames, aren't shown to the model. It hands those over to you.
+- Some sites turn away browsers that are run by a program. Google's sign-in may be one.
+- Watches and the assistant on a server don't use it, as nobody would be there to step in.
+
 ## Passwords
 
 Swarm can use what's in [Proton Pass](https://proton.me/pass) without showing it to the AI
@@ -223,6 +274,28 @@ Still asks:
 
 This makes it hard to misuse a model, not impossible. Turn off **Do routine work
 without asking** in Settings to be asked every time on that device.
+
+## Skills
+
+A skill is a set of instructions for one kind of job. Models see what each skill
+is for, and take one into use when a job calls for it. To be sure, or for a model
+without tools, press **+** beside the message box and pick **Use a skill**. Its
+instructions stay whole for the rest of the chat, even when the chat itself has to
+be shortened to fit the model.
+
+**Make a code change** comes with Swarm. It has the model work on a branch, read
+whole files, change them piece by piece, run the tests and then open a pull
+request. It works in a folder on a PC, or with only GitHub, where the checks on
+the pull request are the test. For that, add GitHub in Settings with a token:
+models then get tools that read long files in parts and change one piece of a file,
+so they never send a whole one back. Those tools can't touch the main branch.
+
+Write your own under **Skills** in Settings, or open a `SKILL.md`, the kind Claude
+uses. Scripts and other files that come with one aren't used. Models do what a
+skill says, so read one from someone else before you add it.
+
+Skills go to your other devices with your chats, over the device link and through
+Honeycomb, encrypted like them. Turning one off turns it off on all of them.
 
 ## Docs in projects
 
@@ -455,7 +528,9 @@ This is optional.
   homeserver can see how many there are, but not which, and can't add its own.
 - What each tool may do goes with its tool server. An older Swarm knows only "ask
   first", and uses that for a server if any of its tools isn't allowed.
-- Anything at `localhost` and folders don't go there. You sign in
+- Models at `localhost` are in the list with the devices that have them. The others
+  never try that address themselves.
+- Tool servers at `localhost` and folders don't go there. You sign in
   to tool servers on each device.
 - Signing out leaves the settings on the device.
 

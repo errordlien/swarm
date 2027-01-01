@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
@@ -138,6 +140,8 @@ data class SwarmState(
     }
 
     val notes: List<Note> get() = settings.notes.filter { !it.deleted }.sortedBy { it.changedAt }
+    /** Swarm's own and the person's, those that are off too. */
+    val skills: List<Skill> get() = settings.skills.all()
     /** Projects and channels. */
     internal val all: List<Project> get() = settings.projects.filter { !it.deleted }
     val projects: List<Project> get() = all.filter { !it.isChannel }.sortedBy { it.name.lowercase() }
@@ -171,7 +175,7 @@ data class SwarmState(
     /** A project's threads, newest first. */
     fun threads(projectId: String): List<Conversation> = chats.values.filter { it.projectId == projectId && it.isThread }.sortedByDescending { it.createdAt }
     /** Whether [ref] runs on somebody's own hardware, which usually does one thing at a time. A device that doesn't say counts as that. */
-    fun atHome(ref: ModelRef): Boolean = if (ref.device == null) settings.providers.firstOrNull { it.id == ref.providerId }?.home == true
+    fun atHome(ref: ModelRef): Boolean = if (ref.device == null) settings.provider(ref.providerId)?.home == true
         else settings.devices.firstOrNull { it.id == ref.device }?.offers?.firstOrNull { it.providerId == ref.providerId }?.home != false
     /** Whether [thread] can start, beside the ones that are working. */
     internal fun hasRoom(thread: Conversation): Boolean {
@@ -313,13 +317,15 @@ class SwarmController(
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet() + settings.projects.flatMap { p -> p.docs.flatMap { it.files } }) }
-                mutable.update { it.copy(loaded = true, settings = settings, chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
+                mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 // With settings that couldn't be read, every password would look left over.
                 if (store.unreadable == 0) dropLooseFolders()
+                tidyProviders()
                 account.loaded()
                 scope.launch { links.keepUp() }
+                scope.launch { links.tellOffers() }
                 if (keepsChats) serverChats.start()
                 // A new Swarm can come with a new sandbox.
                 if (docker != null && settings.dockerCode && settings.dockerTried != docker.version) useDocker(true)
@@ -610,14 +616,14 @@ class SwarmController(
      * [goSolo] does that start a separate chat. Returns false, leaving what was
      * typed alone, when it can't be sent yet.
      */
-    fun begin(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false): Boolean {
+    fun begin(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null): Boolean {
         val s = state.value
         val host = s.host
         if (host != null && s.model != null && (text.isNotBlank() || attachments.isNotEmpty())) {
             if (host.id == MAIN_CHANNEL.id && s.project(host.id) == null) saveProject(MAIN_CHANNEL)
-            return send(text, attachments, research, review, host)
+            return send(text, attachments, research, review, skill, host)
         }
-        return send(text, attachments, research, review)
+        return send(text, attachments, research, review, skill)
     }
 
     /**
@@ -625,10 +631,10 @@ class SwarmController(
      * being written there, that ends where it is, and this goes out as a
      * correction to it.
      */
-    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false): Boolean =
-        send(text, attachments, research, review, state.value.run { project?.takeIf { meeting && open == null } })
+    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null): Boolean =
+        send(text, attachments, research, review, skill, state.value.run { project?.takeIf { meeting && open == null } })
 
-    private fun send(text: String, attachments: List<Attachment>, research: Boolean, review: Boolean, new: Project?): Boolean = synchronized(starting) {
+    private fun send(text: String, attachments: List<Attachment>, research: Boolean, review: Boolean, skill: String?, new: Project?): Boolean = synchronized(starting) {
         var s = state.value
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
@@ -640,7 +646,7 @@ class SwarmController(
             title = if (new?.isChannel == true) new.name else if (new != null) COORDINATOR else titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, runsOn = s.draftRunsOn, runsOnAt = if (s.draftRunsOn == null) 0 else now(), projectId = new?.id ?: s.project?.id, projectAt = now(),
         )
         // What was waiting for this chat goes ahead of it, so it's all answered together.
-        val said = Message(if (cut != null) refiningId() else newId(), parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, createdAt = 0)
+        val said = Message(if (cut != null) refiningId() else newId(), parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, skill = skill, createdAt = 0)
         val sent = deliver(chat, if (s.onTeam(chat)) s.mailFor(chat.id) else emptyList(), model, said, quiet = false, cut = cut)
         // Only now that the chat is busy again, or whatever waits for it to be free would get in first.
         cut?.job?.cancel()
@@ -678,7 +684,7 @@ class SwarmController(
         val chat = s.open ?: return false
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         if (text.isBlank() && message.attachments.isEmpty()) return false
-        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, createdAt = now())), model)
+        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, skill = message.skill, createdAt = now())), model)
     }
 
     /** Asks for another version of a reply, from whichever model is picked now. */
@@ -1014,13 +1020,13 @@ class SwarmController(
     suspend fun work(text: String, aside: String, grants: String, alone: Alone, onChange: (Message) -> Unit): Message {
         val s = state.value
         val model = modelFor(null)
-        val provider = s.settings.providers.firstOrNull { it.id == model.providerId && model.device == null }
+        val provider = s.settings.provider(model.providerId)?.takeIf { model.device == null }
             ?: throw ChatException("This needs a model that's set up here. The one that's picked runs on another device.")
         val question = Message(parentId = null, role = Role.USER, text = text, createdAt = now())
         val blank = Message(parentId = question.id, role = Role.ASSISTANT, text = "", model = model, createdAt = now() + 1, state = MessageState.STREAMING)
         val told = listOf(instructions(s.settings.instructions, null, text), aside).joinToString("\n\n")
         var last = blank
-        engine.reply(Work(grants, null, blank, provider, keys[provider.id], model, listOf(question), told, alone = alone, docs = shelves(null).map(::shelf), docsOnlyRead = true), checkpoint = {}) { last = it; onChange(it) }
+        engine.reply(Work(grants, null, blank, provider, keys[provider.id], model, listOf(question), told, alone = alone, docs = shelves(null).map(::shelf), docsOnlyRead = true, skills = s.skills.filter { it.on }), checkpoint = {}) { last = it; onChange(it) }
         return last
     }
 
@@ -1041,7 +1047,7 @@ class SwarmController(
 
     private fun ask(chat: Conversation, said: List<Message>, model: ModelRef, turn: Turn? = null, quiet: Boolean = turn != null, mail: List<Mail> = emptyList(), reports: Boolean = mail.isNotEmpty(), cut: Cut? = null): Boolean = synchronized(starting) {
         val settings = state.value.settings
-        val provider = settings.providers.firstOrNull { it.id == model.providerId }
+        val provider = settings.provider(model.providerId)
         if (provider == null && model.device == null) return alert("Pick a model first.")
         // Going by what's on screen, so a new message can go out while the last reply is still being saved.
         if (state.value.chats[chat.id]?.messages.orEmpty().any { it.state == MessageState.STREAMING }) return false
@@ -1072,6 +1078,7 @@ class SwarmController(
         suspend fun past() = before ?: run { settle(cut!!); state.value.past() }
         val linked = project?.links.orEmpty()
         val shelves = shelves(project)
+        val skills = state.value.skills.filter { it.on }
         suspend fun prepare(history: List<Message>, team: Team?): String? = try {
             state.value.settings.devices.firstOrNull { it.id == model.device && !it.projectFolders }?.takeIf { linked.isNotEmpty() }?.let {
                 throw ChatException("${it.name} needs the newest Swarm to use this project's linked folders. Update it, open it, then try again.")
@@ -1082,8 +1089,10 @@ class SwarmController(
             state.value.settings.devices.firstOrNull { it.id == model.device && !it.threads }?.takeIf { state.value.onTeam(started) }?.let {
                 throw ChatException("${it.name} needs the newest Swarm to work for a coordinator. Update it, open it, then try again.")
             }
+            // An older Swarm there knows nothing of skills, so one that was picked goes with the rest.
+            val picked = if (model.device == null || state.value.settings.devices.any { it.id == model.device && it.skills }) null else skills.inUse(history, emptyList()).instructions(OLD_SKILLS)
             val part = team?.forModel() ?: if (state.value.onTeam(started)) THREAD_HINT else ""
-            listOf(instructions(settings.instructions, project, history.filter { it.role == Role.USER }.takeLast(3).joinToString("\n") { it.text.take(4_000) }), part, turn?.aside.orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n")
+            listOf(instructions(settings.instructions, project, history.filter { it.role == Role.USER }.takeLast(3).joinToString("\n") { it.text.take(4_000) }), part, picked.orEmpty(), turn?.aside.orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n")
         } catch (e: Exception) {
             if (stopped(e)) throw e
             show(started.id, reply.copy(state = MessageState.FAILED, notice = (e as? ChatException)?.message ?: "Couldn't read this project's files: ${e.message}"))
@@ -1092,12 +1101,12 @@ class SwarmController(
         if (model.device != null) {
             start(started.id, reply) {
                 val (history, team) = past()
-                prepare(history, team)?.let { links.follow(started.id, reply, handover(started.copy(folder = folder), model, it, reply, history, team, alone = turn?.alone != null).copy(docs = handed(model.device, shelves), docsOnlyRead = turn?.alone != null)) }
+                prepare(history, team)?.let { links.follow(started.id, reply, handover(started.copy(folder = folder), model, it, reply, history, team, alone = turn?.alone != null).copy(docs = handed(model.device, shelves), docsOnlyRead = turn?.alone != null, skills = skills)) }
             }
             return true
         }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = folders.mounts(linked), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null)
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = folders.mounts(linked), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills)
         start(started.id, reply) {
             val (history, team) = past()
             prepare(history, team)?.let { engine.reply(work.copy(history = history, team = team, instructions = it), { save(started.id) }) { show(started.id, it) } }
@@ -1533,6 +1542,40 @@ class SwarmController(
 
     fun deleteNotes(ids: Collection<String>) = note(ids.map { NoteChange(it, null) })
 
+    // Skills
+
+    private fun skill(change: (List<Skill>) -> List<Skill>) {
+        mutable.update { it.copy(settings = it.settings.copy(skills = change(it.settings.skills))) }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Adds a skill, or changes the one with this [id]. Throws a [ChatException] that says what's wrong with it. */
+    fun saveSkill(name: String, about: String, text: String, id: String? = null): Skill {
+        val title = name.replace(Regex("\\s+"), " ").trim()
+        val now = state.value
+        if (title.isEmpty() || about.isBlank() || text.isBlank()) throw ChatException("A skill needs a name, when to use it, and instructions.")
+        if (title.length > Skill.MAX_NAME) throw ChatException("The name can have up to ${Skill.MAX_NAME} letters.")
+        if (about.trim().length > Skill.MAX_ABOUT) throw ChatException("When to use it can have up to ${Skill.MAX_ABOUT} letters.")
+        if (text.trim().length > Skill.MAX_TEXT) throw ChatException("The instructions can have up to ${Skill.MAX_TEXT / 1000},000 letters. That's as much as many models can keep in mind.")
+        // Deleted while it was being changed: keep what was typed.
+        val old = now.settings.skills.firstOrNull { it.id == id && !it.deleted && !it.builtIn }
+        now.skills.filter { it.id != old?.id }.named(title)?.let { throw ChatException("There's already a skill called \"${it.name}\".") }
+        if (old == null && now.skills.count { !it.builtIn } >= Skill.MOST) throw ChatException("You have ${Skill.MOST} skills, which is the most there can be. Delete one first.")
+        val new = Skill(old?.id ?: newId(), title, about.trim(), text.trim(), old?.on ?: true, maxOf(now(), (old?.changedAt ?: 0) + 1))
+        skill { all -> all.filter { it.id != new.id } + new }
+        return new
+    }
+
+    fun switchSkill(id: String, on: Boolean) = skill { all ->
+        val old = all.firstOrNull { it.id == id }
+        // Of Swarm's own, only this is kept.
+        val now = old ?: if (builtInSkills.any { it.id == id }) Skill(id, "", "", "") else return@skill all
+        if (now.deleted) all else all.filter { it.id != id } + now.copy(on = on, changedAt = maxOf(now(), now.changedAt + 1))
+    }
+
+    fun deleteSkill(id: String) = skill { all -> all.map { if (it.id == id && !it.builtIn) Skill(id, "", "", "", changedAt = maxOf(now(), it.changedAt + 1), deleted = true) else it } }
+
     fun useMemory(on: Boolean) {
         account.whole { mutable.update { it.copy(settings = it.settings.copy(memory = on)) } }
         saveSettings()
@@ -1687,7 +1730,13 @@ class SwarmController(
             // Making a new identity now would write over the saved keys, and strand every linked device.
             if (keysUnreadable) throw ChatException("Linked devices are off because the saved keys couldn't be read. Restart Swarm.")
             keys[DEVICE_KEY]?.let { Base64.getDecoder().decode(it) }
-                ?: Link.newSecret().also { keys[DEVICE_KEY] = Base64.getEncoder().encodeToString(it); saveKeys() }
+                ?: Link.newSecret().also { keys[DEVICE_KEY] = Base64.getEncoder().encodeToString(it); saveKeys(); named(Link.idOf(it)) }
+        }
+
+        private fun named(id: String) {
+            mutable.update { it.copy(settings = it.settings.copy(me = id)) }
+            tidyProviders()
+            saveSettings()
         }
 
         /** What other devices know this one as. Doesn't need the network. */
@@ -1716,6 +1765,14 @@ class SwarmController(
                 a.known == b.known && a.hidden == b.hidden && a.autoLink == b.autoLink && a.deviceName == b.deviceName && a.hive?.sealed == b.hive?.sealed
             }.collect {
                 try { settle(); enlist() } catch (_: ChatException) { /* Its keys couldn't be read, which the person was told. */ }
+            }
+        }
+
+        /** When this device gets or loses a model, the others shouldn't have to wait until they ask. */
+        suspend fun tellOffers() {
+            state.map { it.settings.offers }.distinctUntilChanged().drop(1).collectLatest {
+                delay(second)
+                state.value.settings.devices.forEach { device -> scope.launch { hello(device.id) } }
             }
         }
 
@@ -1800,7 +1857,7 @@ class SwarmController(
                 }
                 !known -> wire.send(Told.No(STRANGER))
                 ask is Ask.Hello -> {
-                    edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket, sandbox = ask.sandbox, browser = ask.browser) }
+                    edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket, sandbox = ask.sandbox, offers = ask.offers ?: it.offers, browser = ask.browser) }
                     scope.launch { sendStops() }
                     mutable.update { it.copy(reached = it.reached + (from to true)) }
                     wire.send(host.hi(deviceName, from))
@@ -1873,7 +1930,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -1914,7 +1971,7 @@ class SwarmController(
          * Finds out which models on the home network answer from where this device is now, in
          * case it's a phone that has gone out. Only matters if another device has them too.
          */
-        fun lookAround() = state.value.settings.run { providers.filter { p -> p.home && !isThisDevice(p.baseUrl) && devices.any { d -> d.offers.any { it.providerId == p.id } } } }.forEach { provider ->
+        fun lookAround() = state.value.settings.run { near.filter { p -> p.home && !isThisDevice(p.baseUrl) && devices.any { d -> d.offers.any { it.providerId == p.id } } } }.forEach { provider ->
             scope.launch {
                 val answers = client.answers(provider)
                 mutable.update { if (it.settings.providers.none { p -> p == provider }) it else it.copy(nearby = it.nearby + (provider.id to answers)) }
@@ -1924,14 +1981,14 @@ class SwarmController(
         private suspend fun hello(id: String) {
             val device = device(id) ?: return
             val hi = try {
-                withTimeoutOrNull(30_000) { ask(id, Ask.Hello(deviceName, link().ticket(), sandbox = ownBox() != null, browser = trusts(id) && ownBrowser() != null)) } as? Told.Hi
+                withTimeoutOrNull(30_000) { ask(id, Ask.Hello(deviceName, link().ticket(), sandbox = ownBox() != null, offers = state.value.settings.offers, browser = trusts(id) && ownBrowser() != null)) } as? Told.Hi
             } catch (e: ChatException) {
                 null
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser) }
                 sendStops()
                 sync(id)
             }
@@ -2227,12 +2284,13 @@ class SwarmController(
      * Checks the provider answers, then saves it and returns its models. A null
      * [key] keeps the saved one, but only while the address stays the same, so a
      * key can't be sent somewhere it wasn't meant for. With [unlisted], a
-     * provider that doesn't list its models is saved too.
+     * provider that doesn't list its models is saved too. One that only other
+     * devices can get to isn't checked: they find out what it has, and say so.
      */
     suspend fun saveProvider(provider: Provider, key: String?, unlisted: Boolean = false): List<String> {
         val before = state.value.settings.providers.firstOrNull { it.id == provider.id }
         val use = key?.trim() ?: keys[provider.id]?.takeIf { before?.baseUrl == provider.baseUrl }
-        val models = try {
+        val models = if (provider.local && state.value.settings.me !in provider.on!!) emptyList() else try {
             client.models(provider, use)
         } catch (e: NoModelListException) {
             if (unlisted) emptyList() else throw e
@@ -2241,10 +2299,11 @@ class SwarmController(
             if (use.isNullOrEmpty()) keys.remove(provider.id) else keys[provider.id] = use
             mutable.update { s ->
                 val known = s.settings.providers.any { it.id == provider.id }
-                val providers = if (known) s.settings.providers.map { if (it.id == provider.id) provider else it } else s.settings.providers + provider
+                val providers = if (known) s.settings.providers.map { if (it.id == provider.id) provider.marked(it, now()) else it } else s.settings.providers + provider.marked(null, now())
                 val model = s.settings.model ?: models.singleOrNull()?.let { ModelRef(provider.id, it) }
                 s.copy(settings = s.settings.copy(providers = providers, model = model, models = s.settings.models + (provider.id to models)), withKey = keys.keys.toSet())
             }
+            tidyProviders()
         }
         // Closing the dialog now mustn't leave the key behind.
         withContext(NonCancellable) { saveKeys() }
@@ -2262,11 +2321,14 @@ class SwarmController(
         account.whole {
             keys.remove(id)
             mutable.update { s ->
+                // It may have turned out to be the same as another.
+                val now = s.settings.providers.firstOrNull { id in it.was }?.id
                 s.copy(
                     settings = s.settings.copy(
                         providers = s.settings.providers.filter { it.id != id },
                         models = s.settings.models - id,
-                        model = s.settings.model?.takeIf { it.providerId != id },
+                        hiddenModels = s.settings.hiddenModels - id,
+                        model = s.settings.model?.let { if (it.providerId != id) it else if (now != null) it.copy(providerId = now) else null },
                     ),
                     withKey = keys.keys.toSet(),
                 )
@@ -2274,6 +2336,87 @@ class SwarmController(
         }
         scope.launch { saveKeys() }
         saveSettings()
+    }
+
+    /** What this device goes by in [Provider.on]. */
+    suspend fun thisDevice(): String = links.identity()
+
+    /** Leaves a model out of every picker, on all the person's devices, or puts it back. */
+    fun hideModel(providerId: String, model: String, hide: Boolean) = hideModels(providerId) { it.with(model, hide) }
+
+    /** All of a provider's models, and any it adds later. */
+    fun hideModels(providerId: String, hide: Boolean) = hideModels(providerId) { HiddenModels(all = hide) }
+
+    private fun hideModels(providerId: String, change: (HiddenModels) -> HiddenModels) {
+        account.whole {
+            mutable.update { s ->
+                val hidden = change(s.settings.hiddenModels[providerId] ?: HiddenModels())
+                s.copy(settings = s.settings.copy(hiddenModels = if (hidden == HiddenModels()) s.settings.hiddenModels - providerId else s.settings.hiddenModels + (providerId to hidden)))
+            }
+        }
+        saveSettings()
+    }
+
+    /** Makes one provider of two at the same address, with the key of [into]. */
+    fun mergeProvider(id: String, into: String) {
+        account.whole { merge(id, into) }
+        scope.launch { saveKeys() }
+        saveSettings()
+    }
+
+    /** Only within [SettingsSync.whole]. */
+    private fun merge(id: String, into: String) {
+        mutable.update { s ->
+            val set = s.settings
+            val from = set.providers.firstOrNull { it.id == id } ?: return@update s
+            val kept = set.providers.firstOrNull { it.id == into && it.id != id && it.baseUrl == from.baseUrl } ?: return@update s
+            val one = kept.withPlaces(from).let { if (kept.local != from.local) it.copy(on = emptyList()) else it }.copy(
+                was = (kept.was + from.was + from.id).distinct().sorted(),
+            )
+            val hidden = listOfNotNull(set.hiddenModels[into], set.hiddenModels[id]).reduceOrNull { a, b -> if (!a.all && !b.all) HiddenModels(names = a.names + b.names) else a }
+            fun ModelRef.moved() = if (device == null && providerId == id) copy(providerId = into) else this
+            s.copy(
+                draftModel = s.draftModel?.moved(),
+                settings = set.copy(
+                    providers = set.providers.mapNotNull { if (it.id == id) null else if (it.id == into) one else it },
+                    models = set.models - id + (into to (set.models[into].orEmpty() + set.models[id].orEmpty()).distinct()),
+                    hiddenModels = set.hiddenModels - id - into + listOfNotNull(hidden?.let { into to it }),
+                    model = set.model?.moved(), imageModel = set.imageModel?.moved(),
+                ),
+            )
+        }
+        if (state.value.settings.providers.none { it.id == id }) keys.remove(id)
+        mutable.update { it.copy(withKey = keys.keys.toSet()) }
+    }
+
+    /**
+     * Gives each localhost provider from before they were shared its device, and
+     * makes one of those that are the same, like the one that was added on each
+     * device. Every device comes to the same answer by itself.
+     */
+    private fun tidyProviders() = account.whole {
+        // What's left of another account stays as it was, or it would count as new in this one.
+        fun Settings.ours() = providers.filter { SettingsSync.PROVIDER + it.id !in apart }
+        val me = state.value.settings.me
+        if (me != null) state.value.settings.ours().filter { it.onlyHere }.forEach { lone ->
+            // Moved to localhost on this device only. The others have it at another address, under the same id.
+            val name = SettingsSync.PROVIDER + lone.id
+            val both = state.value.settings.run { listOfNotNull(hive, paused) }.any { copy -> copy.sections.values.any { name in HiveSection.entries(it) } }
+            val id = if (both) newId() else lone.id
+            if (both) {
+                Synced().renameProvider(lone.id, id)
+                // So that theirs comes here too.
+                fun HiveCopy.forget() = copy(seen = seen - name)
+                mutable.update { it.copy(settings = it.settings.copy(hive = it.settings.hive?.forget(), paused = it.settings.paused?.forget())) }
+                scope.launch { saveKeys() }
+            }
+            mutable.update { s -> s.copy(settings = s.settings.copy(providers = s.settings.providers.map { if (it.id == id) it.copy(on = listOf(me)).marked(null, now()) else it })) }
+        }
+        // While they can't be read, two keys can't be told apart. One that can't say whose it is yet would lose whose the other is.
+        if (!keysUnreadable) state.value.settings.ours().filter { !it.onlyHere }.groupBy { it.baseUrl to keys[it.id] }.values.forEach { same ->
+            val first = same.minOf { it.id }
+            same.forEach { if (it.id != first) merge(it.id, first) }
+        }
     }
 
     private suspend fun keepTokens(serverId: String, tokens: Tokens?) {
@@ -2451,6 +2594,7 @@ class SwarmController(
 
         override fun removeProvider(id: String) = this@SwarmController.removeProvider(id)
         override fun removeServer(id: String) = this@SwarmController.removeServer(id)
+        override fun tidy() = tidyProviders()
 
         override fun renameProvider(id: String, to: String) {
             keys.remove(id)?.let { keys[to] = it }
@@ -2464,6 +2608,7 @@ class SwarmController(
                     settings = s.settings.copy(
                         providers = s.settings.providers.map { if (it.id == id) it.copy(id = to) else it }, model = s.settings.model?.renamed(),
                         models = s.settings.models.mapKeys { if (it.key == id) to else it.key },
+                        hiddenModels = s.settings.hiddenModels.mapKeys { if (it.key == id) to else it.key },
                     ),
                 )
             }
@@ -2480,7 +2625,7 @@ class SwarmController(
 
         override fun arrived(providers: List<Provider>, servers: List<ToolServer>) {
             // If one doesn't answer, Settings shows that it has nothing yet.
-            providers.forEach { provider ->
+            providers.filter { it in state.value.settings.near }.forEach { provider ->
                 scope.launch { try { refreshModels(provider) } catch (_: ChatException) { } }
             }
             servers.forEach { server ->
@@ -2723,8 +2868,9 @@ class SwarmController(
     /** Stops any replies and saves everything, before the app closes. */
     suspend fun close() {
         closing = true
-        val running = replies.values.toList()
-        val chats = replies.keys.toList()
+        // As arrays, since these can shrink meanwhile, and a list made from one then may fail.
+        val running = replies.values.toTypedArray()
+        val chats = replies.keys.toTypedArray()
         running.forEach { it.cancelAndJoin() }
         chats.forEach { save(it) }
         writeSettings()
@@ -2737,7 +2883,7 @@ class SwarmController(
         passwords?.close()
         docker?.forget(all = true)
         // Anything queued before this has had its turn once the last write is done.
-        unsaved.toList().forEach { save(it) }
+        unsaved.toTypedArray().forEach { save(it) }
         links.stop()
         serverChats.finish()
     }
@@ -2793,6 +2939,8 @@ class SwarmController(
         const val MAX_TOOLS = Engine.MAX_TOOLS
         /** About 15,000 tokens, which fits most local models. */
         private const val MAX_RECENT = 60_000
+        /** Tokens of skills that go to a device that can't make room for them itself. */
+        private const val OLD_SKILLS = 4_000
         private const val MAX_RECENT_MESSAGES = 60
         private const val MAX_IMAGE = 20 * 1024 * 1024
         internal const val MAX_TEXT = 1024 * 1024

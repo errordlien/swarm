@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Answer
 import app.swarm.core.CallState
+import app.swarm.core.HAND_OVER
 import app.swarm.core.ToolCall
 import app.swarm.core.fileChange
 import app.swarm.core.toolArguments
@@ -62,7 +65,7 @@ import app.swarm.core.toolArguments
 /** One use of a tool: a line to tap for the details, or a question the person has to answer. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
+fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() -> Unit)? = null, onAnswer: (Answer) -> Unit) {
     var opened by remember { mutableStateOf(false) }
     val arguments = remember(call.arguments) { toolArguments(call.arguments) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -76,8 +79,9 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Tile(iconOf(call.name), 30.dp, if (call.asking) MaterialTheme.colorScheme.primary else quiet)
-            Text(if (call.asking) "${call.title}?" else call.title, style = MaterialTheme.typography.titleSmall)
+            Text(if (call.asking && call.name != HAND_OVER) "${call.title}?" else call.title, style = MaterialTheme.typography.titleSmall)
             Text(if (call.asking || opened) "" else arguments.firstOrNull()?.second.orEmpty().replace(Regex("\\s+"), " "), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
+            if (onBrowser != null && !call.asking) TextButton(onBrowser, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Watch") }
             Status(call)
         }
         if (call.asking || opened) {
@@ -85,11 +89,17 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
                 call.why?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 // All of it, always: this is what the person is saying yes to.
                 val change = remember(call.arguments, call.before) { fileChange(call) }
-                arguments.filter { (name, _) -> change == null || name !in CHANGED }.forEach { (name, value) -> Block(name, value) }
+                arguments.filter { (name, _) -> (change == null || name !in CHANGED) && !(call.about != null && name == "Ref") && !(call.name == HAND_OVER && call.asking) }.forEach { (name, value) -> Block(name, value) }
                 call.about?.let { Block(when { call.name in setOf("remember", "forget") -> "The note now"; call.name.endsWith("_thread") -> "Thread"; else -> "Where" }, it) }
                 change?.let { DiffView(it, Modifier.heightIn(max = 420.dp)) }
                 if (!call.asking) call.result?.let { Block("Result", it) }
-                if (call.asking) {
+                if (call.asking && call.name == HAND_OVER) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onBrowser != null) Button(onBrowser) { Text("Open the browser") }
+                        OutlinedButton({ onAnswer(Answer.ONCE) }) { Text("I'm done") }
+                        TextButton({ onAnswer(Answer.NO) }) { Text("Skip this") }
+                    }
+                } else if (call.asking) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button({ onAnswer(Answer.ONCE) }) { Text(if (call.once) "Allow" else "Allow once") }
                         if (!call.once) OutlinedButton({ onAnswer(Answer.ALWAYS) }) { Text(call.always ?: always(call.name)) }
@@ -104,8 +114,8 @@ fun ToolView(call: ToolCall, onAnswer: (Answer) -> Unit) {
 private fun iconOf(tool: String): ImageVector = when {
     tool == "run_command" -> Icons.Outlined.Terminal
     tool == "run_code" || "pull_request" in tool -> Icons.Outlined.Code
-    tool == "read_web_page" || "web" in tool -> Icons.Outlined.Language
-    tool == "edit_file" || tool == "write_file" || tool == "save_to_folder" -> Icons.Outlined.EditNote
+    tool == "read_web_page" || tool.startsWith("browser_") || "web" in tool -> Icons.Outlined.Language
+    tool == "edit_file" || tool == "edit_github_file" || tool == "write_file" || tool == "save_to_folder" -> Icons.Outlined.EditNote
     tool.startsWith("search") || tool.endsWith("search") -> Icons.Outlined.Search
     tool == "make_image" || tool == "edit_image" -> Icons.Outlined.Image
     tool.endsWith("_thread") -> Icons.Outlined.Hub
@@ -117,6 +127,7 @@ private fun iconOf(tool: String): ImageVector = when {
     tool == "update_project_doc" || tool == "create_project_doc" -> Icons.Outlined.EditNote
     tool == "list_project_docs" -> Icons.Outlined.Description
     tool == "edit_document" || tool == "edit_spreadsheet" || tool == "edit_pdf" -> Icons.Outlined.EditNote
+    tool == "use_skill" -> Icons.Outlined.School
     tool.startsWith("make_") || tool.startsWith("read_") || tool == "open_document" -> Icons.Outlined.Description
     else -> Icons.Outlined.Build
 }
@@ -126,7 +137,8 @@ private val CHANGED = setOf("Content", "Old text", "New text")
 
 private fun always(tool: String) = when (tool) {
     "run_command" -> "Allow this exact command in this chat"
-    "read_pull_request" -> "Allow this repository in this chat"
+    "read_pull_request", "read_github_file" -> "Allow this repository in this chat"
+    "edit_github_file" -> "Allow changes on this branch in this chat"
     "review_pull_request" -> "Allow on this pull request in this chat"
     "read_web_page" -> "Allow this site in this chat"
     else -> "Always allow in this chat"

@@ -60,7 +60,7 @@ internal class Host(
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.providers.map { Offer(it.id, it.name, settings.models[it.id].orEmpty(), it.home) }, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, browser = trusted(device) && browser() != null)
+        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, skills = true, browser = trusted(device) && browser() != null)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -131,7 +131,7 @@ internal class Host(
         mine(device, id)?.let { return follow(it, wire) }
         if (running.containsKey(id)) return wire.send(GONE)
         val settings = settings()
-        val provider = settings.providers.firstOrNull { it.id == ask.model.providerId }
+        val provider = settings.provider(ask.model.providerId)
             ?: return wire.send(Told.No("That model isn't set up on this device any more."))
         fun barred() = !trusted(device) && (ask.folder != null || ask.folders.any { it.id in settings().held })
         if (barred()) return wire.send(Told.No(NO_FOLDERS))
@@ -150,7 +150,7 @@ internal class Host(
         val linked = if (trusted(device)) ask.folders else ask.folders.map { f -> f.copy(on = f.on.filterKeys { it == device }) }
         val now = MutableStateFlow(ask.blank)
         val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device),
-            docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead, browser = trusted(device), secrets = trusted(device))
+            docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead, skills = ask.skills, browser = trusted(device), secrets = trusted(device))
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {
                 // Only the person who asked can stop it without anyone wondering why.
@@ -166,6 +166,8 @@ internal class Host(
             // Stopped before it even began.
             if (now.value.state == MessageState.STREAMING) now.value = now.value.stopped(STOPPED)
             busy()
+            // In case the device that had it wait went away.
+            hold(work.chatId, false)
             // Kept a while, for a device that dropped off and comes back for it.
             scope.launch { delay(KEEP_MS); running.remove(id, mine) }
         }

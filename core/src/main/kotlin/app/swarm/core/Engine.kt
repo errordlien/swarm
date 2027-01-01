@@ -62,6 +62,8 @@ internal data class Work(
     val secrets: Boolean = true,
     /** Whether it may use the person's browser. */
     val browser: Boolean = true,
+    /** Those that are on. */
+    val skills: List<Skill> = emptyList(),
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -182,7 +184,7 @@ internal class Engine(
             var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
             val research = history.lastOrNull { it.role == Role.USER }?.research == true
-            val own = more(work.chatId).mapTo((WATCH_TOOLS + MEMORY_TOOLS + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC).toHashSet()) { it.name }
+            val own = more(work.chatId).mapTo((WATCH_TOOLS + MEMORY_TOOLS + USE_SKILL + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC).toHashSet()) { it.name }
             // What comes with Swarm isn't something the person set up, so don't fuss about it.
             val wanted = research || all.any { !it.extra && it.name !in own }
             val noTools = if (work.team?.alone == false) NO_TEAM else NO_TOOLS
@@ -228,7 +230,7 @@ internal class Engine(
                     if (++shorter > MAX_SHORTER || !packer.shrink(e.limit)) throw e
                     continue
                 } catch (e: CrashedException) {
-                    if (text.isNotBlank() || reasoning.isNotBlank() || shorter > 0 || !provider.home || !packer.shrink(packer.sent / 2)) throw e
+                    if (text.isNotBlank() || reasoning.isNotBlank() || shorter > 0 || !provider.home || packer.sent <= SURELY_FITS || !packer.shrink(packer.sent / 2)) throw e
                     shorter = MAX_SHORTER
                     packer.crashed = true
                     continue
@@ -335,13 +337,15 @@ internal class Engine(
         suspend fun pack(tools: List<Tool>, asSystem: Boolean, steps: List<Step>, looks: Map<Int, List<Look>>, sees: Boolean, docs: String?, waiting: () -> Unit): Packed {
             var offered = tools
             var toolSize = tokensIn(tools.map { it.forModel() })
+            // Found here rather than in what's sent, where the call that took one into use may be gone.
+            val using = work.skills.inUse(work.history, steps)
             suspend fun build(past: List<Message>, recap: Recap? = null, squeeze: Squeeze = Squeeze(), done: List<Step> = steps): List<JsonObject> = withContext(Dispatchers.IO) {
                 val skip = squeeze.skipped.size
                 val now = if (done.isEmpty()) past else past + work.blank.copy(steps = done.drop(skip))
-                payload(work, offered, asSystem, now, if (skip == 0) looks else looks.filterKeys { it >= skip }.mapKeys { it.key - skip }, sees, if (offered.any { it.name == READ_DOC }) docs else read(), recap, squeeze)
+                payload(work, offered, asSystem, now, if (skip == 0) looks else looks.filterKeys { it >= skip }.mapKeys { it.key - skip }, sees, if (offered.any { it.name == READ_DOC }) docs else read(), using.instructions(skillRoom), recap, squeeze)
             }
             fun size(messages: List<JsonObject>) = tokensIn(messages) + toolSize
-            window?.let { docRoom = docsIn(it) }
+            window?.let { docRoom = docsIn(it); skillRoom = skillsIn(it) }
             var messages = build(work.history)
             sent = size(messages)
             if (!looked && (!work.provider.home || sent > SURELY_FITS)) {
@@ -349,9 +353,10 @@ internal class Engine(
                 window = rooms.of(work.provider, work.key, work.model.model)
             }
             val window = window ?: return Packed(messages, offered)
-            if (docsIn(window) < docRoom) {
+            if (docsIn(window) < docRoom || skillsIn(window) < skillRoom) {
                 docRoom = docsIn(window)
-                if (offered.none { it.name == READ_DOC } && work.docs.isNotEmpty()) { messages = build(work.history); sent = size(messages) }
+                skillRoom = skillsIn(window)
+                if (using.isNotEmpty() || (offered.none { it.name == READ_DOC } && work.docs.isNotEmpty())) { messages = build(work.history); sent = size(messages) }
             }
             // The answer has to fit too.
             val room = window - (window / 4).coerceAtMost(MOST_ANSWER)
@@ -396,6 +401,8 @@ internal class Engine(
 
         private var docRoom = MOST_DOCS
         private fun docsIn(window: Int) = minOf(MOST_DOCS, window / 4)
+        private var skillRoom = MOST_SKILLS
+        private fun skillsIn(window: Int) = minOf(MOST_SKILLS, window / 5)
         private var docsRead: Pair<Int, String?>? = null
 
         /** The project's documents, for a model without the tools to read them. */
@@ -596,13 +603,14 @@ internal class Engine(
             tools += makeTools(pdf, files)
             tools += editTools(pdf, files, ::keep, spots)
         } else if (spots != null) tools += saveTool(files, spots, workshop.seen, ::keep)
-        (if (picksImages) settings.pictureModel() else settings.imageModel)?.let { ref -> settings.providers.firstOrNull { it.id == ref.providerId }?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
+        (if (picksImages) settings.pictureModel() else settings.imageModel)?.let { ref -> settings.provider(ref.providerId)?.let { tools += imageTool(client, it, key(it.id), ref.model, files) } }
         work.notes?.let { tools += memoryTools(work.blank.id, it) }
         work.team?.let { tools += teamTools(work.blank.id, it) }
+        if (work.skills.isNotEmpty()) tools += skillTool(work.skills)
         if (work.docs.isNotEmpty()) tools += projectTools(work.docs, !work.docsOnlyRead)
         tools += more(work.chatId)
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
-        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS).toHashSet()) { it.name }
+        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS + USE_SKILL).toHashSet()) { it.name }
         settings.servers.filter { it.on }.forEach { server ->
             // Taken now, so a key typed in later can't go to an address it wasn't meant for.
             val key = key(server.id)
@@ -661,7 +669,7 @@ internal class Engine(
         return mcp.call(server, key, session, tool, arguments, fresh = true)!!
     }
 
-    private fun payload(work: Work, tools: List<Tool>, asSystem: Boolean, history: List<Message>, looks: Map<Int, List<Look>>, sees: Boolean, docs: String?, recap: Recap?, squeeze: Squeeze): List<JsonObject> = buildList {
+    private fun payload(work: Work, tools: List<Tool>, asSystem: Boolean, history: List<Message>, looks: Map<Int, List<Look>>, sees: Boolean, docs: String?, skills: String?, recap: Recap?, squeeze: Squeeze): List<JsonObject> = buildList {
         val system = listOfNotNull(
             work.instructions.trim().ifEmpty { null },
             "You're working in the folder ${work.folder} on the person's computer (${System.getProperty("os.name")}). Use your tools to look before you answer, and to check your work."
@@ -672,6 +680,8 @@ internal class Engine(
                     "\nUse your tools to look before you answer, and to check your work. If a folder can't be reached, say so."
             },
             docs,
+            work.skills.takeIf { tools.any { it.name == USE_SKILL } }?.listed(),
+            skills,
             REVIEW.takeIf { history.lastOrNull { it.role == Role.USER }?.review == true },
             RESEARCH.takeIf { tools.isNotEmpty() && history.lastOrNull { it.role == Role.USER }?.research == true },
             "Today is ${LocalDate.now()}.".takeIf { tools.any { it.name == ServerTools.SEARCH } },
@@ -834,6 +844,8 @@ internal class Engine(
         private const val MOST_PARTS = 6
         /** Tokens of a project's documents that go to a model without tools. They go along with every message. */
         private const val MOST_DOCS = 16_000
+        /** And of the skills in use, for any model. */
+        private const val MOST_SKILLS = 8_000
         /** Pictures from tools that go along at once. */
         private const val MAX_LOOKED = 40
         private const val REDRAW_MS = 60L

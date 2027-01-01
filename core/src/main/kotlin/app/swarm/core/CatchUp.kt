@@ -52,7 +52,7 @@ internal class CatchUp(
         // The newest first: they say the most about how things are now.
         var (chat, unread) = s.chats.values.filter { it.updatedAt in it.learnedAt..at - QUIET_MS && at >= (later[it.id] ?: 0) }.sortedByDescending { it.updatedAt }
             .firstNotNullOfOrNull { chat -> chat.unread(s.hasFiles(chat), s.settings.learnFrom)?.takeIf { s.runs(it.model) }?.let { chat to it } } ?: return false
-        val provider = s.settings.providers.first { it.id == unread.model.providerId }
+        val provider = s.settings.provider(unread.model.providerId)!!
         var question = question(unread, s.notes.fitting(unread.text, NOTES_SHOWN))
         // A model at home may not take that much, and the rest can come next time.
         val room = if (provider.home && tokensIn(question) > ROOM_FOR_ALL) rooms.of(provider, key(provider.id), unread.model.model)?.let { it - maxOf(ANSWER_TOKENS, it / 4) } else null
@@ -93,7 +93,7 @@ internal class CatchUp(
     /** Whether replies may hold words from files without it showing in the chat. */
     private fun SwarmState.hasFiles(chat: Conversation) = project(chat.projectId)?.let { it.files.isNotEmpty() || it.documents.isNotEmpty() } == true
 
-    private fun SwarmState.runs(model: ModelRef) = model.device == null && settings.providers.any { it.id == model.providerId }
+    private fun SwarmState.runs(model: ModelRef) = model.device == null && settings.provider(model.providerId) != null
 
     internal companion object {
         /** How long a chat has to be quiet before it counts as finished. */

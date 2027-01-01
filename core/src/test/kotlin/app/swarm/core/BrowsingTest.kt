@@ -88,6 +88,8 @@ class BrowsingTest {
         script += { _ -> OPEN to args("url" to "http://shop.test/") }
         script += { page -> first = page; TYPE to args("ref" to ref(page, "Name"), "text" to "Ada") }
         script += { _ -> CLICK to args("ref" to ref(first, "Save")) }
+        // A yes for this site is no yes for going somewhere else.
+        script += { _ -> OPEN to args("url" to "http://other.test/") }
         script += { _ -> CLICK to args("ref" to ref(first, "Delete all")) }
         script += { _ -> HAND_OVER to args("reason" to "Type your password") }
         node.swarm.send("Go")
@@ -97,6 +99,7 @@ class BrowsingTest {
         assertEquals("Into \"Name\" on shop.test", typing.about)
         assertEquals(place, typing.browser)
         // Saving is covered by that, and deleting never is.
+        assertEquals(OPEN, node.answer(Answer.NO).name)
         val deleting = node.answer(Answer.NO)
         assertTrue("$deleting", deleting.once && "Delete all" in deleting.about!!)
         val over = node.answer(Answer.ONCE)

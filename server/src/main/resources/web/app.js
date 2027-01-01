@@ -219,7 +219,7 @@ function provider(p) {
   const url = h('input', { name: 'url', value: p?.url || '', required: true, autocomplete: 'off', inputMode: 'url' })
   const name = h('input', { name: 'name', value: p?.name || '', required: true, autocomplete: 'off', maxLength: 60 })
   const hint = h('p.quiet', {})
-  const pick = !p && h('label', {}, 'Which one', h('select', { onchange() { const x = presets[this.value]; url.value = x?.url || ''; name.value = x?.name || ''; hint.textContent = x?.hint || '' } }, h('option', { value: '' }, 'Another OpenAI-compatible one'), presets.map((x, i) => h('option', { value: i }, x.name))))
+  const pick = !p && h('label', {}, 'Which one', h('select', { onchange() { const x = presets[this.value]; url.value = x?.url || ''; name.value = x?.name || ''; hint.textContent = x?.hint || '' } }, h('option', { value: '' }, 'Custom: any OpenAI-compatible address'), presets.map((x, i) => !state.providers.some(p => p.url === x.url) && h('option', { value: i }, x.name))))
   let unlisted = false
   const form = ask({
     title: p ? 'Change provider' : 'Add a model provider', yes: 'Check and save',
@@ -363,8 +363,11 @@ function connectionsView() {
     h('h2', {}, 'Model'),
     state.providers.length || state.devices.length ? h('.card', {}, h('label', {}, 'I think with', h('select', { onchange(e) { const m = state.models[e.target.value]; if (m) act('model', m)() } },
       !listed && h('option', { value: '', selected: true }, model ? model.model : 'Pick a model'), state.models.map((m, i) => h('option', { value: i, selected: same(m, model) }, `${m.model} (${m.from})`)))), h('.row', {}, other)) : h('p.quiet', {}, 'Add a provider and I can start.'),
-    state.providers.map(p => h('.card', {}, h('.row', {}, h('h3.grow', {}, p.name), h('span.quiet', {}, count(p.models.length, 'model'))), h('p.quiet', {}, p.url),
-      h('.row', {}, h('button', { onclick: () => provider(p) }, 'Change'), h('button', { onclick: act('provider/refresh', { id: p.id }) }, 'Refresh models'), h('button.danger', { onclick: confirm(`Remove ${p.name}?`, 'Its key is deleted from this server.', 'Remove', 'provider/remove', { id: p.id }) }, 'Remove')))),
+    state.providers.map(p => h('.card', {}, h('.row', {}, h('h3.grow', {}, p.name), h('span.quiet', {}, count(p.models.length, 'model'))), h('p.quiet', {}, p.url + (p.on ? `, on ${p.on}` : '')),
+      p.models.length > 0 && h('details', { open: opened.has(p.id), ontoggle() { this.open ? opened.add(p.id) : opened.delete(p.id) } }, h('summary', {}, p.hidden.length ? `Hide models (${p.hidden.length} hidden)` : 'Hide models'),
+        h('.row', {}, h('button', { onclick: act('provider/hide', { id: p.id, on: false }) }, 'Show all'), h('button', { onclick: act('provider/hide', { id: p.id, on: true }) }, 'Hide all')),
+        p.models.map(m => h('.row', {}, h('.grow', {}, m), toggle('Shown', !p.hidden.includes(m), on => send('provider/hide', { id: p.id, model: m, on: !on }))))),
+      h('.row', {}, h('button', { onclick: () => provider(p) }, 'Change'), h('button', { onclick: act('provider/refresh', { id: p.id }) }, 'Refresh models'), h('button.danger', { onclick: confirm(`Remove ${p.name}?`, state.matrix ? 'It goes from all the devices that share your settings.' : 'Its key is deleted from this server.', 'Remove', 'provider/remove', { id: p.id }) }, 'Remove')))),
     h('.row', {}, h('button', { onclick: () => provider() }, 'Add a model provider')),
 
     h('h2', {}, 'Tools'),

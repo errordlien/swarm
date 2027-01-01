@@ -536,8 +536,9 @@ def main():
     do('lock/open', {'id': 'recovery', 'secret': phone['secret']}, ok=False)
     assert state()['locked']
     do('lock/open', phone)
-    errol.hear('You said: First while locked')
-    errol.hear('You said: Second while locked')
+    # Two that are waiting together get one answer.
+    if 'Second while locked' not in errol.hear('You said: First while locked')['content']['body']:
+        errol.hear('You said: Second while locked')
     after = state()
     assert after['tasks'][0]['title'] == 'Morning brief' and after['providers'][0]['key'] and after['grants'], after
     # Other people's aren't held up by it.

@@ -83,7 +83,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
             }
             if (platform.isDesktop || state.settings.held.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SwitchRow("Can use this device's folders", device.folderAccess, if (device.folderAccess) null else "Off until you allow it, because it linked by itself.".takeIf { device.auto }) { swarm.allowFolders(device.id, it) }
+                SwitchRow(if (platform.isDesktop) "Can use this PC's folders and the AI's browser" else "Can use this device's folders", device.folderAccess, if (device.folderAccess) null else "Off until you allow it, because it linked by itself.".takeIf { device.auto }) { swarm.allowFolders(device.id, it) }
             }
         }
     }
