@@ -133,6 +133,7 @@ internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = build
         }
     })
     put("signingIn", s.signingIn > 0)
+    a.swarm.passwordManager?.let { name -> putJsonObject("vault") { put("name", name); put("count", set.vault); put("busy", s.vaultBusy); put("note", s.vaultNote) } }
     put("instructions", set.instructions)
     put("webPages", set.webPages)
     put("routine", set.routine)

@@ -362,6 +362,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             }
             "server/switch" -> swarm.switchServer(need("id"), on())
             "server/remove" -> swarm.removeServer(need("id"))
+            "vault" -> swarm.connectVault(need("token").take(50_000))
+            "vault/remove" -> swarm.disconnectVault()
             "connect/cancel" -> connecting.remove(a.person.value.userId)?.cancel()
 
             "settings" -> {

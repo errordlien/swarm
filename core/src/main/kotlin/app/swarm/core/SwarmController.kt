@@ -62,6 +62,9 @@ data class SwarmState(
     /** What's going on with the sandbox in Docker, while it's being set up or if that failed. */
     val dockerNote: String? = null,
     val dockerBusy: Boolean = false,
+    /** What's going on with the password manager, while it's being connected or if that failed. */
+    val vaultNote: String? = null,
+    val vaultBusy: Boolean = false,
     val loaded: Boolean = false,
     val chats: Map<String, Conversation> = emptyMap(),
     /** Null is a new chat that hasn't been sent yet. */
@@ -230,6 +233,8 @@ class SwarmController(
     private val localCode: LocalCode? = null,
     /** Runs code in Docker on this computer. */
     private val docker: DockerCode? = null,
+    /** Gets logins and keys from the person's password manager, on devices where its tool runs. */
+    private val passwords: PasswordManager? = null,
     /** Whether the only image model there is may be used without being picked. Not where nobody can turn it off. */
     picksImages: Boolean = true,
     /** Whether watches can run here. */
@@ -272,7 +277,7 @@ class SwarmController(
     }
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val browsing = Browsing(scope, Browsers())
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom))
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) })
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold) { busy -> mutable.update { it.copy(hosting = busy) } }
@@ -2713,6 +2718,47 @@ class SwarmController(
         return NearBox(all) { job, session -> links.code(there.id, job, session) }
     }
 
+    /** What the password manager that can be connected here is called, or null if none can. */
+    val passwordManager: String? get() = passwords?.name
+
+    private var connecting: Job? = null
+
+    /** Connects the password manager with the access token in [text]. */
+    @Synchronized
+    fun connectVault(text: String) {
+        val passwords = passwords ?: return
+        val token = ProtonPass.tokenIn(text)
+        if (token == null) { mutable.update { it.copy(vaultNote = "That doesn't have an access token in it. It starts with pst_, and Proton Pass shows it once, when you make it.") }; return }
+        connecting?.cancel()
+        mutable.update { it.copy(vaultBusy = true, vaultNote = null) }
+        connecting = scope.launch {
+            val me = coroutineContext[Job]
+            fun mine(change: (SwarmState) -> SwarmState) = mutable.update { if (me?.isActive == true) change(it) else it }
+            try {
+                val count = passwords.check(token) { note -> mine { it.copy(vaultNote = note) } }
+                synchronized(this@SwarmController) {
+                    if (me?.isActive != true) return@launch
+                    keys[VAULT_KEY] = token
+                    mine { it.copy(settings = it.settings.copy(vault = count), vaultBusy = false, vaultNote = if (count == 0) "Connected, but this token can't see anything yet. Give it a vault in Proton Pass." else null) }
+                }
+                writeKeys()
+                writeSettings()
+            } catch (e: ChatException) {
+                mine { it.copy(vaultBusy = false, vaultNote = e.message) }
+            }
+        }
+    }
+
+    /** Forgets the token and the sign-in made with it. The token itself can only be ended in the password manager. */
+    @Synchronized
+    fun disconnectVault() {
+        connecting?.cancel()
+        keys.remove(VAULT_KEY)
+        engine.forgetKeys()
+        mutable.update { it.copy(settings = it.settings.copy(vault = null), vaultBusy = false, vaultNote = null) }
+        scope.launch { passwords?.close(); writeKeys(); writeSettings() }
+    }
+
     // The browser
 
     private inner class Browsers : BrowserPlaces {
@@ -2836,6 +2882,8 @@ class SwarmController(
         // Without this it would lose what it hasn't saved yet.
         pcBrowser?.close()
         host.stop()
+        connecting?.cancelAndJoin()
+        passwords?.close()
         docker?.forget(all = true)
         // Anything queued before this has had its turn once the last write is done.
         unsaved.toTypedArray().forEach { save(it) }
@@ -2907,6 +2955,8 @@ class SwarmController(
 
         /** Where this device keeps its own secret, among the API keys. */
         private const val DEVICE_KEY = "#device"
+        /** And the access token for the password manager. */
+        private const val VAULT_KEY = "#vault"
         /** After a tool server's id: what signing in to it gave. */
         const val SIGN_IN = "#sign-in"
         private const val STRANGER = "That device doesn't know this one. Link them again."

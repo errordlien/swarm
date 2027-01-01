@@ -1,6 +1,7 @@
 package app.swarm.server
 
 import app.swarm.core.Outbound
+import app.swarm.core.ProtonPass
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +25,7 @@ class Server(private val config: Config) {
         config.data.mkdirs()
         // Two of these saving the same things would undo each other's work.
         lock = RandomAccessFile(java.io.File(config.data, "lock"), "rw").let { file -> file.channel.tryLock() ?: error("Another copy of this is already running on the same folder.") }
+        ProtonPass.clearOld()
         val rules = Rules(config)
         Outbound.refuse = rules::refuse
         Outbound.shortcut = rules::shortcut

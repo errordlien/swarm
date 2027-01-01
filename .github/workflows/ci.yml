@@ -37,6 +37,7 @@ jobs:
       - name: Tests, lint and APKs
         env:
           SWARM_TEST_FOLDERS: /tmp/folders
+          SWARM_PROTON_PASS: 1  # downloads Proton's tool and checks its commands
           LC_ALL: C.UTF-8
         run: ./gradlew :core:test :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace -Pswarm.version=0.0.1-ci.${{ github.run_number }} -Pswarm.versionCode=${{ github.run_number }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -83,6 +84,7 @@ jobs:
       - name: Tests and installer
         shell: bash
         env:
+          SWARM_PROTON_PASS: 1
           SWARM_CRYPTO_DIR: ${{ github.workspace }}/crypto
         run: |
           # Not side by side: building the installer starves the tests that time things.

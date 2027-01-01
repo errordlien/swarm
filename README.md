@@ -94,6 +94,7 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
   At work it can also read shared mailboxes: name each one in its settings.
+- **Passwords and keys** can stay in Proton Pass. See [Passwords](#passwords).
 - **Web pages** can be read. Swarm asks when an address could carry something out
   of the chat.
 - **A browser** for sites that have to be used: the model opens pages, clicks and
@@ -195,7 +196,8 @@ that work at that moment are offered:
 phone or PC. **Step in** makes the model wait while you use it, and **Stop the AI**
 ends the reply.
 
-- You fill in passwords, codes and card details yourself. The model is told that
+- You fill in passwords, codes and card details yourself, or have Swarm take the
+  sign-in from Proton Pass ([Passwords](#passwords)). The model is told that
   such a field is there, never what's in it, and Swarm won't type into one.
   It tells them by how the page marks and names them, in English.
 - Opening pages, following links, reading and searching go ahead by
@@ -208,6 +210,33 @@ ends the reply.
   sign-in frames, aren't shown to the model. It hands those over to you.
 - Some sites turn away browsers that are run by a program. Google's sign-in may be one.
 - Watches and the assistant on a server don't use it, as nobody would be there to step in.
+
+## Passwords
+
+Swarm can use what's in [Proton Pass](https://proton.me/pass) without showing it to the AI
+model. You need a paid Proton plan. In Proton Pass on the web, make an
+[access token](https://proton.me/support/pass-access-tokens) for an AI agent, give it a
+vault with only what Swarm needs, and paste it under **Settings > Tools > Passwords** on
+your PC, or under **Connections** on your server's Swarm page. Use one token for each. You can end a
+token in Proton Pass at any time, and its log there shows what Swarm opened and why.
+
+- **Commands** on your PC can be handed a key as an environment variable. Swarm asks
+  first, and shows the command and what it's handed.
+- **Services** (MCP) can use a key that stays in Proton Pass: write
+  `pass://Vault/Item/password` where the key goes.
+- **Websites** in Swarm's browser can be signed in to. Swarm fills in the login itself, only on
+  the site it's saved for, and asks first for each login and site.
+
+The model can look up what entries are called, their sites and usernames. Swarm takes the secrets it used
+out of everything a model reads and everything a chat keeps, also when a program prints them or
+writes them to a file. That catches accidents. It can't stop a command that's out to
+give a secret away, since a command can send it anywhere or write it in some other way, so read
+what you allow.
+
+The token is encrypted like your other keys and isn't synced. Swarm downloads Proton's
+own command-line tool from proton.me for this and checks it against the fingerprint Proton
+publishes. That tool doesn't run on a phone, but chats that run on your PC can use it from there,
+if you let your phone work in that PC's folders.
 
 ### When Swarm asks
 

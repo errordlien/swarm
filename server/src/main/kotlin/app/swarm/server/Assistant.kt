@@ -11,6 +11,7 @@ import app.swarm.core.Conversation
 import app.swarm.core.Door
 import app.swarm.core.Message
 import app.swarm.core.MessageState
+import app.swarm.core.PasswordManager
 import app.swarm.core.PdfBox
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
@@ -110,6 +111,8 @@ class Assistant(
     private val moved: (String?) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     asksRoom: Boolean = true,
+    /** Their own sign-in to it, though the tool is shared. */
+    passwords: PasswordManager? = null,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val saved = sealed.file("person")
@@ -129,7 +132,7 @@ class Assistant(
     val doors = Doors(returnTo)
     val swarm = SwarmController(
         ChatStore(folder, sealed::file), sealed.file("keys"), scope, now = now, usualName = "My server",
-        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom,
+        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom, passwords = passwords,
     )
 
     val zone: ZoneId get() = person.value.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: usualZone

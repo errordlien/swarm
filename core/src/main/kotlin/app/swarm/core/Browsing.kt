@@ -191,6 +191,7 @@ internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace,
             "Opens a page in a real browser on ${place.name}, which the person can watch and take over. Use it when a site has to be used: clicking, filling in forms, or pages that need a sign-in. Just to read a public page, read_web_page is quicker. Returns the page as text, where things you can use have a number, like [3] button \"Save\".",
             schema(Triple("url", "string", "Full address, or \"back\" for the page before")), asks = true,
             doubt = { args, outside -> if (isBack(args)) null else address(args)?.let { url -> Pages.doubt(url, pages, outside).also { if (it != null) asked += url } } },
+            // Where it goes, and not the page it's on, or a yes to clicking there would do for any address.
             covers = { args -> "open ${address(args)?.host ?: "nothing"}" },
         ) { args ->
             if (isBack(args)) return@tool told { browsing.back(chat) }

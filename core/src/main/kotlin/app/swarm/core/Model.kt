@@ -432,6 +432,8 @@ data class Settings(
     /** Whether code may run in Docker on this computer, for linked devices too, and the image that was tried out for it. Only for this device. */
     val dockerCode: Boolean = false,
     val dockerTried: String? = null,
+    /** Whether a password manager is connected on this device, and how many entries it showed. Its token is with the API keys, and isn't synced either. */
+    val vault: Int? = null,
     /** Where the AI's browser runs: a [BrowserPlace], or [BrowserPlace.OFF]. Null until the person picks. Only for this device. */
     val browser: String? = null,
     /** Makes pictures, for any chat model. Every picture costs something, so the person picks it, on each device. Null until they do: see [pictureModel]. */

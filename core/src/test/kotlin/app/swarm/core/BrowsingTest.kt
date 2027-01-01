@@ -48,7 +48,7 @@ class BrowsingTest {
         assumeTrue("No browser here", places.any { it.isFile })
         sites.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = MockResponse(headers = headersOf("Content-Type", "text/html"), body = """<!doctype html><title>Shop</title><style>body{margin:0}</style>
-                <button style="position:absolute;left:0;top:0;width:200px;height:100px" onclick="o.textContent='Saved '+n.value">Save</button><div style="padding-top:120px"><label>Name <input id=n></label><label>Password <input id=p type=password></label><p id=o></p><button>Delete all</button></div>""")
+                <button style="position:absolute;left:0;top:0;width:200px;height:100px" onclick="o.textContent='Saved '+n.value">Save</button><div style="padding-top:120px"><label>Name <input id=n></label><label>Password <input id=p type=password></label><p id=o></p><button>Delete all</button><button onclick="o.textContent='It is '+p.value">Show</button></div>""")
         }
         sites.start(InetAddress.getByName("127.0.0.1"), 0)
         model.dispatcher = object : Dispatcher() {
@@ -69,9 +69,9 @@ class BrowsingTest {
 
     private fun browser(name: String) = PcBrowser.find(File(folder.newFolder("$name browser"), "p"), places, listOf("--headless=new", "--host-resolver-rules=MAP *.test 127.0.0.1:${sites.port}", "--no-proxy-server") + if (System.getenv("SWARM_BROWSER") != null) listOf("--no-sandbox") else emptyList())
 
-    private inner class Node(name: String, browser: PcBrowser?, helper: (suspend () -> Helper?)? = null) {
+    private inner class Node(name: String, browser: PcBrowser?, helper: (suspend () -> Helper?)? = null, passwords: PasswordManager? = null) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val swarm = SwarmController(ChatStore(folder.newFolder(name)), object : SecretStore { var text: String? = null; override fun read() = text; override fun write(text: String) { this.text = text } }, scope, asksRoom = false, usualName = name, network = Network(::presetMinimal, relayed = false), pcBrowser = browser, browses = true, helper = helper)
+        val swarm = SwarmController(ChatStore(folder.newFolder(name)), object : SecretStore { var text: String? = null; override fun read() = text; override fun write(text: String) { this.text = text } }, scope, asksRoom = false, usualName = name, network = Network(::presetMinimal, relayed = false), pcBrowser = browser, browses = true, helper = helper, passwords = passwords)
         init { made += this; runBlocking { until { it.loaded }; swarm.saveProvider(Provider(id = "p", name = "Cloud", baseUrl = model.url("/v1").toString()), "k"); swarm.pickModel(ModelRef("p", "m1")); swarm.goSolo(true) } }
         suspend fun until(test: (SwarmState) -> Boolean): SwarmState = withTimeout(40_000) { swarm.state.first(test) }
         /** The next question, for the person to answer. */
@@ -121,6 +121,56 @@ class BrowsingTest {
         pc.settled()
         assertFalse(heard.last().list("tools").any { OPEN in "$it" })
         pc.swarm.emptyBrowser(HERE)
+    }
+
+    /** One login, saved for [site]. */
+    private class Passwords(val site: String) : PasswordManager {
+        private val item = VaultItem("0123456789", "The shop", "For Swarm", true, "ada", listOf(site))
+        override val name = "Proton Pass"
+        override val scheme = "pass://"
+        override suspend fun check(token: String, say: (String) -> Unit) = 1
+        override suspend fun items(token: String, fresh: Boolean) = listOf(item)
+        override suspend fun login(token: String, item: VaultItem, why: String) = OpenLogin(item.title, "ada", SECRET, listOf(site), false)
+        override suspend fun code(token: String, item: VaultItem, why: String): String? = null
+        override suspend fun field(token: String, item: VaultItem, field: String, why: String) = SECRET
+        override suspend fun read(token: String, address: String, why: String) = SECRET
+        override suspend fun close() = Unit
+    }
+
+    @Test fun `signs in with a saved login, which the model never sees`() = runBlocking {
+        val site = "http://127.0.0.1:${sites.port}"
+        val pc = Node("pc", browser("pc"), passwords = Passwords(site))
+        pc.swarm.connectVault("pst_abcdefgh12345::KEYkey12345=")
+        pc.until { it.settings.vault == 1 }
+        var first = ""
+        fun fill() = FILL_LOGIN to args("login" to "0123456789", "username" to ref(first, "Name"), "password" to ref(first, "Password"))
+        script += { _ -> OPEN to args("url" to "$site/") }
+        script += { page -> first = page; Vault.FIND to args("search" to "shop") }
+        script += { _ -> fill() }
+        script += { _ -> CLICK to args("ref" to ref(first, "Save")) }
+        script += { _ -> CLICK to args("ref" to ref(first, "Show")) }
+        script += { _ -> LOOK to args() }
+        // The same page, but not where the login belongs.
+        script += { _ -> OPEN to args("url" to "http://shop.test/") }
+        script += { page -> first = page; fill() }
+        pc.swarm.send("Sign in")
+        pc.answer(Answer.ONCE)
+        val filling = pc.answer(Answer.ALWAYS)
+        assertEquals(FILL_LOGIN to "The shop", filling.name to filling.about)
+        assertTrue("${filling.why}", "filled in at $site." in filling.why!!)
+        // Signing in is one yes, and pressing the button another.
+        assertEquals(CLICK, pc.answer(Answer.ALWAYS).name)
+        assertEquals(OPEN, pc.answer(Answer.ONCE).name)
+        val elsewhere = pc.answer(Answer.ONCE)
+        assertTrue("${elsewhere.why}", "filled in at http://shop.test." in elsewhere.why!!)
+        val calls = pc.settled().steps.map { it.calls.single() }
+        val said = calls.map { it.result!! }
+        assertEquals("Filled in the username and password at $site.", said[2])
+        assertTrue(said[3], "Saved ada" in said[3])
+        assertTrue(said[4], "It is ${Veil.MARK}" in said[4])
+        assertTrue(said[5], "took no picture" in said[5])
+        assertTrue(said[7], calls[7].state == CallState.FAILED && "is saved for" in said[7])
+        assertFalse(heard.any { SECRET in "$it" } || SECRET in "$said")
     }
 
     @Test fun `a phone uses the browser on a linked PC, and shows it`() = runBlocking {
@@ -217,4 +267,6 @@ class BrowsingTest {
         assertEquals("no", doubt("link", "How to delete your account and what happens to what you posted in it"))
         assertEquals("no", doubt("link", "Order history")); assertEquals("always", doubt("link", "Unsubscribe")); assertEquals("no", doubt("button", "Account", folds = true)); assertEquals("always", doubt("StaticText", "Delete"))
     }
+
+    private companion object { const val SECRET = "correct-horse-9" }
 }
