@@ -344,6 +344,8 @@ class SettingsSyncTest {
         phone.signIn(); phone.unlock()
         eventually("listed", within = 40_000) { stored["ada ${SettingsSync.SWARM}"] != null && phone.settings.known.size == 1 }
         // The server loses what's there, so it wants to write it again.
+        // Not while it's still busy with what it just wrote, or it can put that back straight away.
+        withTimeoutOrNull(40_000) { do { val now = reads.get(); kotlinx.coroutines.delay(7_000) } while (reads.get() != now) }
         val before = reads.get()
         store(SettingsSync.SWARM, HiveSection.EMPTY)
         eventually("noticed", within = 40_000) { reads.get() > before }
@@ -408,7 +410,7 @@ class SettingsSyncTest {
         phone.signIn(); phone.unlock()
         phone.until("all") { it.settings.providers.size == 2 && it.settings.instructions == "One." }
 
-        // Moved to localhost on one: the other keeps its own.
+        // Moved to localhost on one: the other knows that it's only there now.
         pc.swarm.saveProvider(Provider("prov-3", "Other", "$base/v1"), null)
         // The settings key is stored again for a new recovery key.
         store(SettingsSync.KEY_TYPE, JsonObject(stored["ada ${SettingsSync.KEY_TYPE}"]!! + ("again" to JsonPrimitive(1))))
@@ -418,8 +420,8 @@ class SettingsSyncTest {
         phone.unlock()
         pc.unlock()
         pc.until("both changes") { s -> s.settings.instructions == "Two." && s.settings.providers.map { it.id } == listOf("prov-3") }
-        assertEquals(listOf(away), phone.settings.providers.map { it.baseUrl })
-        assertEquals("$base/v1", pc.settings.providers.single().baseUrl)
+        listOf(pc, phone).forEach { d -> d.until("moved") { s -> s.settings.providers.singleOrNull()?.let { it.baseUrl == "$base/v1" && it.on == listOf(pc.settings.me) } == true } }
+        assertEquals(1 to 0, pc.settings.near.size to phone.settings.near.size)
 
         // Signed out by the server in the middle of a change.
         dead = true
