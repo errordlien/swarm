@@ -148,7 +148,7 @@ internal class BrowserTab(
             return action()
         } finally {
             acting = false
-            if (cdp.open) scope.launch { runCatching { hands(off = false) } }
+            if (cdp.open) scope.launch { if (!acting) runCatching { hands(off = false) } }
         }
     }
 
@@ -339,7 +339,7 @@ internal class BrowserTab(
     suspend fun look(): Look = act {
         refresh()
         val shown = secrets.toList() + facts.filter { (node, field) -> field.secret(view!!.spots.firstOrNull { it.node == node }?.name.orEmpty()) }.keys
-        val plain = shown.distinct().any { node -> try { inPage(mainFrame, "function() { return String(this.type !== 'password' && !!this.value) }", node) == "true" } catch (_: CdpException) { false } }
+        val plain = shown.distinct().any { node -> try { inPage(view!!.spots.firstOrNull { it.node == node }?.frame ?: mainFrame, "function() { return String(this.type !== 'password' && !!this.value) }", node) == "true" } catch (_: CdpException) { false } }
         if (plain || (touched && foreign > 0)) throw ChatException("There may be private details of the person's in view, so Swarm took no picture. browser_read still works, and leaves those out.")
         val picture = call("Page.captureScreenshot", "format" to "jpeg", "quality" to 70, "optimizeForSpeed" to true).text("data") ?: throw ChatException("The page couldn't be pictured.")
         Look("page.jpg", "image/jpeg", Base64.getDecoder().decode(picture))

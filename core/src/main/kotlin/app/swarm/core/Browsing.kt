@@ -39,7 +39,12 @@ internal interface BrowserPlaces {
 
 /** The browsers that chats here use. Each chat has a tab of its own. */
 internal class Browsing(private val scope: CoroutineScope, private val places: BrowserPlaces) {
-    private class Live(val cdp: Cdp) { @Volatile var used = System.nanoTime(); @Volatile var users = 0 }
+    private class Live(val cdp: Cdp) {
+        @Volatile var used = System.nanoTime()
+        @Volatile var users = 0
+        /** The tab that was last brought to the front. */
+        @Volatile var front: String? = null
+    }
     /** A chat's tabs. Going back from one that a page opened leads to the one before. */
     private class Mine(val place: String) { val tabs = ArrayDeque<BrowserTab>(); val turn = Mutex() }
 
@@ -102,7 +107,11 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
                 mine.tabs.clear()
                 mine.tabs += tab
             }
-            val said = work(tab)
+            // In a window, a tab behind another one isn't drawn, and clicks on it can wait for good.
+            val now = live[mine.place]
+            if (now != null && now.front != tab.target) { now.front = tab.target; runCatching { cdp.call("Target.activateTarget", "targetId" to tab.target) } }
+            // If it went wrong, the person may have put another one in front.
+            val said = try { work(tab) } catch (e: ChatException) { now?.front = null; throw e }
             val next = tab.followed() ?: return@using said
             val new = attach(mine.place, cdp, next).also { it.allowed += tab.allowed }
             mine.tabs += new
@@ -243,6 +252,7 @@ internal object Clicks {
         """^(search|find|go|next|previous|prev|back|close|dismiss|menu|main menu|open menu|navigation|more|see more|see all|view all|view|show|show more|show less|show all|read more|load more|less|expand|collapse|filters?|sort|sort by.*|order by.*|details|options|play|pause|mute|help|home|top|back to top|refresh|reload|zoom in|zoom out|got it|ok|no thanks|not now|skip|maybe later|print|copy|copy link|""" +
             """(accept|reject|allow|decline|deny|agree to)?( all| only| the)?( necessary| essential| optional)?( only)? ?cookies?.*|(accept|reject|decline) all|manage cookies.*|search .*|show .*|view .*|open .*menu.*|toggle .*|close .*|next .*|previous .*|page \d+|\d+)$""",
     )
+    private val COOKIES = Regex("(accept|reject|allow|decline|deny|agree to)?( all| only| the)?( necessary| essential| optional)?( only)? ?cookies?|(accept|reject|decline) all")
     private val GRAVE = Regex(
         """\b(buy|pay|payment|purchase|(place|complete|submit|confirm|send)( \w+)? order|order now|check ?out|subscribe|unsubscribe|donate|bid|book|reserve|confirm|send|post|publish|submit|reply|comment|tweet|delete|remove|erase|discard|destroy|deactivate|""" +
             """close( \w+)? account|cancel \w+.*|transfer|withdraw|deposit|approve|accept|agree|sign here|authori[sz]e|allow|grant|install|merge|deploy|reset|revoke|invite|apply|vote|enrol?l|register|create account|sign up|lodge|terminate|refund|finish|log ?out|sign ?out|empty|restore|overwrite)\b""",
@@ -254,10 +264,11 @@ internal object Clicks {
         val name = spot.name.lowercase().replace(Regex("[^\\p{L}\\p{N} ]+"), " ").replace(Regex("\\s+"), " ").trim()
         if (spot.role == "link") return if (name.length < 60 && GRAVE_LINK.containsMatchIn(name)) Doubt(HARD, once = true) else null
         if (spot.role in LOOKS || spot.role == "StaticText" && !GRAVE.containsMatchIn(name)) return null
-        if (FREE.matches(name)) return null
+        val grave = GRAVE.containsMatchIn(name)
+        if (FREE.matches(name) && (!grave || COOKIES.matches(name))) return null
         // A menu only opens. What's in it is asked about by itself.
         if (spot.folds && !submits) return null
-        if (GRAVE.containsMatchIn(name)) return Doubt(HARD, once = true)
+        if (grave) return Doubt(HARD, once = true)
         return onSite(if (name.isEmpty()) "The page doesn't say what this does." else null)
     }
 
