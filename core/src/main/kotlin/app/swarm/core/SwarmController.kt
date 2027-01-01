@@ -2214,7 +2214,7 @@ class SwarmController(
             if (use.isNullOrEmpty()) keys.remove(provider.id) else keys[provider.id] = use
             mutable.update { s ->
                 val known = s.settings.providers.any { it.id == provider.id }
-                val providers = if (known) s.settings.providers.map { if (it.id == provider.id) provider else it } else s.settings.providers + provider
+                val providers = if (known) s.settings.providers.map { if (it.id == provider.id) provider.marked(it, now()) else it } else s.settings.providers + provider.marked(null, now())
                 val model = s.settings.model ?: models.singleOrNull()?.let { ModelRef(provider.id, it) }
                 s.copy(settings = s.settings.copy(providers = providers, model = model, models = s.settings.models + (provider.id to models)), withKey = keys.keys.toSet())
             }
@@ -2285,9 +2285,7 @@ class SwarmController(
             val set = s.settings
             val from = set.providers.firstOrNull { it.id == id } ?: return@update s
             val kept = set.providers.firstOrNull { it.id == into && it.id != id && it.baseUrl == from.baseUrl } ?: return@update s
-            val one = kept.copy(
-                // Anywhere, if one of them was.
-                on = if (kept.local && from.local) (kept.on!! + from.on!!).distinct().sorted() else if (kept.local) from.on else kept.on,
+            val one = kept.withPlaces(from).let { if (kept.local != from.local) it.copy(on = emptyList()) else it }.copy(
                 was = (kept.was + from.was + from.id).distinct().sorted(),
             )
             val hidden = listOfNotNull(set.hiddenModels[into], set.hiddenModels[id]).reduceOrNull { a, b -> if (!a.all && !b.all) HiddenModels(names = a.names + b.names) else a }
@@ -2314,10 +2312,20 @@ class SwarmController(
     private fun tidyProviders() = account.whole {
         // What's left of another account stays as it was, or it would count as new in this one.
         fun Settings.ours() = providers.filter { SettingsSync.PROVIDER + it.id !in apart }
-        mutable.update { s ->
-            val me = s.settings.me
-            val lone = s.settings.ours().filter { it.onlyHere }.map { it.id }
-            if (me == null || lone.isEmpty()) s else s.copy(settings = s.settings.copy(providers = s.settings.providers.map { if (it.id in lone) it.copy(on = listOf(me)) else it }))
+        val me = state.value.settings.me
+        if (me != null) state.value.settings.ours().filter { it.onlyHere }.forEach { lone ->
+            // Moved to localhost on this device only. The others have it at another address, under the same id.
+            val name = SettingsSync.PROVIDER + lone.id
+            val both = state.value.settings.run { listOfNotNull(hive, paused) }.any { copy -> copy.sections.values.any { name in HiveSection.entries(it) } }
+            val id = if (both) newId() else lone.id
+            if (both) {
+                Synced().renameProvider(lone.id, id)
+                // So that theirs comes here too.
+                fun HiveCopy.forget() = copy(seen = seen - name)
+                mutable.update { it.copy(settings = it.settings.copy(hive = it.settings.hive?.forget(), paused = it.settings.paused?.forget())) }
+                scope.launch { saveKeys() }
+            }
+            mutable.update { s -> s.copy(settings = s.settings.copy(providers = s.settings.providers.map { if (it.id == id) it.copy(on = listOf(me)).marked(null, now()) else it })) }
         }
         // While they can't be read, two keys can't be told apart. One that can't say whose it is yet would lose whose the other is.
         if (!keysUnreadable) state.value.settings.ours().filter { !it.onlyHere }.groupBy { it.baseUrl to keys[it.id] }.values.forEach { same ->

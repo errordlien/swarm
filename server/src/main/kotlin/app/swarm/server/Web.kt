@@ -336,7 +336,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 val url = normaliseBaseUrl(need("url")) ?: throw ChatException("That address isn't valid. It should look like https://api.openai.com/v1.")
                 safely(url)
                 val before = swarm.state.value.settings.providers.firstOrNull { it.id == b.text("id") }
-                swarm.saveProvider((before ?: Provider(newId(), "", "")).copy(name = need("name").take(60), baseUrl = url), b.text("key"), b.flag("unlisted") == true)
+                swarm.saveProvider((before ?: Provider(newId(), "", "")).copy(name = need("name").take(60), baseUrl = url, on = before?.takeIf { it.baseUrl == url }?.on), b.text("key"), b.flag("unlisted") == true)
             }
             "provider/refresh" -> swarm.state.value.settings.near.firstOrNull { it.id == b.text("id") }?.let { swarm.refreshModels(it) }
             "provider/hide" -> b.text("model").let { model -> if (model == null) swarm.hideModels(need("id"), on()) else swarm.hideModel(need("id"), model.take(200), on()) }

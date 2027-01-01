@@ -39,7 +39,7 @@ val SwarmState.modelGroups: List<ModelGroup> get() {
 }
 
 /** What this device can run, as it tells the others. */
-internal val Settings.offers: List<Offer> get() = near.map { Offer(it.id, it.name, models[it.id].orEmpty(), it.home) }
+internal val Settings.offers: List<Offer> get() = near.map { Offer(it.id, it.name, models[it.id].orEmpty(), it.home, isThisDevice(it.baseUrl)) }
 
 /** Where to run a model that's in [places]: on [wanted] if it's there, or else on this device, or one that answers. */
 fun SwarmState.placeFor(places: List<String?>, wanted: String?): String? = when {
@@ -67,8 +67,10 @@ internal fun SwarmState.automatic(ref: ModelRef): ModelRef? {
     val (group, was) = groupOf(ref) ?: return null
     // An older Swarm doesn't say, and then it's taken to be at home.
     val cloud = was.home == false
+    // Each machine's localhost is its own, though they may share a place in the list.
+    val stays = was.own && group.offers[ref.device] === was
     val places = group.offers.filter { (device, offer) ->
-        (device == ref.device && offer === was) || if (same(offer.providerId, was.providerId)) cloud || ref.model in offer.models
+        if (stays) offer === was else (device == ref.device && offer === was) || if (same(offer.providerId, was.providerId)) cloud || ref.model in offer.models
         // Set up by hand on both, so only the name says that they're the same.
         else cloud && offer.home == false && ref.model in offer.models
     }

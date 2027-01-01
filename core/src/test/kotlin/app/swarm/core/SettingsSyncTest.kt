@@ -647,4 +647,33 @@ class SettingsSyncTest {
         assertEquals(ModelRef("cccc", "m1"), pc.settings.model)
         assertEquals(setOf("x", "y"), pc.settings.hiddenModels.getValue("cccc").names)
     }
+
+    @Test fun `moving to localhost on one device before they were shared leaves the others' address alone`() = runBlocking {
+        recoverable()
+        val phone = Device("phone", Settings(listOf(Provider("aaaa", "AI", away))), links = true)
+        phone.signIn(); phone.unlock()
+        eventually("stored") { entry("provider/aaaa") != null }
+        val pc = Device("pc", links = true)
+        pc.signIn(); pc.unlock()
+        pc.until("there") { it.settings.providers.isNotEmpty() && it.settings.me != null }
+        // As the last version left it.
+        pc.close()
+        val local = "http://localhost:${server.port}/v1"
+        pc.store.saveSettings(pc.settings.let { s -> s.copy(providers = listOf(Provider("aaaa", "AI", local)), hive = s.hive!!.copy(seen = s.hive.seen + ("provider/aaaa" to s.hive.seen.getValue("provider/aaaa").copy(print = null)))) })
+        val again = pc.open()
+        listOf(again, phone.swarm).forEach { d ->
+            assertNotNull("both: ${d.state.value.settings.providers}", withTimeoutOrNull(15_000) { d.state.first { s -> s.settings.providers.map { it.baseUrl }.toSet() == setOf(local, away) } })
+            assertEquals(away, d.state.value.settings.providers.first { it.id == "aaaa" }.baseUrl)
+        }
+    }
+
+    @Test fun `keeps every id a provider has had when it joins an account`() = runBlocking {
+        recoverable()
+        val pc = Device("pc", Settings(listOf(Provider("xxxx", "AI", away))))
+        pc.signIn(); pc.unlock()
+        eventually("stored") { entry("provider/xxxx") != null }
+        val phone = Device("phone", Settings(listOf(Provider("aaaa", "AI", away), Provider("bbbb", "AI", away))))
+        phone.signIn(); phone.unlock()
+        listOf(phone, pc).forEach { d -> d.until("one with all its ids") { it.settings.providers.singleOrNull()?.let { p -> p.id == "xxxx" && p.was == listOf("aaaa", "bbbb") } == true } }
+    }
 }

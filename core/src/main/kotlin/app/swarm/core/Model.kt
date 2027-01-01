@@ -17,7 +17,28 @@ data class Provider(
     val on: List<String>? = null,
     /** Ids of others that turned out to be this same one. Chats may still name them. */
     val was: List<String> = emptyList(),
+    /** When each device was last added to [on], or as a minus, taken out. So two devices that change it at once don't undo each other. */
+    val onAt: Map<String, Long> = emptyMap(),
 ) {
+    /** This with what changed about [on] since [before] marked as done [now]. */
+    internal fun marked(before: Provider?, now: Long): Provider {
+        val old = before?.takeIf { it.baseUrl == baseUrl }
+        val marks = old?.onAt.orEmpty() + onAt
+        fun later(id: String) = maxOf(now, kotlin.math.abs(marks[id] ?: 0) + 1)
+        val had = old?.on.orEmpty()
+        return copy(onAt = marks + (on.orEmpty() - had.toSet()).associateWith(::later) + (if (local) had - on!!.toSet() else emptyList()).associateWith { -later(it) })
+    }
+
+    /** What two devices say about one that's local for both, with the last word on each device. */
+    internal fun withPlaces(other: Provider): Provider {
+        if (!local || !other.local) return this
+        fun Provider.mark(id: String) = onAt[id] ?: if (id in on!!) 1 else 0
+        val marks = (on!! + other.on!! + onAt.keys + other.onAt.keys).toSortedSet().associateWith { id -> maxOf(mark(id), other.mark(id), compareBy({ kotlin.math.abs(it) }, { it })) }.filterValues { it != 0L }
+        // Never nowhere, as that would mean anywhere.
+        val places = marks.filterValues { it > 0 }.keys.toList().ifEmpty { on }
+        return copy(on = places, onAt = marks)
+    }
+
     val local: Boolean get() = !on.isNullOrEmpty()
 
     /** At localhost, without saying whose. It means nothing on any other device. */

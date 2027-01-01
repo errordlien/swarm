@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlin.random.Random
@@ -436,6 +437,7 @@ internal class SettingsSync(
             put(PROVIDER + p.id, buildJsonObject {
                 put("name", p.name); put("url", p.baseUrl); secrets[p.id]?.let { put("key", it) }
                 p.on?.let { put("on", JsonArray(it.map(::JsonPrimitive))) }
+                if (p.onAt.isNotEmpty()) putJsonObject("onAt") { p.onAt.toSortedMap().forEach { (device, at) -> put(device, at) } }
                 if (p.was.isNotEmpty()) put("was", JsonArray(p.was.map(::JsonPrimitive)))
             })
         }
@@ -565,12 +567,13 @@ internal class SettingsSync(
             marks[name] = mark(entry)
             if (!isOnlyHere(mutable.value.settings, name)) news[name] = read.value
         }
-        val used = use(news, matching = key != null && !before.sealed)
+        val added = HashSet<String>()
+        val used = use(news, matching = key != null && !before.sealed, added)
         val settings = mutable.value.settings
         val here = mine(settings).mapValues { fingerprint(it.value) }
         edit { copy ->
             val seen = copy.seen.toMutableMap()
-            for ((name, mark) in marks) if (name in used || name !in news) seen[name] = Seen(here[name], mark)
+            for ((name, mark) in marks) if (name in used || name !in news) seen[name] = Seen(if (name in added) "" else here[name], mark)
             // The first time, whatever's here and not there gets added next, except what's from another account's days.
             for ((name, print) in here) if (name !in seen && settings.apart[name] == print && (if (isSealed(name)) key != null else true)) seen[name] = Seen(print, "")
             copy.copy(sections = joined, seen = seen, plain = true, sealed = copy.sealed || key != null)
@@ -581,8 +584,8 @@ internal class SettingsSync(
         return copy?.sections
     }
 
-    /** Changes the settings here. Gives the names of those it could use. */
-    private fun use(news: Map<String, JsonElement?>, matching: Boolean): Set<String> {
+    /** Changes the settings here. Gives the names of those it could use, and puts those that this device still knew more about in [added]. */
+    private fun use(news: Map<String, JsonElement?>, matching: Boolean, added: MutableSet<String>): Set<String> {
         val used = HashSet<String>()
         val providers = ArrayList<Provider>()
         val servers = ArrayList<ToolServer>()
@@ -628,14 +631,23 @@ internal class SettingsSync(
                 name.startsWith(PROVIDER) -> {
                     fun ids(name: String) = (value[name] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     val here = now.providers.firstOrNull { it.id == id && it.baseUrl == value.text("url") }
+                    val at = (value["onAt"] as? JsonObject).orEmpty().mapNotNull { (device, at) -> (at as? JsonPrimitive)?.longOrNull?.let { device to it } }.toMap()
                     // An older Swarm changed something about it, and left these out.
-                    val new = Provider(id, value.text("name").orEmpty().trim().take(200), value.text("url").orEmpty(), ids("on") ?: here?.on, ids("was") ?: here?.was.orEmpty())
+                    var new = Provider(id, value.text("name").orEmpty().trim().take(200), value.text("url").orEmpty(), ids("on") ?: here?.on, ids("was").orEmpty(), at)
+                    val said = new
                     if (new.name.isEmpty() || normaliseBaseUrl(new.baseUrl) != new.baseUrl || new.onlyHere) false else {
                         val key = value.text("key")
                         // Added on both before either synced.
-                        if (matching && !new.local && now.providers.none { it.id == id }) now.providers.firstOrNull { !it.local && it.baseUrl == new.baseUrl && PROVIDER + it.id !in news && (secrets[it.id] ?: key) == key }?.let { host.renameProvider(it.id, id) }
+                        if (matching && !new.local && now.providers.none { it.id == id }) now.providers.firstOrNull { !it.local && it.baseUrl == new.baseUrl && PROVIDER + it.id !in news && (secrets[it.id] ?: key) == key }?.let { mine ->
+                            host.renameProvider(mine.id, id)
+                            new = new.copy(was = new.was + mine.was + mine.id)
+                        }
                         val old = mutable.value.settings.providers.firstOrNull { it.id == id }
                         val same = old?.baseUrl == new.baseUrl && secrets[id] == key
+                        // Two devices may have added themselves at once, and only one of them got to say so.
+                        if (old != null && old.baseUrl == new.baseUrl) new = new.withPlaces(old)
+                        new = new.copy(was = (new.was + old?.was.orEmpty() - id).distinct().sorted())
+                        if (new.on?.toSet() != said.on?.toSet() || new.was.toSet() != said.was.toSet()) added += name
                         // Never the old key with the new address, or the other way round.
                         if (!same) secrets.remove(id)
                         set { copy(providers = if (old == null) this.providers + new else this.providers.map { if (it.id == id) new else it }) }

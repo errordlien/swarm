@@ -136,4 +136,24 @@ class ModelChoiceTest {
         assertEquals(true, most.settings.hides("lumo", "one that comes later"))
         assertEquals(HiddenModels(), HiddenModels().with("max", true).with("max", false))
     }
+
+    @Test fun `a chat stays on the machine whose localhost it used`() {
+        fun offer() = Offer("gpu", "Ollama", listOf("qwen"), home = true, own = true)
+        val laptop = SwarmState(settings = Settings(listOf(Provider("gpu", "Ollama", "http://localhost:11434/v1", on = listOf("game", "lap"))), me = "lap", models = mapOf("gpu" to listOf("qwen")), devices = listOf(Device("game", "GAME", "", listOf(offer())))))
+        val there = ModelRef("gpu", "qwen", "game")
+        assertEquals(there, laptop.usable(there))
+        assertEquals(there, laptop.copy(reached = mapOf("game" to false)).usable(there))
+        assertEquals(ModelRef("gpu", "qwen"), laptop.usable(ModelRef("gpu", "qwen")))
+    }
+
+    @Test fun `two devices that change where a provider is don't undo each other`() {
+        val first = Provider("a", "Ollama", "http://localhost:11434/v1", on = listOf("pc")).marked(null, 10)
+        val laptop = first.copy(on = listOf("pc", "lap")).marked(first, 20)
+        val desktop = first.copy(on = listOf("desk")).marked(first, 30)
+        assertEquals(listOf("desk", "lap"), desktop.withPlaces(laptop).on)
+        assertEquals(laptop.withPlaces(desktop), desktop.withPlaces(laptop))
+        // Ticked again later.
+        val again = desktop.copy(on = listOf("desk", "pc")).marked(desktop, 5)
+        assertEquals(listOf("desk", "lap", "pc"), again.withPlaces(laptop).on)
+    }
 }
