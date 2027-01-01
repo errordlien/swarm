@@ -212,7 +212,9 @@ internal fun codeTool(files: ChatFiles, about: String, languages: List<String>, 
 ) { args ->
     val code = args.text("code")?.takeIf { it.isNotBlank() } ?: return@Tool ToolResult("There was no code to run.", failed = true)
     val language = args.text("language")?.lowercase()?.let { ALIASES[it] ?: it } ?: "python"
-    val onWindows = args.text("system")?.lowercase() == "windows"
+    val system = args.text("system")?.trim()?.lowercase()
+    if (system !in setOf(null, "", "linux", "windows")) return@Tool ToolResult("\"system\" is linux or windows.", failed = true)
+    val onWindows = system == "windows"
     if (onWindows && !windows) return@Tool ToolResult("There's no Windows to run code on here. If the person has a Honeycomb, its admin can add a Windows sandbox there, under AI tools.", failed = true)
     if (onWindows && language != "powershell") return@Tool ToolResult("On Windows only powershell runs. Use Linux for $language.", failed = true)
     val sites = Sites.of(args) ?: return@Tool ToolResult("\"sites\" has to be exact names, like registry.terraform.io, or one of powershell, terraform, python, npm and github. No addresses with a path or a number, and no *.", failed = true)

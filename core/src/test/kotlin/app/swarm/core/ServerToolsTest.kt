@@ -184,6 +184,7 @@ class ServerToolsTest {
         val both = tools.codeTool(files, null, tools.offers(fresh = true))
         assertTrue("\"system\"" in both.schema.toString() && "ActiveDirectory" in both.description && "can't be tried here" !in both.description)
         assertTrue(both.run(args("code" to "1", "language" to "python", "system" to "windows")).failed)
+        assertTrue(both.run(args("code" to "1", "language" to "powershell", "system" to "Windows Server")).failed)
         answers["/api/sandbox/run"] = MockResponse(body = """{"exitCode":0,"output":"ok","files":[]}""")
         assertFalse(both.run(job).failed)
         val sent = parse(last().body!!.utf8()) as JsonObject
