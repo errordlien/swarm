@@ -178,14 +178,30 @@ internal interface SecretFields {
     suspend fun fillSecret(spot: String, value: String, origin: String)
     /** Whether whoever runs the server could look over its shoulder. */
     val onServer: Boolean
+    /** Which [BrowserPlace] it's in, for the person to look in on. */
+    val place: String? get() = null
 }
 
+/** The tab a chat has. Each step waits while the person uses it themselves. */
+internal class TabFields(private val browsing: Browsing, private val chat: String) : SecretFields {
+    override suspend fun originOf(spot: String): String {
+        var origin = ""
+        browsing.on(chat) { tab -> origin = tab.originOf(spot); "" }
+        return origin
+    }
+    override suspend fun fillSecret(spot: String, value: String, origin: String) { browsing.on(chat) { tab -> tab.fillSecret(spot, value, origin); "" } }
+    override val onServer get() = browsing.place(chat) == BrowserPlace.HONEYCOMB
+    override val place get() = browsing.place(chat)
+}
+
+internal const val FILL_LOGIN = "fill_login"
+
 /** Signs in on a page the browser has open, without the model seeing anything but that it worked. */
-internal fun fillLoginTool(vault: Vault, browser: () -> SecretFields): Tool {
+internal fun fillLoginTool(vault: Vault, browser: SecretFields): Tool {
     fun spots(args: JsonObject) = FIELDS.mapNotNull { name -> args.text(name)?.trim()?.ifEmpty { null }?.let { name to it } }
     /** Where all of them are, by what the browser says. */
     suspend fun place(args: JsonObject): HttpUrl {
-        val all = spots(args).map { browser().originOf(it.second) }.distinct()
+        val all = spots(args).map { browser.originOf(it.second) }.distinct()
         if (all.isEmpty()) throw ChatException("Say which fields to fill in.")
         return all.singleOrNull()?.toHttpUrlOrNull() ?: throw ChatException("Those fields aren't all on the same web page.")
     }
@@ -193,18 +209,19 @@ internal fun fillLoginTool(vault: Vault, browser: () -> SecretFields): Tool {
     val asked = ConcurrentHashMap<JsonObject, String>()
     fun origin(url: HttpUrl) = "${url.scheme}://${url.host}" + if (url.port == HttpUrl.defaultPort(url.scheme)) "" else ":${url.port}"
     return Tool(
-        "fill_login", "Fill in a login",
-        "Fills in a login from ${vault.name} on the page that's open in the browser. Give the login's id from ${Vault.FIND}, and the refs of the fields to fill. Swarm types the values itself and never shows them to you. It only works on the site the login was saved for. It doesn't press any button: do that yourself afterwards. Some sites ask for the username first, and the password or code on the next page, so call this again there.",
-        schema(Triple("login", "string", "The login's id"), Triple("username?", "string", "Ref of the field for the username or email"), Triple("password?", "string", "Ref of the field for the password"), Triple("code?", "string", "Ref of the field for the one-time code")),
+        FILL_LOGIN, "Fill in a login",
+        "Fills in a login from ${vault.name} on the page that's open in the browser. Give the login's id from ${Vault.FIND}, and the numbers of the fields to fill, private ones too. Use this to sign in when there's a login for the site, and $HAND_OVER only when there isn't or the site wants something else. Swarm types the values itself and never shows them to you. It only works on the site the login was saved for. It doesn't press any button: do that yourself afterwards. Some sites ask for the username first, and the password or code on the next page, so call this again there.",
+        schema(Triple("login", "string", "The login's id"), Triple("username?", "string", "The number in [ ] in front of the field for the username or email"), Triple("password?", "string", "The number in [ ] in front of the field for the password"), Triple("code?", "string", "The number in [ ] in front of the field for the one-time code")),
         doubt = { args, _ ->
             val item = vault.item(args.text("login").orEmpty())
             val site = origin(place(args))
             asked[args] = site
-            val why = "\"${visible(item.title).take(100)}\" from ${vault.name} would be filled in at $site." + if (browser().onServer) " This browser is on your server, so whoever runs that could see it." else ""
+            val why = "\"${visible(item.title).take(100)}\" from ${vault.name} would be filled in at $site." + if (browser.onServer) " This browser is on your server, so whoever runs that could see it." else ""
             Doubt(why, covers = listOf("${item.id} $site"), always = "Allow this login on this site in this chat")
         },
         // Without a page to go by, "always" stands for nothing else than this.
         covers = { "nothing" },
+        browser = { browser.place },
         about = { args -> vault.named(args.text("login").orEmpty())?.let { visible(it.title).take(100) } },
     ) { args ->
         val item = vault.item(args.text("login").orEmpty())
@@ -223,7 +240,7 @@ internal fun fillLoginTool(vault: Vault, browser: () -> SecretFields): Tool {
             } ?: return@Tool ToolResult("Nothing was filled in, because this login has no $name saved." + if (name == "code") " Ask the person for the code, or to type it in themselves." else "", failed = true)
             Triple(name, spot, value)
         }
-        values.forEach { (_, spot, value) -> browser().fillSecret(spot, value, site) }
+        values.forEach { (_, spot, value) -> browser.fillSecret(spot, value, site) }
         ToolResult("Filled in the ${values.joinToString(" and ") { it.first }} at $site.")
     }
 }

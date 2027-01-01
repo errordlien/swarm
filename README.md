@@ -173,6 +173,8 @@ token in Proton Pass at any time, and its log there shows what Swarm opened and 
   first, and shows the command and what it's handed.
 - **Services** (MCP) can use a key that stays in Proton Pass: write
   `pass://Vault/Item/password` where the key goes.
+- **Websites** in Swarm's browser can be signed in to. Swarm fills in the login itself, only on
+  the site it's saved for, and asks first for each login and site.
 
 The model can look up what entries are called, their sites and usernames. Swarm takes the secrets it used
 out of everything a model reads and everything a chat keeps, also when a program prints them or

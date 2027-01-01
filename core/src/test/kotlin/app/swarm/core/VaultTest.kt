@@ -184,7 +184,7 @@ esac
         val vault = Vault(ProtonPass(folder.newFolder(), program = tool()), { token })
         val id = vault.findTool().run(args("search" to "github.com")).text.let { assertFalse(it, secret in it); Regex("id (\\w+)").find(it)!!.groupValues[1] }
         val page = Page("https://github.com")
-        val tool = fillLoginTool(vault) { page }
+        val tool = fillLoginTool(vault, page)
         val call = args("login" to id, "username" to "e1", "password" to "e2", "code" to "e3")
         val doubt = tool.doubt!!(call, false)!!
         assertEquals(listOf("$id https://github.com"), doubt.covers)

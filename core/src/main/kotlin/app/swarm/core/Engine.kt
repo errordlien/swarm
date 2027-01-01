@@ -60,6 +60,8 @@ internal data class Work(
     val docsOnlyRead: Boolean = false,
     /** Whether it may use the password manager, if one is connected here. */
     val secrets: Boolean = true,
+    /** Whether it may use the person's browser. */
+    val browser: Boolean = true,
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -90,6 +92,8 @@ internal class Engine(
     private val picksImages: Boolean = true,
     /** The sandbox to use when the server's can't be. */
     private val near: suspend () -> NearBox? = { null },
+    /** Browsers, and the one to open now. */
+    private val browsing: Pair<Browsing, suspend () -> BrowserPlace?>? = null,
     /** What each model can take at once. */
     val rooms: Rooms = Rooms(),
     private val vault: Vault? = null,
@@ -496,9 +500,10 @@ internal class Engine(
         cutIn(arguments)?.let { return done(ToolResult("Nothing was done. This has \"$it\" in it, where Swarm shortened something you read, so the part in between would be lost. Get the missing part first, or change only the lines that need it instead of sending the whole text.", failed = true)) }
         if (Veil.MARK in call.arguments) return done(ToolResult("Nothing was done. This has \"${Veil.MARK}\" in it, where Swarm hid a secret you weren't shown. Change only the lines that need it, and leave those alone.", failed = true))
         tool.about(arguments)?.let { about -> set { it.copy(about = about) } }
+        tool.browser()?.let { place -> set { it.copy(browser = place) } }
         tool.before(arguments)?.let { before -> set { it.copy(before = vault?.veil?.hide(before) ?: before) } }
         val doubt = doubtOf(work, tool, arguments, outside)
-        val covered = (doubt?.covers ?: listOf(tool.covers(arguments))).map { listOf(work.chatId, work.folder.orEmpty(), tool.name, tool.title, it) }
+        val covered = (doubt?.covers ?: listOf(tool.covers(arguments))).map { listOf(work.chatId, work.folder.orEmpty(), tool.shares ?: tool.name, if (tool.shares != null) "" else tool.title, it) }
         if (doubt != null && (doubt.once || covered.any { it !in allowed })) {
             val key = place(messageId, step, at)
             val question = CompletableDeferred<Answer>().also { questions[key] = it }
@@ -516,6 +521,11 @@ internal class Engine(
         } catch (e: Exception) {
             if (stopped(e)) throw e
             ToolResult((e as? ChatException)?.message ?: "It went wrong: ${e.message ?: e::class.simpleName}", failed = true)
+        }
+        // A page can show what was filled in, where only its words can be hidden and not a picture of them.
+        if (result.looks.isNotEmpty() && tool.browser() != null) vault?.veil?.let { veil ->
+            val page = browsing?.first?.glance(work.chatId)?.view?.lines?.joinToString("\n").orEmpty()
+            if (veil.hide(page) != page) return done(ToolResult("The page shows a secret from ${vault.name}, so Swarm took no picture. $READ still works, and hides it.", failed = true))
         }
         val made = try {
             withContext(Dispatchers.IO) { result.kept + result.files.map { keep(it) } }
@@ -560,8 +570,6 @@ internal class Engine(
             tools += fileTools(places, pdf = pdf)
             if (computer != null) places.filter { it.folder != null }.ifEmpty { null }?.let { tools += commandTool(it, vault = vault) }
         } else if (open != null) tools += computer!!(open).map { if (vault != null && it.name == "run_command") commandTool(listOf(Mount("", "", "", readOnly = false, LocalFiles(open), open)), named = false, vault) else it }
-        // Only where there's something to do with what it finds.
-        if (vault != null && tools.any { it.name == "run_command" }) tools += vault.findTool()
         val pages = found.getOrPut(work.chatId) { FoundPages() }
         // Their own links are their go-ahead.
         work.history.filter { it.role == Role.USER && !it.fromTeam }.forEach { said -> ADDRESS.findAll(said.text).forEach { link -> link.value.trimEnd('.', ',', ';', ':', '!', '?').toHttpUrlOrNull()?.let(pages::add) } }
@@ -570,6 +578,13 @@ internal class Engine(
         val offers = if (settings.serverTools) server?.offers() else null
         if (offers?.search == true) tools += server!!.searchTool(pages)
         if (settings.webPages) tools += webPageTool(web, pages)
+        // Nobody would be there to step in, or to see what it does where they're signed in.
+        if (browsing != null && work.alone == null && work.browser) browsing.second()?.let { place ->
+            tools += browserTools(browsing.first, work.chatId, place, pages, work.model !in withoutPictures)
+            if (vault != null) tools += fillLoginTool(vault, TabFields(browsing.first, work.chatId))
+        }
+        // Only where there's something to do with what it finds.
+        if (vault != null && tools.any { it.name == "run_command" || it.name == FILL_LOGIN }) tools += vault.findTool()
         val spots = if (work.folders.isNotEmpty()) Spots(places(work), true) else open?.let { Spots(listOf(Mount("", "", "", readOnly = false, LocalFiles(it), it)), false) }
         // Documents are worked on there the way Claude does. This device's own tools are for when it's away.
         val box = if (offers?.code == true) null else near()
