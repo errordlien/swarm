@@ -38,6 +38,8 @@ data class Offers(
     val windows: Boolean = false,
     /** Whether there's one with a test domain as well. */
     val domain: Boolean = false,
+    /** Whether each person can have a browser of their own there. */
+    val browser: Boolean = false,
 )
 
 /**
@@ -68,7 +70,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         val offers = if (helper == null) Offers() else try {
             quick.fetch(Request.Builder().url("${helper.address}/info").build(), WHO) { response ->
                 val body = if (response.isSuccessful) parse(response.source(100_000).readUtf8()) as? JsonObject else null
-                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1", body.text("windows") == "1", body.text("windowsDomain") == "1") else Offers()
+                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1", body.text("windows") == "1", body.text("windowsDomain") == "1", body.text("browser") == "1") else Offers()
             }
         } catch (_: ChatException) {
             null
@@ -159,6 +161,15 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
             sink.writeUtf8("]}")
         }
     }
+
+    /** A line to the person's own browser there. It starts when it's first needed, and keeps their sign-ins. */
+    suspend fun browserLine(): BrowserLine {
+        val helper = helper() ?: throw ChatException("Sign in with Matrix in Settings first, so Swarm can reach your Honeycomb.")
+        return ServerLine(http, helper)
+    }
+
+    /** Ends the browser there and deletes everything it kept. */
+    suspend fun forgetBrowser() { ask("browser") { delete() } }
 
     companion object {
         const val CODE = "run_code"
@@ -382,6 +393,9 @@ internal class FoundPages {
 internal object PublicOnly : Dns {
     override fun lookup(hostname: String): List<InetAddress> =
         Dns.SYSTEM.lookup(hostname).also { if (it.any(::isHome)) throw ChatException("That address is on a private network, so it wasn't opened.") }
+
+    /** Whether [host] leads to the network at home, from here. A name that leads nowhere doesn't. */
+    suspend fun hides(host: String): Boolean = withContext(Dispatchers.IO) { try { Dns.SYSTEM.lookup(host).any(::isHome) } catch (_: IOException) { false } }
 
     fun isHome(address: InetAddress): Boolean {
         val b = address.address.map { it.toInt() and 0xff }

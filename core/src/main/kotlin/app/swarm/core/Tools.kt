@@ -48,6 +48,10 @@ class Tool(
     val looks: Boolean = false,
     /** What "always in this chat" covers. Calls with the same answer here are allowed together. */
     val covers: (JsonObject) -> String = { "" },
+    /** Tools with the same word here share what "always" was said to. */
+    val shares: String? = null,
+    /** Which [BrowserPlace] it uses, for the person to look in on. */
+    val browser: () -> String? = { null },
     /** What the person should see besides the arguments. */
     val about: (JsonObject) -> String? = { null },
     /** What a file it writes holds now, to show what will change. */

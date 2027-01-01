@@ -35,6 +35,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -238,6 +240,10 @@ class SwarmController(
     private val catchesUp: Boolean = false,
     /** Whether servers at home are asked how much a model can take. Off in tests where a server only expects chats. */
     asksRoom: Boolean = true,
+    /** The browser on this computer, for the AI to use. */
+    private val pcBrowser: PcBrowser? = null,
+    /** Whether chats here may use a browser, wherever that is. Not where nobody can look in on it. */
+    private val browses: Boolean = false,
 ) {
     private val mutable = MutableStateFlow(SwarmState())
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -265,10 +271,11 @@ class SwarmController(
         }
     }
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, Rooms(asks = asksRoom))
+    private val browsing = Browsing(scope, Browsers())
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom))
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
@@ -533,6 +540,7 @@ class SwarmController(
 
     fun delete(id: String) {
         halt(id)
+        browsing.forget(id)
         dropMail(setOf(id))
         mutable.update { s ->
             val chat = s.chats[id] ?: return@update s
@@ -1818,6 +1826,8 @@ class SwarmController(
         fun allowFolders(id: String, on: Boolean) {
             edit(id) { it.copy(folderAccess = on) }
             if (!on) host.dropFolders(id)
+            // So it knows whether it may use the browser here.
+            if (pcBrowser != null) launch { hello(id) }
         }
 
         private fun device(id: String) = state.value.settings.devices.firstOrNull { it.id == id }
@@ -1842,7 +1852,7 @@ class SwarmController(
                 }
                 !known -> wire.send(Told.No(STRANGER))
                 ask is Ask.Hello -> {
-                    edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket, sandbox = ask.sandbox, offers = ask.offers ?: it.offers) }
+                    edit(from) { it.copy(name = ask.name.take(60), ticket = ask.ticket, sandbox = ask.sandbox, offers = ask.offers ?: it.offers, browser = ask.browser) }
                     scope.launch { sendStops() }
                     mutable.update { it.copy(reached = it.reached + (from to true)) }
                     wire.send(host.hi(deviceName, from))
@@ -1915,7 +1925,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -1966,14 +1976,14 @@ class SwarmController(
         private suspend fun hello(id: String) {
             val device = device(id) ?: return
             val hi = try {
-                withTimeoutOrNull(30_000) { ask(id, Ask.Hello(deviceName, link().ticket(), sandbox = ownBox() != null, offers = state.value.settings.offers)) } as? Told.Hi
+                withTimeoutOrNull(30_000) { ask(id, Ask.Hello(deviceName, link().ticket(), sandbox = ownBox() != null, offers = state.value.settings.offers, browser = trusts(id) && ownBrowser() != null)) } as? Told.Hi
             } catch (e: ChatException) {
                 null
             }
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser) }
                 sendStops()
                 sync(id)
             }
@@ -2135,7 +2145,7 @@ class SwarmController(
                                         if (run?.history.orEmpty().none { m -> m.files.any { it.id == file } } && run?.docs.orEmpty().none { h -> h.docs.any { it.file == file } }) throw GoneException("That device asked for a file it shouldn't.")
                                         wire.send(store.readFile(file) ?: throw GoneException("An attached file is no longer on this device."))
                                     }
-                                    is Told.Now -> { accepted = true; tries = 0; collect(id, told.message); put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps, tokens = told.message.tokens, state = told.message.state, notice = told.message.notice)) }
+                                    is Told.Now -> { accepted = true; tries = 0; collect(id, told.message); put(blank.copy(text = told.message.text, reasoning = told.message.reasoning, steps = told.message.steps.seenFrom(id), tokens = told.message.tokens, state = told.message.state, notice = told.message.notice)) }
                                     is Told.More -> put(last.copy(text = last.text + told.text, reasoning = last.reasoning + told.reasoning))
                                     is Told.No -> throw GoneException(told.reason)
                                     is Told.Hi, is Told.Differ, is Told.Folder, Told.Ran, Told.Ok -> Unit
@@ -2164,6 +2174,37 @@ class SwarmController(
                 put(last.stopped("").copy(state = MessageState.FAILED, notice = if (e is UnreachableException) "Can't reach ${state.value.nameOf(id)}. Open Swarm there and try again, or pick another model." else (e as? ChatException)?.message ?: "Something went wrong: ${e.message ?: e::class.simpleName}"))
             } finally {
                 withContext(NonCancellable) { save(chatId) }
+            }
+        }
+
+        /** Browsers go by where they are as seen from here. */
+        private fun List<Step>.seenFrom(id: String) = if (none { step -> step.calls.any { it.browser != null } }) this else map { step -> step.copy(calls = step.calls.map { call -> call.copy(browser = when (call.browser) { HERE -> id; own() -> HERE; else -> call.browser }) }) }
+
+        /** A line to the browser on a linked computer. */
+        suspend fun browser(id: String): BrowserLine {
+            val device = device(id) ?: throw ChatException("That device isn't linked any more.")
+            val link = link()
+            return object : BrowserLine {
+                private val out = Channel<String>(Channel.UNLIMITED)
+                override suspend fun listen(each: (String) -> Unit) = try {
+                    link.call(id, device.ticket) { wire -> coroutineScope {
+                        wire.send(Ask.Browse)
+                        when (val told = withTimeoutOrNull(60_000) { wire.told() }) {
+                            Told.Ok -> Unit
+                            is Told.No -> throw BrowserGoneException(told.reason)
+                            else -> throw UnreachableException()
+                        }
+                        val sending = launch { for (text in out) wire.send(text.encodeToByteArray()) }
+                        try { while (true) each(wire.read(Wire.MAX_FRAME).decodeToString()) } finally {
+                            sending.cancel()
+                            withContext(NonCancellable) { runCatching { wire.close() } }
+                        }
+                    } }
+                } catch (e: UnreachableException) {
+                    throw BrowserGoneException("Can't reach ${device.name}, where the browser is. Is Swarm open there?", e)
+                }
+                override suspend fun send(message: String) { if (!out.trySend(message).isSuccess) throw BrowserGoneException() }
+                override fun close() { out.close() }
             }
         }
 
@@ -2672,6 +2713,76 @@ class SwarmController(
         return NearBox(all) { job, session -> links.code(there.id, job, session) }
     }
 
+    // The browser
+
+    private inner class Browsers : BrowserPlaces {
+        override suspend fun chosen() = browserPlace()
+        override fun name(place: String) = nameOf(place)
+        override suspend fun line(place: String): BrowserLine = when (place) {
+            HERE -> (pcBrowser ?: throw ChatException("There's no browser on this device that Swarm can use.")).connect()
+            BrowserPlace.HONEYCOMB -> serverTools.browserLine()
+            else -> links.browser(place)
+        }
+        override fun atHome(place: String): (suspend (String) -> Boolean)? = when (place) {
+            HERE -> PublicOnly::hides
+            // That one can't reach it in the first place.
+            BrowserPlace.HONEYCOMB -> null
+            else -> { host -> browsing.connect(place).call(AT_HOME, "host" to host).text("home") != "false" }
+        }
+    }
+
+    private fun nameOf(place: String) = when (place) { HERE -> "this PC"; BrowserPlace.HONEYCOMB -> "your Honeycomb"; else -> state.value.nameOf(place) }
+
+    /** Whether chats here may use a browser at all. */
+    val canBrowse: Boolean get() = browses
+
+    /** Where a browser can run now, for the person to choose from. */
+    fun browserPlaces(s: SwarmState): List<BrowserPlace> = listOfNotNull(
+        pcBrowser?.let { BrowserPlace(HERE, "This PC, in a ${it.name} window of its own") },
+    ) + s.settings.devices.filter { it.browser && s.reached[it.id] == true }.map { BrowserPlace(it.id, it.name) } + listOfNotNull(
+        BrowserPlace(BrowserPlace.HONEYCOMB, "Your Honeycomb").takeIf { s.offers.browser && s.settings.serverTools },
+    )
+
+    /** What [Settings.browser] comes to. The server isn't used until the person picks it, as their sign-ins would be kept there. */
+    fun browserPlace(s: SwarmState = state.value): BrowserPlace? {
+        val picked = s.settings.browser
+        val id = when {
+            picked == BrowserPlace.OFF -> null
+            picked == HERE -> HERE.takeIf { pcBrowser != null }
+            picked == BrowserPlace.HONEYCOMB -> picked.takeIf { (s.settings.hive != null || s.offers.browser) && s.settings.serverTools }
+            picked != null && s.settings.devices.any { it.id == picked && it.browser } -> picked
+            pcBrowser != null -> HERE
+            else -> s.settings.devices.firstOrNull { it.browser && s.reached[it.id] == true }?.id
+        } ?: return null
+        return BrowserPlace(id, nameOf(id))
+    }
+
+    fun pickBrowser(place: String) {
+        mutable.update { it.copy(settings = it.settings.copy(browser = place)) }
+        saveSettings()
+        // They're told whether this one's is there for them.
+        if (pcBrowser != null) { if (place == BrowserPlace.OFF) browsing.drop(HERE); links.refresh() }
+    }
+
+    private fun ownBrowser(): PcBrowser? = pcBrowser?.takeIf { browses && state.value.settings.browser != BrowserPlace.OFF }
+
+    /** Deletes the sign-ins and everything else a browser kept. Only for the one here and the one on the server. */
+    suspend fun emptyBrowser(place: String) {
+        browsing.drop(place)
+        if (place == HERE) pcBrowser?.forget() else serverTools.forgetBrowser()
+    }
+
+    /** The person uses a reply's browser themselves, so the AI waits, or gives it back. */
+    fun holdBrowser(message: Message, chatId: String, on: Boolean) {
+        val device = message.model?.device ?: return browsing.hold(chatId, on)
+        scope.launch {
+            try { links.ask(device, Ask.Hold(message.id, on)) } catch (e: ChatException) { if (on) alert("The AI couldn't be told to wait. ${e.message}") }
+        }
+    }
+
+    /** What's on in the browser at [place], starting with the tab [chatId] has if that's known here. */
+    fun watchBrowser(place: String, chatId: String?): BrowserView = BrowserView(scope, browsing, place, chatId?.let(browsing::target).takeIf { chatId != null && browsing.place(chatId) == place })
+
     private var preparing: Job? = null
 
     /** Turns the sandbox in Docker on, once it's here and turned out to be closed off, or off. */
@@ -2721,6 +2832,9 @@ class SwarmController(
         chats.forEach { save(it) }
         writeSettings()
         preparing?.cancelAndJoin()
+        browsing.close()
+        // Without this it would lose what it hasn't saved yet.
+        pcBrowser?.close()
         host.stop()
         docker?.forget(all = true)
         // Anything queued before this has had its turn once the last write is done.
