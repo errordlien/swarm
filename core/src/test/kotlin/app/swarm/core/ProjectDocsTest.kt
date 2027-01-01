@@ -110,6 +110,26 @@ class ProjectDocsTest {
         assertEquals(listOf(doc.file), now().documents.single().past.map { it.file })
     }
 
+    @Test fun `a model without tools gets the documents themselves`() = runBlocking {
+        swarm.saveDoc(project.id, "pots.md", "We went with clay pots. " + "More on pots. ".repeat(200), new = true)
+        swarm.saveDoc(project.id, "fence.md", "The fence is 1.8 m of ironbark. " + "And so on. ".repeat(8_000), new = true)
+        swarm.saveDoc(project.id, "shed.md", "Zinc roof. " + "Shed talk. ".repeat(8_000), new = true)
+        val no = MockResponse(code = 400, body = """{"error":{"message":"registry.ollama.ai/library/m1 does not support tools"}}""")
+        assertEquals("Clay.", ask("Which pots did we pick, and what about the fence?", no, says("Clay.")).text)
+        val told = system()
+        assertNull(asked.last()["tools"])
+        assertTrue("went with clay pots" in told && "1.8 m of ironbark" in told && "characters left out" in told)
+        // No room for that one, but it's named.
+        assertTrue("Zinc" !in told && "shed.md" in told)
+        // A server that doesn't say counts as 32k, and a quarter of that is for these.
+        assertTrue("${tokensIn(told)}", tokensIn(told) in 6_000..9_000)
+        assertFalse("update_project_doc" in told)
+        // It's known now, and what the person changes still gets there.
+        swarm.saveDoc(project.id, "pots.md", "Plastic after all.")
+        ask("And now, which pots?")
+        assertTrue("Plastic after all" in system())
+    }
+
     @Test fun `doesn't save a text that Swarm shortened as though it were whole`() = runBlocking {
         val cut = shorten("line\n".repeat(10_000))
         val reply = ask(
