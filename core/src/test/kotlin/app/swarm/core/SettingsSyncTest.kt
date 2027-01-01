@@ -626,7 +626,8 @@ class SettingsSyncTest {
         val id = phone.cloud()!!.id
         phone.swarm.hideModel(id, "m1", true)
         listOf(pc, laptop).forEach { d -> d.until("hidden") { it.settings.hides(id, "m1") } }
-        assertFalse("m1" in entry("hidden/$id").toString())
+        // Looking for "m1" in it would find one now and then, as what's sealed looks random.
+        entry("hidden/$id")!!.let { assertTrue(it.keys.toString(), "sealed" in it && "value" !in it) }
         pc.swarm.hideModels(id, false)
         phone.until("shown again") { !it.settings.hides(id, "m1") }
 
