@@ -33,7 +33,7 @@ class SwarmControllerTest {
     private lateinit var swarm: SwarmController
     private lateinit var provider: Provider
 
-    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, computer = { computerTools(it) })
+    private fun create() = SwarmController(ChatStore(folder.root), secrets, scope, asksRoom = false, computer = { computerTools(it) })
     private fun sse(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
     private suspend fun SwarmController.until(test: (SwarmState) -> Boolean) = withTimeout(10_000) { state.first(test) }
     private suspend fun SwarmController.settled() = until { it.open != null && !it.replying }

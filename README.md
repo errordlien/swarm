@@ -35,6 +35,20 @@ connections from your network. For Ollama, set `OLLAMA_HOST=0.0.0.0` and use the
 PC's address, like `192.168.1.20:11434`. Only do this on a network you trust:
 Ollama has no password.
 
+### Long chats
+
+Swarm asks Ollama, LM Studio, llama.cpp and vLLM how much a model can take at
+once, and keeps every request under that. When a chat gets longer, the model
+first sums up the earlier part, and Swarm says so under the reply. The chat itself
+stays whole, and a model with more room still gets all of it. With a provider in
+the cloud, this happens once it says that a chat is too long. A server at home
+that doesn't say how much it can take is treated as taking 32,000 tokens.
+
+Swarm's tools alone can be more than a small model takes, and then it answers
+without them. Ollama gives a model only 4,000 tokens on a card with less than 24 GB, so
+raise its context length in Ollama's settings if your memory allows. 32,000 or more
+is best for tools.
+
 ## Tools
 
 Models that support tools can work in steps, and Swarm asks you before anything

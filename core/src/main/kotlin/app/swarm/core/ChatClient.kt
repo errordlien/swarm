@@ -44,6 +44,12 @@ class NoPicturesException(message: String, val certain: Boolean) : ChatException
 /** The model takes nothing but questions and answers, so what it's told ahead has to go in the first question. */
 class NoSystemException(message: String) : ChatException(message)
 
+/** The chat is more than the model can take. [limit] is how many tokens it can, if that was said. */
+class TooLongException(message: String, val limit: Int? = null) : ChatException(message)
+
+/** The model itself fell over, as far as the server says. */
+class CrashedException(message: String) : ChatException(message)
+
 sealed interface ChatEvent {
     data class Text(val text: String) : ChatEvent
     data class Reasoning(val text: String, val field: String? = null) : ChatEvent
@@ -220,7 +226,7 @@ class ChatClient(
     /** Handles one chunk and returns its finish reason, if it has one. */
     private fun readChunk(root: JsonElement, think: ThinkSplitter, calls: CallCollector, emit: (ChatEvent) -> Unit): String? {
         val chunk = root as? JsonObject ?: return null
-        errorMessage(chunk)?.let { throw ChatException(it) }
+        errorMessage(chunk)?.let { throw trouble(it, chunk) ?: ChatException(it) }
         // Often in a last chunk of its own.
         (chunk["usage"] as? JsonObject)?.text("total_tokens")?.toLongOrNull()?.let { emit(ChatEvent.Used(it)) }
         val choice = (chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
@@ -268,12 +274,14 @@ class ChatClient(
     }
 
     private fun failure(response: Response, withTools: Boolean, withLooks: Boolean, own: (String?) -> ChatException?): ChatException {
-        val detail = runCatching { parse(response.peekBody(MAX_ERROR_BYTES).string()) as? JsonObject }.getOrNull()?.let(::errorMessage)
+        val root = runCatching { parse(response.peekBody(MAX_ERROR_BYTES).string()) as? JsonObject }.getOrNull()
+        val detail = root?.let(::errorMessage)
         if (response.code in setOf(400, 422)) own(detail)?.let { return it }
         if (response.code in setOf(400, 404, 422, 500, 501) && detail != null && NO_SYSTEM.containsMatchIn(detail)) throw NoSystemException(detail)
         if (withLooks && (response.code == 413 || (response.code in setOf(400, 404, 415, 422, 500, 501) && detail != null && PICTURES.containsMatchIn(detail)))) {
             throw NoPicturesException(detail.orEmpty(), certain = response.code != 413 && detail != null && NO_PICTURES.containsMatchIn(detail) && !THESE_PICTURES.containsMatchIn(detail))
         }
+        if (response.code in setOf(400, 413, 422, 500, 502, 503)) detail?.let { trouble(it, root, "The model stopped working. The server said: ${it.take(500)}") }?.let { return it }
         // Ollama and others say no to the whole request when a model has no tools.
         if (withTools && response.code in setOf(400, 404, 422, 500, 501) && detail != null && TOOLS.containsMatchIn(detail)) {
             throw NoToolsException(detail, certain = NO_TOOLS.containsMatchIn(detail))
@@ -289,7 +297,25 @@ class ChatClient(
         return ChatException(if (detail.isNullOrBlank()) summary else "$summary It said: ${detail.take(500)}")
     }
 
+    /** What a shorter chat may help with. */
+    private fun trouble(detail: String, root: JsonObject, said: String = detail): ChatException? = when {
+        TOO_LONG.containsMatchIn(detail) -> TooLongException(
+            "The chat is too long for this model. It said: ${detail.take(500)}",
+            (root["error"] as? JsonObject)?.text("n_ctx")?.toIntOrNull() ?: LIMITS.firstNotNullOfOrNull { it.find(detail) }?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull(),
+        )
+        CRASHED.containsMatchIn(detail) -> CrashedException(said)
+        else -> null
+    }
+
     private companion object {
+        // llama.cpp's, LM Studio's, vLLM's, OpenAI's and Anthropic's ways of saying it.
+        val TOO_LONG = Regex("context[ _-]?(length|window|size|limit|overflow)|prompt is too long|too many (input |prompt )?tokens|(input|prompt) (is |was )?too long|tokens to keep from|maximum (number of )?(input |prompt )?tokens", RegexOption.IGNORE_CASE)
+        val LIMITS = listOf(
+            Regex("context (?:length|window|size|limit)[^0-9]{0,40}?([0-9][0-9,]{2,})", RegexOption.IGNORE_CASE),
+            Regex("([0-9][0-9,]{2,}) (?:tokens? )?maximum", RegexOption.IGNORE_CASE),
+        )
+        // Ollama's runner and LM Studio's model go away by themselves, often for want of memory.
+        val CRASHED = Regex("crashed|unexpectedly stopped|runner (process )?(has )?(terminated|stopped|exited)|out of memory|outofmemory|failed to allocate|unable to allocate|requires more system memory|compute error|\\bEOF\\b|forcibly closed", RegexOption.IGNORE_CASE)
         const val MAX_ERROR_BYTES = 64L * 1024
         /** How often, and how long, to wait for a provider that wants things slower. */
         const val MAX_WAITS = 4

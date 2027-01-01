@@ -34,7 +34,7 @@ class LinkTest {
 
     private inner class Node(val name: String, val dir: File = folder.newFolder(name), val secrets: SecretStore = Secrets()) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val swarm = SwarmController(ChatStore(dir), secrets, scope, computer = { computerTools(it) }, usualName = name, network = Network(::presetMinimal, relayed = false), places = FolderPlaces({ LocalFiles(File(it)) }, paths = true))
+        val swarm = SwarmController(ChatStore(dir), secrets, scope, asksRoom = false, computer = { computerTools(it) }, usualName = name, network = Network(::presetMinimal, relayed = false), places = FolderPlaces({ LocalFiles(File(it)) }, paths = true))
         init { made += this; runBlocking { until { it.loaded } } }
         suspend fun until(test: (SwarmState) -> Boolean): SwarmState = withTimeout(40_000) { swarm.state.first(test) }
         suspend fun settled() = until { it.open != null && !it.replying }.open!!.path().last()

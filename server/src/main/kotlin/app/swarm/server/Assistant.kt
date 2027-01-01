@@ -109,6 +109,7 @@ class Assistant(
     /** Told of a new chat before it's saved. */
     private val moved: (String?) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
+    asksRoom: Boolean = true,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val saved = sealed.file("person")
@@ -128,7 +129,7 @@ class Assistant(
     val doors = Doors(returnTo)
     val swarm = SwarmController(
         ChatStore(folder, sealed::file), sealed.file("keys"), scope, now = now, usualName = "My server",
-        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(),
+        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom,
     )
 
     val zone: ZoneId get() = person.value.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: usualZone

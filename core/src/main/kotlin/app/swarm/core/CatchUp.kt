@@ -34,6 +34,7 @@ internal class CatchUp(
     private val state: () -> SwarmState,
     private val key: (String) -> String?,
     private val now: () -> Long,
+    private val rooms: Rooms = Rooms(),
 ) {
     /** Chats that couldn't be read, and when to try again. */
     private val later = HashMap<String, Long>()
@@ -49,10 +50,16 @@ internal class CatchUp(
         val left = s.settings.learnLimit - s.settings.learnedOn(day)
         if (left <= 0) return false
         // The newest first: they say the most about how things are now.
-        val (chat, unread) = s.chats.values.filter { it.updatedAt in it.learnedAt..at - QUIET_MS && at >= (later[it.id] ?: 0) }.sortedByDescending { it.updatedAt }
+        var (chat, unread) = s.chats.values.filter { it.updatedAt in it.learnedAt..at - QUIET_MS && at >= (later[it.id] ?: 0) }.sortedByDescending { it.updatedAt }
             .firstNotNullOfOrNull { chat -> chat.unread(!s.project(chat.projectId)?.files.isNullOrEmpty(), s.settings.learnFrom)?.takeIf { s.runs(it.model) }?.let { chat to it } } ?: return false
         val provider = s.settings.providers.first { it.id == unread.model.providerId }
-        val question = question(unread, s.notes.fitting(unread.text, NOTES_SHOWN))
+        var question = question(unread, s.notes.fitting(unread.text, NOTES_SHOWN))
+        // A model at home may not take that much, and the rest can come next time.
+        val room = if (provider.home && tokensIn(question) > ROOM_FOR_ALL) rooms.of(provider, key(provider.id), unread.model.model)?.let { it - maxOf(ANSWER_TOKENS, it / 4) } else null
+        if (room != null && tokensIn(question) > room) {
+            unread = chat.unread(!s.project(chat.projectId)?.files.isNullOrEmpty(), s.settings.learnFrom, room) ?: return false
+            question = question(unread, s.notes.fitting(unread.text, room * 3 / 4))
+        }
         if (question.length / 4 + ANSWER_TOKENS > left) return false
         var used: Long? = null
         val answer = StringBuilder()
@@ -91,6 +98,7 @@ internal class CatchUp(
         private const val RETRY_MS = 6 * 60 * 60 * 1000L
         private const val PAUSE_MS = 10 * 60 * 1000L
         private const val LONGEST_MS = 10 * 60 * 1000L
+        private const val ROOM_FOR_ALL = 2_500
         private const val NOTES_SHOWN = 12_000
         private const val ANSWER_TOKENS = 1_000
         /** Letters of a chat in one go. The rest of a long one comes after. */
@@ -106,9 +114,9 @@ internal class CatchUp(
          * so that a "yes" makes sense. Replies are left out once files, pages
          * or tools could have put words in them, as nobody is asked before
          * these notes are kept. [files]: the chat's project has some. Nothing
-         * from before [since] is read.
+         * from before [since] is read, and [most] letters at the most.
          */
-        fun Conversation.unread(files: Boolean = false, since: Long = 0): Unread? {
+        fun Conversation.unread(files: Boolean = false, since: Long = 0, most: Int = MAX_READ): Unread? {
             if (isWatch || busy) return null
             val path = path()
             // One that failed may never have got the chat.
@@ -129,12 +137,12 @@ internal class CatchUp(
                 if (message.attachments.isNotEmpty() || message.fromTeam || message.steps.any { step -> step.calls.any { it.name !in MEMORY_TOOLS } }) outside = true
                 if (message.createdAt <= maxOf(learnedAt, since) || message.id in unseen) continue
                 val line = when {
-                    message.role == Role.USER -> if (message.fromTeam) "" else shorten(message.text.trim(), MAX_TYPED)
+                    message.role == Role.USER -> if (message.fromTeam) "" else shorten(message.text.trim(), minOf(MAX_TYPED, most / 2))
                     outside -> ""
                     else -> shorten(message.text.trim(), MAX_REPLY)
                 }
                 if (line.isNotEmpty()) {
-                    if (lines.length + line.length > MAX_READ) { more = true; break }
+                    if (lines.length + line.length > minOf(MAX_READ, most)) { more = true; break }
                     lines.append(if (message.role == Role.USER) "PERSON: " else "ASSISTANT: ").append(line).append("\n\n")
                     if (message.role == Role.USER) typed += line.length
                 }
