@@ -191,6 +191,14 @@ class ServerToolsTest {
         assertEquals(listOf("windows", "800"), listOf(sent.text("system"), sent.text("seconds")))
         assertFalse(both.run(args("code" to "1", "language" to "powershell")).failed)
         assertFalse("system" in parse(last().body!!.utf8()) as JsonObject)
+        // With a test domain too, or not.
+        val onDomain = args("code" to "Get-ADUser noah.taylor", "language" to "powershell", "system" to "windows-domain")
+        assertTrue("windows-domain" !in both.schema.toString() && "no domain" in both.description && both.run(onDomain).failed)
+        answers["/api/info"] = MockResponse(body = """{"name":"honeycomb","sandbox":1,"office":1,"powershell":1,"windows":1,"windowsDomain":1}""")
+        val domain = tools.codeTool(files, null, tools.offers(fresh = true))
+        assertTrue("windows-domain" in domain.schema.toString() && "hive.test" in domain.description)
+        assertFalse(domain.run(onDomain).failed)
+        assertEquals("windows-domain", (parse(last().body!!.utf8()) as JsonObject).text("system"))
         // Files and pictures by the paths they have there.
         val named = ChatFiles(listOf(Attachment("1", "input.csv", "text/csv", 1, AttachmentKind.TEXT))) { byteArrayOf(1) }
         val shared = tools.codeTool(named, Workshop("0123456789abcdef", null, HashMap()), tools.offers())
