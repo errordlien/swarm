@@ -22,17 +22,17 @@ internal class ChatSync(
 
     /** Asks the device at the other end of [wire] to compare. [me] is this device. Stops once chats aren't [shared] any more. */
     suspend fun ask(me: String, wire: Wire, trusted: () -> Boolean, shared: () -> Boolean) {
-        wire.send(Ask.Compare(overview(me), projects(), notes()))
+        wire.send(Ask.Compare(overview(me), projects(), notes(), skills()))
         val told = when (val answer = wire.told()) {
             is Told.Differ -> answer
             is Told.No -> throw ChatException(answer.reason)
             else -> throw ChatException("That device gave an odd answer.")
         }
         bury(told.deleted)
-        adopt(told.projects, told.notes, me.takeIf { !trusted() })
+        adopt(told.projects, told.notes, told.skills, me.takeIf { !trusted() })
         repeat(told.coming.size) { check(shared); receive(me, wire) }
         told.want.forEach { check(shared); send(me, it, wire) }
-        wire.send(Ask.Buried(buried(told.coming), if (told.sameProjects) emptyList() else state.value.settings.projects, if (told.sameNotes) emptyList() else state.value.settings.notes))
+        wire.send(Ask.Buried(buried(told.coming), if (told.sameProjects) emptyList() else state.value.settings.projects, if (told.sameNotes) emptyList() else state.value.settings.notes, if (told.sameSkills) emptyList() else state.value.settings.skills))
         wire.end()
         wire.told()
     }
@@ -46,10 +46,11 @@ internal class ChatSync(
         val same = ask.projects == projects()
         // Blank from a device that's yet to be updated.
         val sameNotes = ask.notes.isEmpty() || ask.notes == notes()
-        wire.send(Told.Differ(want, coming, gone, if (same) emptyList() else state.value.settings.projects, same, if (sameNotes) emptyList() else state.value.settings.notes, sameNotes))
+        val sameSkills = ask.skills.isEmpty() || ask.skills == skills()
+        wire.send(Told.Differ(want, coming, gone, if (same) emptyList() else state.value.settings.projects, same, if (sameNotes) emptyList() else state.value.settings.notes, sameNotes, if (sameSkills) emptyList() else state.value.settings.skills, sameSkills))
         coming.forEach { check(shared); send(me, it, wire) }
         repeat(want.size) { check(shared); receive(me, wire) }
-        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats); adopt(it.projects, it.notes, me.takeIf { !trusted() }) }
+        (wire.ask(Wire.MAX_FRAME) as? Ask.Buried)?.let { bury(it.chats); adopt(it.projects, it.notes, it.skills, me.takeIf { !trusted() }) }
         wire.send(Told.Ok)
     }
 
@@ -125,12 +126,14 @@ internal class ChatSync(
 
     private fun notes() = print(json.encodeToString(state.value.settings.notes.sortedBy { it.id }))
 
+    private fun skills() = print(json.encodeToString(state.value.settings.skills.sortedBy { it.id }))
+
     /**
-     * Joins their projects and notes with the ones here. [barred] is this device's id if they
+     * Joins their projects, notes and skills with the ones here. [barred] is this device's id if they
      * come from one that may not use its folders. A watch could get at those just the same, so
      * one that's new or changed waits for the person to resume it here.
      */
-    suspend fun adopt(theirs: List<Project>, noted: List<Note>, barred: String? = null) {
+    suspend fun adopt(theirs: List<Project>, noted: List<Note>, skilled: List<Skill>, barred: String? = null) {
         var news = false
         fun Project.checked(s: Settings): Project {
             if (barred == null || links.none { it.id in s.held }) return this
@@ -141,8 +144,9 @@ internal class ChatSync(
         state.update { s ->
             val joined = (s.settings.projects + theirs).groupBy { it.id }.values.map { it.reduce(Project::join).checked(s.settings) }
             val notes = (s.settings.notes + noted).groupBy { it.id }.values.map { it.reduce(Note::join) }
-            news = joined != s.settings.projects || notes != s.settings.notes
-            if (news) s.copy(settings = s.settings.copy(projects = joined, notes = notes)) else s
+            val skills = (s.settings.skills + skilled).groupBy { it.id }.values.map { it.reduce(Skill::join) }
+            news = joined != s.settings.projects || notes != s.settings.notes || skills != s.settings.skills
+            if (news) s.copy(settings = s.settings.copy(projects = joined, notes = notes, skills = skills)) else s
         }
         if (news) onChanged(emptySet())
     }

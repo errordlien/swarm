@@ -148,6 +148,8 @@ data class Message(
     val research: Boolean = false,
     /** The person wants a code review. */
     val review: Boolean = false,
+    /** The [Skill] the person picked for this, by id. */
+    val skill: String? = null,
     /** What wrote it, for replies. */
     val model: ModelRef? = null,
     val createdAt: Long,
@@ -448,6 +450,8 @@ data class Settings(
     /** Let models use and add to [notes]. */
     val memory: Boolean = true,
     val notes: List<Note> = emptyList(),
+    /** The person's own, and which of Swarm's are off. Use [SwarmState.skills]. */
+    val skills: List<Skill> = emptyList(),
     /** Read finished chats for notes that were missed. Not synced: the server could turn it on, and it spends tokens. */
     val learn: Boolean = true,
     /** Tokens that may take here in a day, what it has used, and on which day. */

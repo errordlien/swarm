@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
@@ -104,7 +105,7 @@ private fun iconOf(tool: String): ImageVector = when {
     tool == "run_command" -> Icons.Outlined.Terminal
     tool == "run_code" || "pull_request" in tool -> Icons.Outlined.Code
     tool == "read_web_page" || "web" in tool -> Icons.Outlined.Language
-    tool == "edit_file" || tool == "write_file" || tool == "save_to_folder" -> Icons.Outlined.EditNote
+    tool == "edit_file" || tool == "edit_github_file" || tool == "write_file" || tool == "save_to_folder" -> Icons.Outlined.EditNote
     tool.startsWith("search") || tool.endsWith("search") -> Icons.Outlined.Search
     tool == "make_image" || tool == "edit_image" -> Icons.Outlined.Image
     tool.endsWith("_thread") -> Icons.Outlined.Hub
@@ -116,6 +117,7 @@ private fun iconOf(tool: String): ImageVector = when {
     tool == "update_project_doc" || tool == "create_project_doc" -> Icons.Outlined.EditNote
     tool == "list_project_docs" -> Icons.Outlined.Description
     tool == "edit_document" || tool == "edit_spreadsheet" || tool == "edit_pdf" -> Icons.Outlined.EditNote
+    tool == "use_skill" -> Icons.Outlined.School
     tool.startsWith("make_") || tool.startsWith("read_") || tool == "open_document" -> Icons.Outlined.Description
     else -> Icons.Outlined.Build
 }
@@ -125,7 +127,8 @@ private val CHANGED = setOf("Content", "Old text", "New text")
 
 private fun always(tool: String) = when (tool) {
     "run_command" -> "Allow this exact command in this chat"
-    "read_pull_request" -> "Allow this repository in this chat"
+    "read_pull_request", "read_github_file" -> "Allow this repository in this chat"
+    "edit_github_file" -> "Allow changes on this branch in this chat"
     "review_pull_request" -> "Allow on this pull request in this chat"
     "read_web_page" -> "Allow this site in this chat"
     else -> "Always allow in this chat"
