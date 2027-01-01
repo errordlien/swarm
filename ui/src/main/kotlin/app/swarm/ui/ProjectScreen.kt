@@ -238,11 +238,11 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             SessionPick(state, swarm, inside = true)
             Composer(
-                drafts[""] ?: Draft(), state, swarm, platform, 0, { onSettings(SettingsPage.MODELS) }, { how -> drafts[""] = how(drafts[""] ?: Draft()) },
+                drafts[""] ?: Draft(), state, swarm, platform, 0, { onSettings(SettingsPage.MODELS) }, { onSettings(SettingsPage.SKILLS) }, { how -> drafts[""] = how(drafts[""] ?: Draft()) },
                 hint = if (state.solo) "Ask about ${project.name}" else "What should get done?",
             ) {
                 val said = drafts[""] ?: Draft()
-                if (swarm.begin(said.text, said.files, said.research && state.searches, said.review)) { drafts.remove(""); onChat() }
+                if (swarm.begin(said.text, said.files, said.research && state.searches, said.review, said.skill)) { drafts.remove(""); onChat() }
             }
         }
     }

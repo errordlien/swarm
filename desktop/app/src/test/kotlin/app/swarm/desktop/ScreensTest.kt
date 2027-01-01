@@ -115,6 +115,10 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import app.swarm.core.Skill
+import app.swarm.core.builtInSkills
+import app.swarm.ui.SkillEditor
+import app.swarm.ui.SkillPicker
 
 /** Draws the real screens off screen, so a crash or a blank window fails the build. Pictures go in build/screens. */
 class ScreensTest {
@@ -498,6 +502,26 @@ class ScreensTest {
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
         draw("import-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform()) {} } }
         draw("import-choose-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ImportDialog(emptyList(), swarm, DesktopPlatform(), listOf("Sends reports to boss@example.com") + (1..30).map { "Fact number $it about living in Brisbane, long enough to wrap." }) {} } }
+    }
+
+    @Test fun `draws skills`() {
+        val provider = Provider(name = "Home PC", baseUrl = "http://localhost:11434/v1")
+        val own = Skill("mine-1", "Write a change request", "For writing up a change to a server or service before it's made, with its risks and how to undo it.", "1. Ask what's changing, and when.\n2. List the risks.")
+        val mine = listOf(own, own.copy(id = "mine-2", name = "Weekly report", about = "For the summary that goes out on Fridays.", on = false))
+        val chat = Conversation("s", "Fix the login", 1, 1, listOf(
+            Message("a", null, Role.USER, "Fix the login on the phone", skill = "code-change", createdAt = 1),
+            Message("b", "a", Role.ASSISTANT, "", steps = listOf(Step("The check runs before the name is trimmed.", calls = listOf(
+                ToolCall("1", "use_skill", "Use a skill", """{"name":"Make a code change"}""", CallState.DONE, result = "Ready"),
+                ToolCall("2", "edit_github_file", "Change a file on GitHub", """{"repository":"ann/shop","branch":"fix-login","path":"src/Login.kt","old_text":"val name = typed","new_text":"val name = typed.trim()","message":"Trim the name"}""", CallState.WAITING, asking = true),
+            ))), model = ModelRef(provider.id, "m"), createdAt = 2, state = MessageState.STOPPED),
+        ), "b", ModelRef(provider.id, "m"))
+        ChatStore(folder.root).apply { saveSettings(Settings(listOf(provider), ModelRef(provider.id, "m"), skills = mine)); saveChat(chat) }
+        draw("skills-wide", 1180, 900, dark = true, open = null, settings = true, page = SettingsPage.SKILLS)
+        draw("skills-phone", 400, 860, dark = false, open = null, settings = true, page = SettingsPage.SKILLS)
+        draw("skill-chat-phone", 400, 860, dark = true, open = "s")
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
+        draw("skill-pick-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { SkillPicker(builtInSkills + own, {}, {}) {} } }
+        draw("skill-edit-wide", 1000, 800, dark = false, open = null) { Box(Modifier.fillMaxSize()) { SkillEditor(own, true, swarm) {} } }
     }
 
     @Test fun `draws memory`() {

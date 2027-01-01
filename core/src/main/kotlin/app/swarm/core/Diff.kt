@@ -131,7 +131,7 @@ fun parsePatch(text: String): List<DiffFile> {
 fun fileChange(call: ToolCall): List<DiffRow>? {
     val arguments = parse(call.arguments) as? JsonObject ?: return null
     return when (call.name) {
-        "edit_file" -> compare(arguments.text("old_text") ?: return null, arguments.text("new_text") ?: return null)
+        "edit_file", "edit_github_file" -> compare(arguments.text("old_text") ?: return null, arguments.text("new_text") ?: return null)
             // It's a piece from somewhere in the file, so its lines have no numbers.
             .map { it.copy(left = null, right = null) }
         "update_project_doc" -> if (!arguments.text("old_text").isNullOrEmpty()) compare(arguments.text("old_text")!!, arguments.text("new_text").orEmpty()).map { it.copy(left = null, right = null) }
