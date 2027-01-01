@@ -448,7 +448,8 @@ class LinkTest {
         assertEquals("done", reply.text)
         // It reads what it just changed, though the PC isn't the one that keeps it.
         assertEquals(listOf("Updated beds.md.", "Bed one: beans\n", "Created soil.md."), reply.steps.flatMap { it.calls }.map { it.result })
-        val docs = phone.swarm.state.value.project(project.id)!!.documents
+        // The PC's last two updates can arrive as one. Then the reply is done a moment before the document is kept.
+        val docs = phone.until { s -> s.project(project.id)!!.documents.size == 2 }.project(project.id)!!.documents
         assertEquals(listOf("beds.md", "soil.md"), docs.map { it.name })
         assertEquals(1, docs.first().past.size)
         pc.until { s -> s.project(project.id)?.documents == docs }
