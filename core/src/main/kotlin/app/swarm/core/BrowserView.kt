@@ -98,7 +98,12 @@ class BrowserView internal constructor(scope: CoroutineScope, private val browsi
                 if (tab?.id != on) {
                     session?.let { old -> session = null; runCatching { cdp.call("Target.detachFromTarget", "sessionId" to old) } }
                     on = tab?.id
-                    if (on != null) try { show(cdp, on) } catch (_: CdpException) { on = null; changed.trySend(Unit); delay(300) }
+                    if (on != null) try {
+                        show(cdp, on)
+                        val now = on
+                        // In a window, only the tab in front is drawn.
+                        mine += scope.launch { delay(1_500); if (mutable.value.let { it.frame == null && it.tab == now }) runCatching { cdp.call("Target.activateTarget", "targetId" to now) } }
+                    } catch (_: CdpException) { on = null; changed.trySend(Unit); delay(300) }
                 }
                 // Some changes of a title aren't announced.
                 withTimeoutOrNull(5_000) { changed.receive() }

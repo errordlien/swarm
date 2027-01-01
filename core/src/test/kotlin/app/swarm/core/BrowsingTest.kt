@@ -262,7 +262,7 @@ class BrowsingTest {
     @Test fun `asks about clicks by what they'd do`() {
         fun doubt(role: String, name: String, folds: Boolean = false, submits: Boolean = false) = Clicks.doubt(PageSpot(1, 1, "", role, name, folds), submits) { Doubt("site") }.let { if (it == null) "no" else if (it.once) "always" else "site" }
         for (name in listOf("Search", "Next", "Accept all cookies", "Accept all", "Show more", "Sort by price", "Order by: date", "Close", "2")) assertEquals(name, "no", doubt("button", name))
-        for (name in listOf("Buy now", "Place order", "Place your order", "Send", "Post", "Delete", "Submit application", "Pay $20", "Cancel subscription", "I agree", "Checkout")) assertEquals(name, "always", doubt("button", name))
+        for (name in listOf("Close account", "Next: pay", "View and confirm", "Buy now", "Place order", "Place your order", "Send", "Post", "Delete", "Submit application", "Pay $20", "Cancel subscription", "I agree", "Checkout")) assertEquals(name, "always", doubt("button", name))
         for (name in listOf("Save", "Add to cart", "", "Continue", "Cancel", "Sign in")) assertEquals(name, "site", doubt("button", name))
         assertEquals("no", doubt("link", "How to delete your account and what happens to what you posted in it"))
         assertEquals("no", doubt("link", "Order history")); assertEquals("always", doubt("link", "Unsubscribe")); assertEquals("no", doubt("button", "Account", folds = true)); assertEquals("always", doubt("StaticText", "Delete"))
