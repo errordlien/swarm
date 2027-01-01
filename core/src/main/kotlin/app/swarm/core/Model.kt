@@ -73,6 +73,12 @@ data class ToolCall(
     val asking: Boolean = false,
     /** What the arguments don't show, like the note an id stands for. */
     val about: String? = null,
+    /** Why the person is asked, if that isn't plain. */
+    val why: String? = null,
+    /** What the button for "always" says, if not the usual. */
+    val always: String? = null,
+    /** There's no "always" for this one. */
+    val once: Boolean = false,
     /** What the file it writes held before, if that's short enough to keep. */
     val before: String? = null,
     val result: String? = null,
@@ -372,6 +378,8 @@ data class Settings(
     val servers: List<ToolServer> = emptyList(),
     /** Offer to read web pages. */
     val webPages: Boolean = true,
+    /** Go ahead with what's routine and ask only about the rest: see [Doubt]. Not synced, or the server could turn it back on. */
+    val routine: Boolean = true,
     /** Run code and search on the person's Honeycomb, where it offers that. Not synced: the server could turn it on, and files used with code go there. */
     val serverTools: Boolean = true,
     /** Whether code may run on this device when no server does it. Only for this device. */
