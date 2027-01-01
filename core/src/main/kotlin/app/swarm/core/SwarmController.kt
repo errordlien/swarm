@@ -2241,8 +2241,11 @@ class SwarmController(
      * provider that doesn't list its models is saved too. One that only other
      * devices can get to isn't checked: they find out what it has, and say so.
      */
-    suspend fun saveProvider(provider: Provider, key: String?, unlisted: Boolean = false): List<String> {
-        val before = state.value.settings.providers.firstOrNull { it.id == provider.id }
+    suspend fun saveProvider(new: Provider, key: String?, unlisted: Boolean = false): List<String> {
+        val before = state.value.settings.providers.firstOrNull { it.id == new.id }
+        // Saved on this device, so that's whose localhost it is, beside any others that have it.
+        val me = state.value.settings.me ?: if (new.onlyHere && state.value.settings.hive != null) links.identity() else null
+        val provider = if (new.onlyHere && me != null) new.copy(on = (before?.takeIf { it.baseUrl == new.baseUrl }?.on.orEmpty() + me).distinct().sorted()) else new
         val use = key?.trim() ?: keys[provider.id]?.takeIf { before?.baseUrl == provider.baseUrl }
         val models = if (provider.local && state.value.settings.me !in provider.on!!) emptyList() else try {
             client.models(provider, use)
@@ -2355,7 +2358,7 @@ class SwarmController(
         if (me != null) state.value.settings.ours().filter { it.onlyHere }.forEach { lone ->
             // Moved to localhost on this device only. The others have it at another address, under the same id.
             val name = SettingsSync.PROVIDER + lone.id
-            val both = state.value.settings.run { listOfNotNull(hive, paused) }.any { copy -> copy.sections.values.any { name in HiveSection.entries(it) } }
+            val both = state.value.settings.run { listOfNotNull(hive, paused) }.any { copy -> copy.seen[name]?.let { it.print == null } == true }
             val id = if (both) newId() else lone.id
             if (both) {
                 Synced().renameProvider(lone.id, id)
