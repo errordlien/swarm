@@ -32,12 +32,15 @@ import app.swarm.core.SwarmState
 import app.swarm.core.ToolServer
 import app.swarm.core.visible
 
-private val NAMES = listOf("Allow", "Ask", "Off")
+/** What can be picked for [server]. Auto needs Swarm to know what the tools do. */
+private fun picks(server: ToolServer) = Permission.entries.filter { it != Permission.AUTO || server.known }
+
+private fun name(may: Permission) = when (may) { Permission.ALLOW -> "Allow"; Permission.AUTO -> "Auto"; Permission.ASK -> "Ask"; Permission.OFF -> "Off" }
 
 /** How many tools a server has, and what they may do. */
 internal fun toolsLine(server: ToolServer): String {
     val by = server.tools.groupingBy { server.permission(it.name) }.eachCount()
-    val said = listOf(Permission.ALLOW to "allowed", Permission.ASK to "ask first", Permission.OFF to "off").mapNotNull { (may, word) -> by[may]?.let { it to word } }
+    val said = listOf(Permission.ALLOW to "allowed", Permission.AUTO to "on auto", Permission.ASK to "ask first", Permission.OFF to "off").mapNotNull { (may, word) -> by[may]?.let { it to word } }
     if (server.tools.isEmpty()) return "0 tools"
     val total = "${server.tools.size} ${if (server.tools.size == 1) "tool" else "tools"}"
     return total + (if (said.size == 1) ", " else ": ") + if (said.size == 1) (if (server.tools.size == 1 && said[0].second == "ask first") "asks first" else said[0].second) else said.joinToString { (count, word) -> "$count ${if (count == 1 && word == "ask first") "asks first" else word}" }
@@ -62,12 +65,12 @@ internal fun ToolPermissions(server: ToolServer, state: SwarmState, swarm: Swarm
             problem?.let { item { Text("Couldn't check for new tools. $it", style = small, color = MaterialTheme.colorScheme.error) } }
             item {
                 Panel {
-                    val later = when (server.permission("")) { Permission.ALLOW -> "Tools it adds later are allowed too."; Permission.ASK -> "Tools it adds later will ask first."; Permission.OFF -> "Tools it adds later will be off." }
+                    val later = when (server.permission("")) { Permission.ALLOW -> "Tools it adds later are allowed too."; Permission.AUTO -> "Tools it adds later are on auto too."; Permission.ASK -> "Tools it adds later will ask first."; Permission.OFF -> "Tools it adds later will be off." }
                     Bulk("All ${server.tools.size} tools", later, server, server.tools) { swarm.permit(server.id, it) }
                 }
             }
             item {
-                Text("Allow runs a tool without asking. Ask shows you each use first, unless you've said always in that chat. Off hides it from models. Watches and scheduled tasks always ask, until you say always there.", style = small, color = quiet)
+                Text("Allow runs a tool without asking. ${if (server.known) "Auto goes ahead with routine work and asks about the rest. " else ""}Ask shows you each use first, unless you've said always in that chat. Off hides it from models. Watches and scheduled tasks always ask, until you say always there.", style = small, color = quiet)
             }
             if (server.tools.any { server.permission(it.name) == Permission.ALLOW && !it.reads }) item {
                 Text("Models use allowed tools on their own. A web page or file a model reads could trick it into misusing them.", style = small, color = MaterialTheme.colorScheme.error)
@@ -105,7 +108,8 @@ private fun LazyListScope.tools(tools: List<ServerTool>, server: ToolServer, set
     Column(Modifier.fillMaxWidth().padding(top = if (i > 0) 12.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(visible(tool.title ?: tool.name), Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-            Choices(NAMES, server.permission(tool.name).ordinal) { set(tool, Permission.entries[it]) }
+            val picks = picks(server)
+            Choices(picks.map(::name), picks.indexOf(server.permission(tool.name))) { set(tool, picks[it]) }
         }
         if (about.isNotEmpty()) Text(about, Modifier.fillMaxWidth().clickable(onClickLabel = if (whole) "Show less" else "Show all of it") { whole = !whole }, maxLines = if (whole) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
     }
@@ -118,7 +122,8 @@ private fun Bulk(title: String, about: String, server: ToolServer, tools: List<S
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Choices(NAMES, same?.ordinal ?: -1) { onPick(Permission.entries[it]) }
+            val picks = picks(server)
+            Choices(picks.map(::name), picks.indexOf(same)) { onPick(picks[it]) }
         }
         Text(if (same == null) "$about They differ now, and picking one sets them all." else about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

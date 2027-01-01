@@ -236,14 +236,16 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
     if (platform.isDesktop) Text("To let one work with files and run commands on this PC, press + beside the message box and pick a folder.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     val offers = listOfNotNull((if (state.offers.office) "run code and work on documents" else "run code").takeIf { state.offers.code }, "search the web".takeIf { state.offers.search }).joinToString(if (state.offers.office) ", and " else " and ")
     Panel {
-        SwitchRow("Read web pages", state.settings.webPages, "Asks first for each site, unless a search found it.", swarm::allowWebPages)
+        SwitchRow("Do routine work without asking", state.settings.routine, "Reading public websites, changing files in a Git repository, everyday Git commands, and pushing to a branch of its own. It still asks about the main branch, your home network, passwords and keys, and anything it can't be sure of. Turn this off to be asked every time on this device.", swarm::allowRoutine)
+        HorizontalDivider(color = line)
+        SwitchRow("Read web pages", state.settings.webPages, if (state.settings.routine) "Asks first if an address could carry something out of the chat, or is on your own network." else "Asks first for each site, unless a search found it.", swarm::allowWebPages)
         if (offers.isNotEmpty()) {
             HorizontalDivider(color = line)
             SwitchRow(
                 "Use your Honeycomb to $offers", state.settings.serverTools,
                 listOfNotNull(
                     "Code, and the files it works on, are sent there without the encryption your saved chats have, and deleted ${if (state.offers.office) "within two hours of the last use" else "afterwards"}.".takeIf { state.offers.code },
-                    "Code reaches the internet only when you allow it, and only the sites you're shown.".takeIf { state.offers.code && state.offers.internet },
+                    "Code reaches the internet only to install packages, or when you allow it, and then only the sites you're shown.".takeIf { state.offers.code && state.offers.internet },
                     "Searches go through it to several search engines.".takeIf { state.offers.search },
                 ).joinToString(" "),
                 swarm::useServerTools,

@@ -55,11 +55,12 @@ and 16,000 tokens at the most. It can't change them.
 
 ## Tools
 
-Models that support tools can work in steps, and Swarm asks you before anything
-that changes something.
+Models that support tools can work in steps. Routine work goes ahead by itself,
+and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
 
 - **On a PC**, press **+** beside the message box and pick a folder. The model can read and
-  search files there. It asks before changing a file or running a command.
+  search files there. It asks before changing a file or running a command,
+  except for routine work in a Git repository.
   Commands run as you, so they can reach anything you can: read them first.
 - **In a project**, link as many folders as you like, each on any of your
   devices. See [Folders in projects](#folders-in-projects).
@@ -74,17 +75,18 @@ that changes something.
   (models never see it). You can also set all of them at once, or only those the
   server says just look things up. That's the server's word, so Swarm can't
   promise it. New servers start on Ask, and tools a server adds later follow what
-  you last picked for all of them.
+  you last picked for all of them. GitHub, and the servers that only look up
+  public documentation, also have **Auto**, and start on it: see
+  [When Swarm asks](#when-swarm-asks).
 - **Microsoft 365 and Terraform's registry** are in the same list, but Swarm
   talks to them itself. Microsoft 365 reads Outlook mail, the calendar and
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
   At work it can also read shared mailboxes: name each one in its settings.
-- **Web pages** can be read, asking once per site.
+- **Web pages** can be read. Swarm asks when an address could carry something out
+  of the chat.
 - **Web search** goes through your own [Honeycomb](https://github.com/errordlien/Honeycomb)
-  once its admin turns on AI tools and you're signed in with Matrix. Pages a
-  search found can be read without asking, because the model didn't make up the
-  address. No Honeycomb? Add Exa or Tavily under **Add tools**.
+  once its admin turns on AI tools and you're signed in with Matrix. No Honeycomb? Add Exa or Tavily under **Add tools**.
 - **Research** (under **+** beside the message box) has the model search widely,
   check sources against each other and write a report with links.
 - **Code** in Python, JavaScript, PowerShell or shell (with Terraform) runs in a sandbox on your Honeycomb,
@@ -128,7 +130,9 @@ that changes something.
   right than a big one.
 - **Internet for code** is off unless a job needs it, for example to install a
   PowerShell module and check that a command exists, or for `terraform init` and
-  `validate`. Swarm then asks you first and names the sites. The code reaches
+  `validate`. It can install packages from PyPI, npm, the PowerShell Gallery and
+  Terraform's registry without asking, unless the code looks like it sends
+  something too. For any other site Swarm asks you first and names it. The code reaches
   exactly those, never your home network, the server or the PC it runs on. Code
   with internet can also send those sites what it was given, so read the list
   before you say yes. On Honeycomb the admin turns this on separately, under
@@ -155,6 +159,43 @@ that changes something.
   them empty. In a PDF, Swarm can fill in a form and pick, reorder, turn or join
   pages, but not change the words on a page.
 
+### When Swarm asks
+
+Something a model reads, like a web page, an issue or a file, can try to steer it.
+So Swarm goes by what a step would do, never by what the model says about it.
+
+Goes ahead by itself:
+
+- Reading public websites: addresses from a search, from a page already read or
+  from you, well-known developer sites, and others the model thinks of when
+  they're only a few plain words.
+- Changing text files in a Git repository on the PC that does the work. Every
+  change shows in the chat.
+- Everyday Git: looking, adding, committing, switching branches, fetching,
+  merging, and pushing to a branch that isn't the main one. Git is asked first
+  where a push would go.
+- On GitHub: reading, and making branches, commits on them and pull requests in
+  repositories you can push to.
+- Installing packages in the code sandbox.
+
+Still asks:
+
+- Changing the main branch, here or through GitHub, each time, even where GitHub
+  is set to Allow. Also tags, force pushes, merging pull requests, and comments or
+  reviews others will see.
+- Builds and tests, as those run the project's code on your PC. Say always once,
+  and it covers that tool in that folder for the chat.
+- Any other command, and Git commands in a repository with its own scripts.
+- Files that hold secrets or make things run by themselves: `.env`, keys, Git's
+  hooks, GitHub's workflows.
+- Addresses on your home network, and ones the model made up that could carry
+  something from the chat to whoever runs the site.
+- Everything but reading public websites in watches and scheduled tasks, as
+  nobody is there to notice.
+
+This makes it hard to misuse a model, not impossible. Turn off **Do routine work
+without asking** in Settings to be asked every time on that device.
+
 ## Docs in projects
 
 Every project keeps its own documentation: Markdown documents under **Docs** in
@@ -178,7 +219,7 @@ your chats are. Its name is a fingerprint, as a title there would be readable.
 
 Open a project's **Files** and add a folder **On this device**, on Windows or
 Android. Every chat in the project can then list, read and search its folders,
-and asks before changing a file. Link a folder as read only and it can't.
+and asks before changing a file, unless it's [routine](#when-swarm-asks). Link a folder as read only and it can't.
 
 - Nothing is copied. A folder stays on the device that has it, and your other
   devices use it through that one, so Swarm has to be open there. If it isn't,

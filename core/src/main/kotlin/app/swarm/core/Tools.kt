@@ -139,7 +139,7 @@ internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages()): 
     return Tool(
         name = "read_web_page",
         title = "Read a web page",
-        description = "Fetches one web page and returns its text. Needs a full address. It can't search or sign in. Prefer addresses you were given, or found on a page, over ones you make up.",
+        description = "Fetches one web page and returns its text. Needs a full address. It can't search or sign in.",
         schema = schema(Triple("url", "string", "Full address, starting with https://")),
         extra = true,
         // Turned down below, without bothering anyone.

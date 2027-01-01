@@ -164,6 +164,27 @@ class SwarmControllerTest {
         assertTrue("\"name\":\"edit_document\"" in server.takeRequest().body!!.utf8())
     }
 
+    @Test fun `routine work in a repository goes ahead, and the switch brings the questions back`() = runBlocking {
+        val work = folder.newFolder("work")
+        org.junit.Assume.assumeTrue(runCatching { ProcessBuilder("git", "init", "-q", work.path).start().waitFor() == 0 }.getOrDefault(false))
+        swarm.workIn(work.path)
+        val calls = calls("write_file" to "{\"path\":\"a.txt\",\"content\":\"ham\"}", "run_command" to "{\"command\":\"git add a.txt; git status --short\"}")
+        server.enqueue(calls); server.enqueue(sse("done"))
+        swarm.send("Go")
+        val reply = swarm.settled().open!!.path().last()
+        assertEquals(listOf(CallState.DONE, CallState.DONE), reply.steps.single().calls.map { it.state })
+        assertTrue(reply.steps.single().calls[1].result!!.contains("a.txt"))
+        // An argument these rules don't know about makes it a question.
+        server.enqueue(calls("run_command" to "{\"command\":\"git status\",\"secrets\":[\"x\"]}"))
+        swarm.send("Again")
+        swarm.asking(); swarm.stop(); swarm.settled()
+        swarm.allowRoutine(false)
+        server.enqueue(calls)
+        swarm.send("Once more")
+        assertTrue(swarm.asking().steps.single().calls[0].asking)
+        swarm.stop()
+    }
+
     @Test fun `stops while asking`() = runBlocking {
         swarm.workIn(folder.newFolder("work").path)
         server.enqueue(calls("run_command" to "{\"command\":\"echo hi\"}"))
