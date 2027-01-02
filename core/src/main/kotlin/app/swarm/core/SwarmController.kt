@@ -823,6 +823,65 @@ class SwarmController(
         return ask(chat.copy(leafId = reply.parentId), emptyList(), model, turn, reports = asked?.fromTeam == true)
     }
 
+    /** Chats whose files are being put back just now. */
+    private val undoing = ConcurrentHashMap.newKeySet<String>()
+
+    /** Puts files back to how they were before the reply [messageId], as far as they're still as the chat left them. */
+    fun undo(chatId: String, messageId: String) {
+        if (links.tellHome(Act.UNDO, "$chatId/$messageId")) return
+        val chat = state.value.chats[chatId] ?: return
+        if (chat.undoable(messageId).isEmpty()) return
+        if (chat.busy) { alert("Stop the reply first."); return }
+        if (!undoing.add(chatId)) return
+        val messages = chat.since(messageId).filter { m -> m.edits.any { it.state == EditState.DONE } }.mapTo(HashSet()) { it.id }
+        fun change(message: String, with: (FileEdit) -> FileEdit) = mutable.update { s ->
+            val now = s.chats[chatId] ?: return@update s
+            val one = now.messages.firstOrNull { it.id == message } ?: return@update s
+            s.copy(chats = s.chats + (chatId to now.replace(one.copy(edits = one.edits.map { if (it.state == EditState.DONE) with(it) else it }))))
+        }
+        scope.launch {
+            val heard = ConcurrentHashMap.newKeySet<String>()
+            try {
+                val places = undoPlaces(chat)
+                engine.undoing.undo(chatId, messages, places) { kept, how ->
+                    heard += "${kept.message}\n${kept.path}"
+                    change(kept.message) { if (it.path == kept.path && it.folder == kept.folder) it.how() else it }
+                }
+                // What's listed but isn't kept any more.
+                messages.forEach { id -> change(id) { if ("$id\n${it.path}" in heard) it else it.copy(state = EditState.FINAL, why = "The version before isn't kept any more.") } }
+            } catch (e: IOException) {
+                alert("Couldn't undo that: ${e.message ?: e::class.simpleName}")
+            } finally {
+                undoing -= chatId
+                withContext(NonCancellable) { save(chatId) }
+                links.changed()
+            }
+        }
+    }
+
+    /** Finds the folders that [chat]'s replies changed files in. */
+    private fun undoPlaces(chat: Conversation): (KeptEdit) -> FolderFiles {
+        val project = state.value.project(chat.projectId)
+        val mounts = folders.mounts(project?.links.orEmpty())
+        return { kept ->
+            val repository = kept.copies?.let { project?.onGitHub.orEmpty().firstOrNull { "repository ${it.lowercase()}" == kept.key } ?: throw ChatException("That repository isn't linked to the project any more.") }
+            when {
+                repository != null -> engine.checkouts.open(kept.copies, repository, null)
+                else -> mounts.firstOrNull { it.key == kept.key }?.also { if (it.readOnly) throw ChatException("\"${it.name}\" is linked for reading only.") }?.files
+                    ?: picked(chat)?.takeIf { it.key == kept.key }?.files
+                    ?: throw ChatException("The folder isn't linked any more.")
+            }
+        }
+    }
+
+    /** The folder picked for [chat] itself. */
+    private fun picked(chat: Conversation): Mount? {
+        val path = chat.folder ?: return null
+        if (!leads) return state.value.allowed(path, null)?.let { Mount("", it, it, readOnly = false, LocalFiles(File(it))) }
+        val device = chat.tied?.takeIf { it != HERE } ?: chat.model?.device ?: return null
+        return folders.picked(device, path, emptyList()).also { links.lentFolders[it.key] = device }
+    }
+
     fun stop() {
         val s = state.value
         val chat = s.open ?: return
@@ -1209,6 +1268,7 @@ class SwarmController(
     private fun handedTo(reply: Message): String? = state.value.home?.id ?: reply.model?.device?.takeIf { id -> !leads || state.value.settings.devices.none { it.id == id && it.lends } }
 
     private fun ask(chat: Conversation, said: List<Message>, model: ModelRef, turn: Turn? = null, quiet: Boolean = turn != null, mail: List<Mail> = emptyList(), reports: Boolean = mail.isNotEmpty(), cut: Cut? = null, replyId: String = newId(), /** Nobody asked for it just now. */ byItself: Boolean = turn?.alone != null): Boolean = synchronized(starting) {
+        if (chat.id in undoing) return alert("Swarm is putting files back. Try again in a moment.")
         val settings = state.value.settings
         val borrowed = borrowed(model)
         val provider = borrowed?.first ?: settings.provider(model.providerId)
@@ -1275,7 +1335,7 @@ class SwarmController(
         val away = started.folder?.takeIf { leads }?.let { path -> (started.tied?.takeIf { it != HERE } ?: model.device)?.let { it to path } }
         val mounts = folders.mounts(linked).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, repos = project?.onGitHub.orEmpty(), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, recorder = Recorder(engine.undoing, started.id, reply.id), repos = project?.onGitHub.orEmpty(), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
             far = borrowed?.second, lent = if (leads) { have -> links.lent(mounts, turn?.alone != null, have) } else null,
             web = state.value.webOnTeam(started) || turn?.web == true, desk = state.value.desk(started, turn?.alone != null), leave = turn?.leave ?: Leave(), resting = resting.takeIf { byItself })
         start(started.id, reply) {
@@ -2589,6 +2649,7 @@ class SwarmController(
             Act.TEAM -> stopTeam(ask.id)
             Act.CARRY_ON -> carryOn(ask.id)
             Act.REFRESH -> Unit
+            Act.UNDO -> undo(ask.id.substringBefore('/'), ask.id.substringAfter('/'))
         }
 
         /** Keeps an app's sign-ins, and says which it needn't any more. */

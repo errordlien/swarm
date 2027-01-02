@@ -28,13 +28,17 @@ import app.swarm.core.Conversation
 import app.swarm.core.Device
 import app.swarm.core.DeviceCard
 import app.swarm.core.DeviceCheck
+import app.swarm.core.EditKind
+import app.swarm.core.EditState
+import app.swarm.core.FileEdit
 import app.swarm.core.FolderKind
 import app.swarm.core.FolderPlaces
+import app.swarm.core.Guide
 import app.swarm.core.HeldFolder
 import app.swarm.core.HiveCopy
 import app.swarm.core.LocalFiles
-import app.swarm.core.Mail
 import app.swarm.core.MAIN_CHANNEL
+import app.swarm.core.Mail
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
@@ -51,6 +55,7 @@ import app.swarm.core.Role
 import app.swarm.core.SecretStore
 import app.swarm.core.ServerTool
 import app.swarm.core.Settings
+import app.swarm.core.Skill
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -66,6 +71,7 @@ import app.swarm.core.Watch
 import app.swarm.core.WatchRun
 import app.swarm.core.WatchedTab
 import app.swarm.core.artifacts
+import app.swarm.core.builtInSkills
 import app.swarm.core.coordinatorId
 import app.swarm.core.document
 import app.swarm.ui.ActivityScreen
@@ -80,6 +86,8 @@ import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.DocEditor
 import app.swarm.ui.DocPopup
+import app.swarm.ui.Edits
+import app.swarm.ui.GuideEditor
 import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
 import app.swarm.ui.ImageModelDialog
@@ -97,17 +105,19 @@ import app.swarm.ui.RepositoryDialog
 import app.swarm.ui.SearchBox
 import app.swarm.ui.ServerDialog
 import app.swarm.ui.ServerPicker
-import app.swarm.ui.ToolPermissions
-import app.swarm.ui.ToolView
 import app.swarm.ui.SettingsPage
 import app.swarm.ui.SettingsScreen
+import app.swarm.ui.SkillEditor
+import app.swarm.ui.SkillPicker
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmMark
 import app.swarm.ui.SwarmTheme
-import app.swarm.ui.WatchDialog
-import app.swarm.ui.WatchList
+import app.swarm.ui.ToolPermissions
+import app.swarm.ui.ToolView
 import app.swarm.ui.Uploaded
 import app.swarm.ui.UploadedText
+import app.swarm.ui.WatchDialog
+import app.swarm.ui.WatchList
 import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
@@ -131,12 +141,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import app.swarm.core.Guide
-import app.swarm.core.Skill
-import app.swarm.core.builtInSkills
-import app.swarm.ui.GuideEditor
-import app.swarm.ui.SkillEditor
-import app.swarm.ui.SkillPicker
 
 /** Draws the real screens off screen, so a crash or a blank window fails the build. Pictures go in build/screens. */
 class ScreensTest {
@@ -702,6 +706,16 @@ class ScreensTest {
         draw("checklist-wide", 1180, 800, dark = true, open = "plan")
         draw("checklist-phone", 400, 800, dark = false, open = "plan")
         draw("plan-phone", 400, 500, dark = false, open = null) { ToolView(plan, DesktopPlatform()) {} }
+    }
+
+    @Test fun `draws what a reply changed, to undo`() {
+        fun edit(path: String, kind: EditKind, state: EditState = EditState.DONE, why: String? = null) = FileEdit("quotes", path, kind, state, why)
+        val first = Message("b", "a", Role.ASSISTANT, "GST is in the total now.", edits = listOf(edit("src/Quote.kt", EditKind.CHANGED, why = "It has changed since, so it was left alone."), edit("src/QuoteTest.kt", EditKind.MADE), edit("old/Tax.kt", EditKind.DELETED, EditState.UNDONE)), createdAt = 2)
+        val second = Message("d", "c", Role.ASSISTANT, "Done.", edits = listOf(edit("README.md", EditKind.CHANGED)), createdAt = 4)
+        val chat = Conversation("edits", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1), first, Message("c", "b", Role.USER, "And say so in the readme", createdAt = 3), second), "d")
+        ChatStore(folder.root).saveChat(chat)
+        draw("edits-wide", 1180, 700, dark = true, open = "edits")
+        draw("edits-phone", 400, 400, dark = false, open = null, before = { swarm = it }) { Edits(chat, first, swarm!!.state.value, swarm!!, shown = true) }
     }
 
     @Test fun `draws changes to code`() {

@@ -41,6 +41,9 @@ interface FolderFiles {
      */
     suspend fun write(path: String, bytes: ByteArray, over: String?): String
 
+    /** Deletes a file that's still at version [over]. */
+    suspend fun delete(path: String, over: String): Unit = throw ChatException("Swarm can't delete files there.")
+
     /** Looks through the text files under [path] for lines with [text] in them, ignoring case. */
     suspend fun search(path: String, text: String): Hits = searchThrough(path, text)
 }
@@ -117,7 +120,13 @@ class Mount(
     val files: FolderFiles,
     /** Set if commands can run in it. */
     val folder: File? = null,
-)
+) {
+    /** Set while a reply's changes are kept track of. */
+    internal var recorder: Recorder? = null
+        private set
+
+    internal fun recorded(by: Recorder?) = Mount(name, where, key, readOnly, files, folder).also { it.recorder = by }
+}
 
 /** Somewhere in a linked folder. [shown] is how the model writes it. */
 internal class Spot(val mount: Mount, val path: String, val shown: String) {
@@ -238,7 +247,7 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         val place = spot.mount.key to spot.path
         val now = spot.mount.files.version(spot.path)
         seen[place]?.let { if (it != now) { seen.remove(place); throw ChangedException(spot.shown) } }
-        seen[place] = spot.mount.files.write(spot.path, content.encodeToByteArray(), now)
+        seen[place] = spot.write(content.encodeToByteArray(), now)
         return ToolResult(if (now == null) "Created ${spot.shown}." else "Replaced ${spot.shown}.")
     }
 
@@ -261,7 +270,7 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
         val before = textOf(spot.shown, content)
         if (!before.encodeToByteArray().contentEquals(content.bytes)) throw ChatException("\"${spot.shown}\" isn't UTF-8 text, so changing it could damage it.")
         val after = replaced(before, args.need("old_text"), args.need("new_text"))
-        val written = spot.mount.files.write(spot.path, after.encodeToByteArray(), content.version)
+        val written = spot.write(after.encodeToByteArray(), content.version)
         val place = spot.mount.key to spot.path
         // The old text matching doesn't mean the model knows of anything else that's new in there.
         if (seen[place] == content.version) seen[place] = written
@@ -377,6 +386,13 @@ class LocalFiles(folder: File) : FolderFiles {
         file.parent?.let(Files::createDirectories)
         save(file, bytes)
         mark(file)
+    }
+
+    override suspend fun delete(path: String, over: String): Unit = disk {
+        val file = resolve(path)
+        if (Files.isDirectory(file)) throw ChatException("\"$path\" is a folder.")
+        if (!Files.exists(file) || mark(file) != over) throw ChangedException(path)
+        Files.delete(file)
     }
 
     /** Quicker than file by file, and sees links for what they are. */

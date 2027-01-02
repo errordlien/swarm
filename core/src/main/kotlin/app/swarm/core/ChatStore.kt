@@ -187,6 +187,9 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null, 
     internal fun loadRepo(chatId: String, name: String): ByteArray? = repoFile(chatId, name).takeIf { it.isFile }?.let { it.setLastModified(System.currentTimeMillis()); bytes(it) }
 
     @Synchronized
+    internal fun dropRepo(chatId: String, name: String) { repoFile(chatId, name).delete() }
+
+    @Synchronized
     internal fun dropRepos(chatId: String) { val start = part("chat $chatId") + "-"; repos.listFiles().orEmpty().filter { it.name.startsWith(start) }.forEach { it.delete() } }
 
     /** Deletes copies for chats that aren't in [chats] and weren't used since [copies], and downloads not used since [downloads]. */

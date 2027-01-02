@@ -164,10 +164,10 @@ internal sealed interface Ask {
 
 /** [HALT] and [CARRY_ON] take a chat, [THREAD] a thread, [TEAM] a project, and [REFRESH] a tool server. */
 @Serializable
-internal enum class Act { HALT, THREAD, TEAM, CARRY_ON, REFRESH }
+internal enum class Act { HALT, THREAD, TEAM, CARRY_ON, REFRESH, UNDO }
 
 @Serializable
-internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
+internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH, DELETE }
 
 @Serializable
 internal sealed interface Told {

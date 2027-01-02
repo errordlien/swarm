@@ -482,6 +482,7 @@ private fun Reply(chat: Conversation, message: Message, corrected: Boolean, stat
         }
         if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform) { onOpen(spot(message.id, message.steps.size, it)) } }
         if (!streaming) message.question()?.let { QuestionCard(it, chat.answerTo(message), false) { said -> swarm.send(said) } }
+        if (!streaming && message.edits.isNotEmpty()) Edits(chat, message, state, swarm)
         if (!streaming) LookedIn(message, state, swarm)
         message.notice?.let {
             val failed = message.state == MessageState.FAILED

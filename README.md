@@ -134,6 +134,10 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   you write before then is still about the plan, unless you take the tag off.
 - **A checklist** shows the steps of longer work above the message box, and ticks them
   off as the model goes. Press it to see them all.
+- **Undo** under a reply puts the files it changed back to how they were before it, and
+  undoes what later replies changed too. It works in linked folders, cloud drives and
+  repository copies. A file that someone else changed since is left alone, and what
+  commands changed in a folder on a PC can't be undone.
 - **Code review**: press **+** beside the message box, pick **Review code**, then paste a
   GitHub pull request's link, pick a folder on a PC, or paste code. Public pull
   requests need nothing set up. With GitHub added in Settings, private ones work
