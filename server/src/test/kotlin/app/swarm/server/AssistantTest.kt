@@ -267,11 +267,6 @@ class AssistantTest {
         say("yes", replyTo = asks.first)
         assertTrue("questions to fill in" in heard().second)
         assertTrue(used.isEmpty())
-        // Nor with one in a notification.
-        val news = withTimeout(5_000) { a.swarm.state.first { s -> s.news.any { it.question?.form == true } } }.news.single { it.question != null }
-        assertTrue(news.question!!.about.isEmpty() && "fill in" in news.text)
-        assertNotNull(a.swarm.settle(news.id, yes = true))
-        assertTrue(a.questions.value.isNotEmpty())
         val q = a.questions.value.single()
         fun sent(text: String) = filledIn(q.what, Json.parseToJsonElement(text) as JsonObject)
         listOf("""{"answer":"yes"}""", """{"answer":"yes","filled":{"copies":["2"]}}""", """{"answer":"yes","filled":{"folder":["In"],"copies":["two"]}}""").forEach { assertTrue(it, runCatching { sent(it) }.exceptionOrNull() is ChatException) }
@@ -279,6 +274,20 @@ class AssistantTest {
         a.answer(q, Answer.ONCE, sent("""{"answer":"yes","filled":{"folder":["Inbox"],"copies":["2"]}}"""))
         assertEquals("Done", heard().second)
         assertTrue(used.single(), """"content":{"folder":"Inbox","copies":2}""" in used.single())
+    }
+
+    @Test fun `a form isn't answered with a yes in a notification`() = runBlocking<Unit> {
+        assertNull(a.save(Task(id = "t1", title = "Report", instructions = "Mail Bob", plan = Plan("2026-12-30T10:00", Repeat.DAILY))))
+        answers += calls("Mail_send_mail", """{"to":"Ask first"}"""); answers += says("Mailed")
+        suspend fun asks(form: Boolean) = withTimeout(5_000) { a.swarm.state.first { s -> s.news.any { it.question?.form == form } } }.news.single { it.question != null }
+        assertNull(a.runNow("t1"))
+        assertNull(a.swarm.settle(asks(form = false).id, yes = true))
+        val news = asks(form = true)
+        assertTrue(news.text, news.question!!.about.isEmpty() && "fill in" in news.text)
+        assertNotNull(a.swarm.settle(news.id, yes = true))
+        assertTrue(used.isEmpty())
+        assertNull(a.swarm.settle(news.id, yes = false))
+        withTimeout(5_000) { a.swarm.state.first { s -> s.news.none { it.question != null } } }
     }
 
     @Test fun `what tasks say and ask is news for the apps too, and a pause holds them`() = runBlocking {

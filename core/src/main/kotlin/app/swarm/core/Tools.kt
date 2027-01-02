@@ -69,7 +69,7 @@ class Tool(
     internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, changes, publishes, reads, run)
 
     /** With another [schema], and another way to [run] it. What it looks at before it's asked about stays the same. */
-    internal fun changed(schema: JsonObject, run: suspend (JsonObject) -> ToolResult): Tool = Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready?.let { old -> { args, outside, web -> old(args, outside, web).let { it.changed(schema, run) } } }, changes, publishes, run)
+    internal fun changed(schema: JsonObject, run: suspend (JsonObject) -> ToolResult): Tool = Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready?.let { old -> { args, outside, web -> old(args, outside, web).let { it.changed(schema, run) } } }, changes, publishes, reads, run)
 
     fun forModel(): JsonObject = buildJsonObject {
         put("type", "function")
