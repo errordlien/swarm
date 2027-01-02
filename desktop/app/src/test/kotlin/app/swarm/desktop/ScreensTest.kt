@@ -79,10 +79,12 @@ import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
 import app.swarm.ui.ImageModelDialog
 import app.swarm.ui.ImportDialog
+import app.swarm.ui.MemoriesPage
 import app.swarm.ui.MemorySection
 import app.swarm.ui.ModelPicker
 import app.swarm.ui.NetworkFolderDialog
 import app.swarm.ui.NewProject
+import app.swarm.ui.NoteDialog
 import app.swarm.ui.OpenArtifact
 import app.swarm.ui.ProjectList
 import app.swarm.ui.ProjectScreen
@@ -590,10 +592,22 @@ class ScreensTest {
 
     @Test fun `draws memory`() {
         val chat = Conversation("c", "Moving house", 1, 1)
-        val notes = listOf(Note("1", "Lives in Brisbane", 5, core = true, from = "c"), Note("2", "Runs Unraid at home, with Honeycomb and Swarm on it", 4, from = "c")) + (3..60).map { Note("$it", "Fact number $it, long enough to wrap onto a second line on a phone.", 1) }
-        val state = SwarmState(loaded = true, chats = mapOf("c" to chat), settings = Settings(notes = notes, learnSpent = 12_400, learnSpentOn = java.time.LocalDate.now().toString()))
+        val now = System.currentTimeMillis()
+        val day = 24 * 60 * 60 * 1000L
+        val notes = listOf(
+            Note("1", "Lives in Brisbane", now, core = true, from = "c"), Note("2", "Runs Unraid at home, with Honeycomb and Swarm on it", now - 2 * day, from = "c"),
+            Note("3", "Likes short answers in Australian English", now - 3 * day, core = true), Note("4", "Is allergic to penicillin", now - 12 * day),
+        ) + (5..60).map { Note("$it", "Fact number $it, long enough to wrap onto a second line on a phone.", now - it * 9 * day) }
+        val settings = Settings(notes = notes, learnSpent = 12_400, learnSpentOn = java.time.LocalDate.now().toString())
+        val state = SwarmState(loaded = true, chats = mapOf("c" to chat), settings = settings)
         val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default))
-        draw("memory-phone", 400, 1100, dark = true, open = null) { Column(Modifier.fillMaxSize().padding(16.dp), Arrangement.spacedBy(10.dp)) { MemorySection(state, swarm, DesktopPlatform()) } }
+        draw("memory-phone", 400, 700, dark = true, open = null) { Column(Modifier.fillMaxSize().padding(16.dp), Arrangement.spacedBy(10.dp)) { MemorySection(state, swarm) {} } }
+        draw("memories-phone", 400, 860, dark = true, open = null) { MemoriesPage(state, swarm, DesktopPlatform(), 16.dp) {} }
+        draw("memories-none-phone", 400, 860, dark = false, open = null) { MemoriesPage(SwarmState(loaded = true), swarm, DesktopPlatform(), 16.dp) {} }
+        draw("memory-change-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NoteDialog(notes[0], "Moving house", swarm, {}, {}) {} } }
+        // All the way there and back from Settings, with a mouse.
+        ChatStore(folder.root).apply { saveSettings(settings); saveChat(chat) }
+        draw("memories-wide", 1180, 900, dark = false, open = null, settings = true, page = SettingsPage.PERSONAL)
     }
 
     /** The Windows half of the Matrix library has to be in the app, and match the other half. */

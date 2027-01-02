@@ -1,6 +1,5 @@
 package app.swarm.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,16 +16,13 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -44,7 +40,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
 import app.swarm.core.MAX_FOUND
-import app.swarm.core.MAX_NOTE
 import app.swarm.core.MAX_NOTES
 import app.swarm.core.MEMORY_PROMPT
 import app.swarm.core.Note
@@ -60,22 +55,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
+/** Memory's place in Settings: whether it's used, and the way to what's in it. */
 @Composable
-fun MemorySection(state: SwarmState, swarm: SwarmController, platform: Platform) {
-    var editing by remember { mutableStateOf<Note?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf(false) }
-    var clearing by remember { mutableStateOf(false) }
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    val notes = state.notes
-    var looking by remember { mutableStateOf("") }
-    var most by remember { mutableStateOf(NOTES_SHOWN) }
+fun MemorySection(state: SwarmState, swarm: SwarmController, onManage: () -> Unit) {
     Text("Memory", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-    Text("Notes about you that go to every model you chat with, cloud ones included. Models that can use tools add to them as you talk.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    Text("What Swarm remembers about you goes to every model you chat with, cloud ones included. Models that can use tools add to it as you talk.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Panel {
-        SwitchRow("Use memory on this device", state.settings.memory, onChange = swarm::useMemory)
+        OpenRow("Manage memories", if (state.notes.isEmpty()) "Nothing remembered yet. Add something, or import it from another AI." else "${memories(state.notes.size)}. Search, change or delete them.", onManage, { Tile(Icons.Outlined.Psychology, 34.dp) })
         Line()
-        OpenRow("Import from another AI", "Swarm gives you a prompt to paste into ChatGPT, Claude, Gemini or Copilot.", { importing = true })
+        SwitchRow("Use memory on this device", state.settings.memory, onChange = swarm::useMemory)
         if (state.settings.memory) {
             Line()
             SwitchRow(
@@ -85,42 +73,9 @@ fun MemorySection(state: SwarmState, swarm: SwarmController, platform: Platform)
             if (state.settings.learn) LearnLimit(state, swarm)
         }
     }
-    if (notes.size > NOTES_SHOWN) SearchBox(looking, { looking = it; most = NOTES_SHOWN }, "Search ${notes.size} notes", Icons.Outlined.Search, Modifier.fillMaxWidth())
-    val found = remember(notes, looking) {
-        val words = looking.trim().split(' ').filter { it.isNotEmpty() }
-        notes.filter { note -> words.all { note.text.contains(it, ignoreCase = true) } }.sortedWith(compareByDescending<Note> { it.core }.thenByDescending { it.changedAt })
-    }
-    if (found.isNotEmpty()) Panel {
-        found.take(most).forEachIndexed { at, note ->
-            if (at > 0) Line()
-            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Change") { editing = note }.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                    Text(note.text, style = MaterialTheme.typography.bodyMedium)
-                    val about = listOfNotNull("In every chat".takeIf { note.core }, note.from?.let { state.chats[it] }?.let { "Picked up from \"${it.title}\"" })
-                    if (about.isNotEmpty()) Text(about.joinToString(". "), style = MaterialTheme.typography.bodySmall, color = quiet)
-                }
-                IconButton({ swarm.deleteNotes(listOf(note.id)) }) { Icon(Icons.Outlined.Close, "Delete \"${note.text}\"", tint = quiet) }
-            }
-        }
-        if (found.size > most) TextButton({ most += NOTES_SHOWN }, Modifier.padding(horizontal = 4.dp)) { Text("Show more") }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton({ adding = true }) { Text("Add a note") }
-        if (notes.isNotEmpty()) TextButton({ clearing = true }) { Text("Delete all", color = MaterialTheme.colorScheme.error) }
-    }
-    if (adding) NoteDialog(null, swarm) { adding = false }
-    if (importing) ImportDialog(notes, swarm, platform) { importing = false }
-    editing?.let { NoteDialog(it, swarm) { editing = null } }
-    if (clearing) AlertDialog(
-        onDismissRequest = { clearing = false },
-        title = { Text("Delete everything Swarm remembers?") },
-        text = { Text("It goes from your other devices that share chats too. Your chats stay.") },
-        confirmButton = { TextButton({ swarm.deleteNotes(notes.map { it.id }); clearing = false }) { Text("Delete all", color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton({ clearing = false }) { Text("Cancel") } },
-    )
 }
 
-private const val NOTES_SHOWN = 30
+internal fun memories(count: Int) = if (count == 1) "1 memory" else "${"%,d".format(count)} memories"
 
 /** What reading finished chats may use in a day, and what it has used. */
 @Composable
@@ -137,16 +92,6 @@ private fun LearnLimit(state: SwarmState, swarm: SwarmController) {
             TextButton({ picking = true }) { Text(tokens(settings.learnLimit)) }
             DropdownMenu(picking, { picking = false }) { listOf(25_000L, 50_000L, 100_000L, 250_000L, 500_000L, 1_000_000L).forEach { n -> DropdownMenuItem({ Text(tokens(n)) }, { picking = false; swarm.setLearnLimit(n) }) } }
         }
-    }
-}
-
-@Composable
-private fun NoteDialog(existing: Note?, swarm: SwarmController, onClose: () -> Unit) {
-    var text by remember { mutableStateOf(existing?.text.orEmpty()) }
-    var core by remember { mutableStateOf(existing?.core == true) }
-    Popup(if (existing == null) "Add a note" else "Change note", onClose, "Save", text.isNotBlank(), { swarm.saveNote(text, existing?.id, core); onClose() }, "Cancel", stray = text == existing?.text.orEmpty() && core == (existing?.core == true)) {
-        OutlinedTextField(text, { text = it.take(MAX_NOTE) }, Modifier.fillMaxWidth(), placeholder = { Text("I run Unraid at home and prefer short answers.") }, minLines = 3)
-        SwitchRow("Use in every chat", core, "Otherwise, once you have a lot of notes, it only goes with chats it has something to do with.") { core = it }
     }
 }
 

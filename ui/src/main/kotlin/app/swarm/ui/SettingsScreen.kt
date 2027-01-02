@@ -1,5 +1,6 @@
 package app.swarm.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -82,9 +83,13 @@ enum class SettingsPage(val title: String, val about: String, val icon: ImageVec
 @Composable
 fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform, page: SettingsPage?, onPage: (SettingsPage?) -> Unit, onClose: () -> Unit) {
     LaunchedEffect(Unit) { swarm.checkOffers() }
+    // The memories open from their place in Settings, and going back leads there, to where it was scrolled.
+    var memories by remember(page) { mutableStateOf(false) }
+    val scroll = key(page) { rememberScrollState() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth >= 720.dp) {
             val now = page ?: SettingsPage.MODELS
+            platform.OnBack(memories) { memories = false }
             Column(Modifier.fillMaxSize()) {
                 Bar("Settings", null, onClose)
                 Row(Modifier.weight(1f)) {
@@ -92,7 +97,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                         SettingsPage.entries.forEach { one ->
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (one == now) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                                    .selectable(one == now, role = Role.Tab) { onPage(one) }.heightIn(min = 42.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .selectable(one == now, role = Role.Tab) { memories = false; onPage(one) }.heightIn(min = 42.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Icon(one.icon, null, Modifier.size(19.dp), tint = if (one == now) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -101,15 +106,23 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                         }
                         Text("Swarm ${platform.version}", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    PageBody(now, true, state, swarm, platform, Modifier.weight(1f))
+                    if (memories) Column(Modifier.weight(1f).fillMaxHeight()) {
+                        Row(Modifier.padding(start = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton({ memories = false }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to ${now.title}") }
+                            Text("Memories", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.headlineSmall)
+                        }
+                        MemoriesPage(state, swarm, platform, 28.dp, onClose)
+                    } else PageBody(now, true, state, swarm, platform, scroll, { memories = true }, Modifier.weight(1f))
                 }
             }
         } else {
             val now = page
-            platform.OnBack(now != null) { onPage(null) }
+            platform.OnBack(now != null) { if (memories) memories = false else onPage(null) }
             Column(Modifier.fillMaxSize()) {
-                Bar(now?.title ?: "Settings", if (now != null) ({ onPage(null) }) else null, onClose)
-                if (now != null) PageBody(now, false, state, swarm, platform, Modifier.weight(1f))
+                if (memories) Bar("Memories", { memories = false }, onClose, now?.title)
+                else Bar(now?.title ?: "Settings", if (now != null) ({ onPage(null) }) else null, onClose)
+                if (memories) MemoriesPage(state, swarm, platform, 16.dp, onClose)
+                else if (now != null) PageBody(now, false, state, swarm, platform, scroll, { memories = true }, Modifier.weight(1f))
                 else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Panel {
                         SettingsPage.entries.forEachIndexed { i, one ->
@@ -138,7 +151,7 @@ private fun summary(page: SettingsPage, state: SwarmState, platform: Platform): 
     return when (page) {
         SettingsPage.MODELS -> settings.providers.joinToString { it.name }.ifEmpty { "None connected yet" }
         SettingsPage.TOOLS -> settings.servers.filter { it.on }.joinToString { it.name }.ifEmpty { "Web pages, pictures, code and services" }
-        SettingsPage.PERSONAL -> if (!settings.memory) "Memory is off" else if (state.notes.isEmpty()) "Nothing remembered yet" else if (state.notes.size == 1) "1 note" else "${state.notes.size} notes"
+        SettingsPage.PERSONAL -> if (!settings.memory) "Memory is off" else if (state.notes.isEmpty()) "Nothing remembered yet" else memories(state.notes.size)
         SettingsPage.SKILLS -> state.skills.filter { it.on }.joinToString { it.name }.ifEmpty { "All off" }
         SettingsPage.DEVICES -> settings.devices.joinToString { it.name }.ifEmpty { "None linked yet" }
         SettingsPage.ACCOUNT -> settings.hive?.userId ?: "Not signed in"
@@ -150,26 +163,26 @@ private fun summary(page: SettingsPage, state: SwarmState, platform: Platform): 
 private val Themes = listOf("light" to "Light", "dark" to "Dark", null to "Like this device")
 
 @Composable
-private fun Bar(title: String, onBack: (() -> Unit)?, onClose: () -> Unit) {
+private fun Bar(title: String, onBack: (() -> Unit)?, onClose: () -> Unit, backTo: String? = null) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = if (onBack == null) 24.dp else 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "All settings") }
+        if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (backTo == null) "All settings" else "Back to $backTo") }
         Text(title, Modifier.weight(1f).padding(start = if (onBack == null) 0.dp else 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
         IconButton(onClose) { Icon(Icons.Outlined.Close, "Close settings") }
     }
 }
 
 @Composable
-private fun PageBody(page: SettingsPage, titled: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, modifier: Modifier) {
+private fun PageBody(page: SettingsPage, titled: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, scroll: ScrollState, onMemories: () -> Unit, modifier: Modifier) {
     // Each page starts at its top.
     key(page) {
-        Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (titled) 28.dp else 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = if (titled) 28.dp else 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(top = 8.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (titled) Text(page.title, style = MaterialTheme.typography.headlineSmall)
                 Text(page.about, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 when (page) {
                     SettingsPage.MODELS -> ModelsPage(state, swarm)
                     SettingsPage.TOOLS -> ToolsPage(state, swarm, platform)
-                    SettingsPage.PERSONAL -> PersonalPage(state, swarm, platform)
+                    SettingsPage.PERSONAL -> PersonalPage(state, swarm, platform, onMemories)
                     SettingsPage.SKILLS -> SkillsPage(state, swarm, platform)
                     SettingsPage.DEVICES -> DevicesSection(state, swarm, platform)
                     SettingsPage.ACCOUNT -> AccountSection(state, swarm, platform)
@@ -294,7 +307,7 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
 }
 
 @Composable
-private fun PersonalPage(state: SwarmState, swarm: SwarmController, platform: Platform) {
+private fun PersonalPage(state: SwarmState, swarm: SwarmController, platform: Platform, onMemories: () -> Unit) {
     var instructions by remember { mutableStateOf(state.settings.instructions) }
     // Changed on another device while this was open.
     LaunchedEffect(state.settings.instructions) { instructions = swarm.state.value.settings.instructions }
@@ -307,7 +320,7 @@ private fun PersonalPage(state: SwarmState, swarm: SwarmController, platform: Pl
         instructions, { instructions = it; swarm.setInstructions(it) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
         placeholder = { Text("Use Australian English. Keep answers short.") }, shape = RoundedCornerShape(16.dp),
     )
-    MemorySection(state, swarm, platform)
+    MemorySection(state, swarm, onMemories)
 }
 
 /** Each theme as a small picture of the app in it. */

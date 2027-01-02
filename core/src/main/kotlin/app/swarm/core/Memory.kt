@@ -101,6 +101,15 @@ internal fun memoryTools(messageId: String, notes: Map<String, String>): List<To
 
 private fun line(id: String, text: String) = "[$id] ${text.replace(Regex("\\s+"), " ")}"
 
+/** Those with every word of [looking] in them, whole or in part, for a person searching. Nothing typed finds them all. */
+fun List<Note>.matching(looking: String): List<Note> {
+    val words = looking.searched()
+    return filter { note -> words.all { note.text.contains(it, ignoreCase = true) } }
+}
+
+/** What's looked for in a search box, word by word. */
+fun String.searched(): List<String> = split(Regex("\\s+")).filter { it.isNotEmpty() }
+
 /** Words, or single characters in scripts that don't put spaces between words. */
 private val WORD = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsThai}]|[\\p{L}\\p{N}&&[^\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsThai}]]{2,}")
 
