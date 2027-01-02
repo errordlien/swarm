@@ -196,9 +196,9 @@ that work at that moment are offered:
   that PC lets this device use it (in its **Settings > Devices**).
 - **Your Honeycomb**, once its admin turns the browser on under **AI tools**. Everyone gets
   a separate one that starts when it's needed. Swarm never picks this by itself:
-  your sign-ins are kept there, where whoever runs the server could get at them.
-  What it keeps, like sign-ins, is encrypted there with a key that only your own
-  Swarm on that server has. Without one, it goes when Honeycomb restarts.
+  it's on a server, where whoever controls it while it runs could get at your
+  sign-ins. On the disk they're encrypted with a key that only your own Swarm on
+  that server has. Without one, they go when Honeycomb restarts.
 
 **Watch** beside the last step in a chat shows the browser as it happens, on your
 phone or PC. **Step in** makes the model wait while you use it, and **Stop the AI**

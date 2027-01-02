@@ -282,7 +282,7 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
             var look: FarLook? = null
             talk(device, Ask.Look(place, far.name, if (vault == null) arguments else arguments.without("secrets"), outside, alone)) { wire -> look = (wire.next(device) as? Told.Look ?: throw odd()).look }
             val doubt = vault?.doubt(arguments)
-            tool(if (doubt != null) look!!.copy(fine = false) else look, doubt?.let { Doubt(it.why, covers = listOf("$device ${look!!.covers}\n${arguments.text("secrets")}"), always = it.always) })
+            tool(if (doubt != null) look!!.copy(fine = false) else look, doubt?.let { Doubt(listOfNotNull(look!!.why, it.why).joinToString(" "), look!!.once, covers = listOf("$device ${look!!.covers}\n${arguments.text("secrets")}"), always = it.always, instead = look!!.instead) })
         }, run = ::use)
     }
 
