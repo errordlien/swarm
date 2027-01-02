@@ -121,5 +121,11 @@ internal class WebDavFiles(address: String, user: String?, password: String?, ht
         return version(path) ?: throw missingFile(path)
     }
 
+    override suspend fun delete(path: String, over: String) {
+        val there = file(path)
+        if (there?.version != over) throw ChangedException(path)
+        send("DELETE", at(path), path, null, there.tag?.takeIf { it.startsWith('"') }?.let { mapOf("If-Match" to it) }.orEmpty()) { it.need() }
+    }
+
     private companion object { const val MAX_LISTING = 20L * 1024 * 1024 }
 }

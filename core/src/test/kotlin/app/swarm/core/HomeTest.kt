@@ -16,6 +16,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -154,6 +155,18 @@ class HomeTest {
         // PowerShell writes it in UTF-16.
         assertEquals("ham", File(work, "out.txt").readText().filter(Char::isLetter))
         assertEquals(work.path, pc.now.run { swarmFolder(id) })
+        // A new file there, undone from the phone.
+        model.enqueue(call("write_file", "{\"path\":\"work/new.txt\",\"content\":\"egg\"}"))
+        model.enqueue(sse("made"))
+        pc.swarm.send("Make one")
+        val again = phone.until("asking again") { s -> s.chats[id]?.path()?.lastOrNull()?.steps?.firstOrNull()?.calls?.firstOrNull()?.run { asking && name == "write_file" } == true }.chats.getValue(id).path().last()
+        phone.swarm.answer(again, 0, 0, Answer.ONCE)
+        val made = phone.ended(id, "made").path().last()
+        assertEquals("egg", File(work, "new.txt").readText())
+        assertEquals(listOf("work/new.txt"), made.edits.map { it.shown })
+        phone.swarm.undo(id, made.id)
+        pc.until("undone") { s -> s.chats.getValue(id).path().last().edits.singleOrNull()?.let { it.state == EditState.UNDONE || it.why != null } == true }.let { assertNull(it.chats.getValue(id).path().last().edits.single().why) }
+        assertFalse(File(work, "new.txt").exists())
     }
 
     @Test fun `a closed phone is woken without saying what for, and can answer`() = runBlocking {

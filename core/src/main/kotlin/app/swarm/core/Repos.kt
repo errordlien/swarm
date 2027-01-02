@@ -15,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.lang.ref.SoftReference
 import java.security.MessageDigest
 import java.util.Base64
@@ -143,11 +144,11 @@ internal class Checkouts(private val store: ChatStore, private val gitHub: GitHu
     private val json = Json { ignoreUnknownKeys = true }
 
     /** The copy that [chatId] has of [repository], for one reply. */
-    fun open(chatId: String, repository: String, token: String?): Checkout {
+    fun open(chatId: String, repository: String, token: String?, recorder: Recorder? = null): Checkout {
         val id = repository.lowercase()
         return Checkout(repository, chatId, token, gitHub, held.getOrPut(chatId to id) { Held() }, {
             store.loadRepo(chatId, id)?.let { bytes -> runCatching { json.decodeFromString<RepoCopy>(bytes.decodeToString()) }.getOrNull() }
-        }, { store.saveRepo(chatId, id, json.encodeToString(it).encodeToByteArray()) }) { commit -> zip(id, commit, token) }
+        }, { store.saveRepo(chatId, id, json.encodeToString(it).encodeToByteArray()) }, recorder) { commit -> zip(id, commit, token) }
     }
 
     private suspend fun zip(repository: String, commit: String, token: String?): RepoZip {
@@ -177,6 +178,9 @@ internal class Checkouts(private val store: ChatStore, private val gitHub: GitHu
     }
 }
 
+/** Tells a repository's copy from other folders. */
+private fun key(repository: String) = "repository ${repository.lowercase()}"
+
 /** One chat's copy of one repository. */
 internal class Checkout(
     val repository: String,
@@ -186,6 +190,7 @@ internal class Checkout(
     private val held: Checkouts.Held,
     private val load: () -> RepoCopy?,
     private val save: (RepoCopy) -> Unit,
+    private val recorder: Recorder? = null,
     private val zip: suspend (String) -> RepoZip,
 ) : FolderFiles {
     private var looked = false
@@ -199,7 +204,31 @@ internal class Checkout(
 
     private suspend fun here(): RepoCopy? = held.copy ?: withContext(Dispatchers.IO) { load() }?.also { held.copy = it }
 
-    private suspend fun keep(copy: RepoCopy): RepoCopy { withContext(Dispatchers.IO) { save(copy) }; held.copy = copy; return copy }
+    private suspend fun keep(copy: RepoCopy): RepoCopy {
+        val was = held.copy
+        withContext(Dispatchers.IO) { save(copy) }
+        held.copy = copy
+        // Another commit to start from is another copy.
+        if (recorder != null && was?.base == copy.base && was.changes != copy.changes) note(was, copy, zip(copy.base), recorder)
+        return copy
+    }
+
+    private suspend fun note(was: RepoCopy, now: RepoCopy, zip: RepoZip, recorder: Recorder) = withContext(Dispatchers.IO) {
+        val edits = (was.changes.keys + now.changes.keys).sorted().filter { was.changes[it]?.run { content to mode } != now.changes[it]?.run { content to mode } || it !in was.changes || it !in now.changes }.mapNotNull { path ->
+            val old = bytes(was, zip, path)
+            val new = bytes(now, zip, path)
+            val mode = mode(was, zip, path)
+            if (old.contentEquals(new) && mode == mode(now, zip, path)) null else FileChange(path, old, old?.let(::blobId), new?.let(::blobId), mode)
+        }
+        try { recorder.note(key(repository), short, chatId, edits) } catch (_: IOException) { recorder.note(key(repository), short, chatId, edits, "The version before couldn't be saved.") }
+    }
+
+    /** Undoes a change to one file: [old] is how it was, with its mode, or null if there was none. */
+    suspend fun putBack(path: String, old: Pair<ByteArray, String?>?, over: String?): String? = with { copy, zip ->
+        if (bytes(copy, zip, path)?.let(::blobId) != over) throw ChangedException(path)
+        keep(copy.with(zip, mapOf(path to old?.let { it.first to (it.second ?: PLAIN) })))
+        old?.first?.let(::blobId)
+    }
 
     /** The copy, made if there's none yet, and brought up to date if nothing was done in it. */
     private suspend fun ready(): RepoCopy {
@@ -551,7 +580,7 @@ private const val START_OVER = "start_over"
 
 /** What a reply can do with the repositories of its project, beside what it can do with any folder. */
 internal class RepoTools(private val gitHub: GitHub, private val token: String?, /** By the name each goes by. */ private val copies: Map<String, Checkout>) {
-    val mounts: List<Mount> = copies.map { (name, copy) -> Mount(name, "github.com/${copy.repository}", "repository ${copy.repository.lowercase()}", readOnly = false, copy) }
+    val mounts: List<Mount> = copies.map { (name, copy) -> Mount(name, "github.com/${copy.repository}", key(copy.repository), readOnly = false, copy) }
 
     /** What the model is told about them. */
     suspend fun about(runs: Boolean): String = "You have a copy of your own of this project's repositories. Work in them with your file tools, as in any folder:\n" +

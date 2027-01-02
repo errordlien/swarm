@@ -157,6 +157,17 @@ function teamMessage(label, text, id) {
 
 const used = n => !n ? '' : n < 1000 ? 'Under 1k tokens' : n < 1e6 ? `About ${Math.floor(n / 1000)}k tokens` : `About ${Math.floor(n / 1e5) / 10}m tokens`
 
+/** The files a reply changed, and a way back to before it. */
+function editsView(id, edits) {
+  const where = `edits/${id}`, on = opened.has(where), chat = state.open.id, offer = state.open.undo?.[id]
+  const undo = () => ask({ title: offer.title, yes: 'Undo', body: h('div', {}, h('p', {}, offer.words), h('ul.edited', {}, offer.files.map(f => h('li', {}, h('code', {}, f))))), work: async () => { await here('undo', { chat, message: id }) } })
+  return h('.edits', {},
+    h('.row', {}, h('button.checkline', { type: 'button', 'aria-expanded': String(on), title: on ? 'Hide the files' : 'Show the files', onclick() { on ? opened.delete(where) : opened.add(where); this.closest('.edits').replaceWith(editsView(id, edits)) } },
+      icon('difference', 18), h('span.grow', {}, edits.title), icon(on ? 'keyboard_arrow_up' : 'keyboard_arrow_down', 18)),
+    offer && h('button.plain', { type: 'button', onclick: undo, disabled: !!state.chats[chat]?.busy }, 'Undo')),
+    on && h('ul.edited', {}, edits.files.map(f => h('li', {}, h('code', {}, f.name), h('span', { class: f.stuck ? 'small bad' : 'small' }, f.says))), edits.more && h('li.small', {}, `And ${edits.more} more, which can't be undone here.`)))
+}
+
 /** What a message looks like now, and how to bring it up to date. */
 function messageView(id, m, with_) {
   const chat = state.open.id, busy = with_.busy
@@ -193,9 +204,10 @@ function messageView(id, m, with_) {
     thought.replaceChildren(...tidy([m.reasoning ? thinking(m.reasoning, streaming && !m.text.length, `${id}/end`) : waits && h('p.quiet', {}, 'Waiting for an answer…')]))
     rich(text, m.text, had.m ? had.m.text : [], made(count))
     if (!wasSame || had.m?.question !== m.question) asked.replaceChildren(...tidy(m.question && askCard(m.question, state.open.answers[id])))
-    if (!wasSame || !had.m || had.m.state !== m.state || had.m.notice !== m.notice) {
+    if (!wasSame || !had.m || had.m.state !== m.state || had.m.notice !== m.notice || had.m.edits !== m.edits) {
       const read = !streaming && (m.read || []).filter(c => state.projects[c])
       end.replaceChildren(...tidy([
+        m.edits && editsView(id, m.edits),
         read && read.length > 0 && h('.row.read', {}, h('span.small', {}, 'Looked in'), read.map(c => h('button.chip', { onclick: () => goChannel(c) }, projectIcon(state.projects[c], 20), state.projects[c].name))),
         m.notice && h('p', { class: m.state === 'FAILED' ? 'failed' : 'quiet' }, now.corrected && m.state === 'STOPPED' ? 'You stepped in here.' : m.notice),
         !streaming && h('.tools', {}, versions(id, now.busy), copyButton(() => plainText(m)), press('refresh', 'Try again', act('retry', { message: id }, here), { disabled: now.busy }), h('span.small', {}, used(m.tokens))),
@@ -499,7 +511,7 @@ function chatPage() {
     const O = state.open, chat = state.chats[O.id], lead = chat.kind === 'lead'
     const last = O.path.at(-1)
     const around = [chat.busy, lead, state.skills, state.devices, state.projects, state.drafts, state.rules, O.answers]
-    const same = had.around && around.every((a, i) => a === had.around[i]) && had.versions === O.versions && had.corrected === O.corrected
+    const same = had.around && around.every((a, i) => a === had.around[i]) && had.versions === O.versions && had.corrected === O.corrected && had.undo === O.undo
     let at = list.firstChild
     for (const id of O.path) {
       const m = O.messages[id], old = views.get(id)
@@ -507,7 +519,7 @@ function chatPage() {
       const threads = m.steps?.flatMap(s => s.calls).filter(c => c.thread).map(c => state.chats[c.thread]) || []
       const ideas = m.steps?.flatMap(s => s.calls).filter(c => c.channel || m.read).map(c => state.projects[c.channel?.id]?.name) || []
       const desk = m.steps?.flatMap(s => s.calls).filter(c => c.draft || c.rule || c.ideas).map(c => deskNow(c)) || []
-      const key = same && old && old.last === (id === last) && !threads.length && !ideas.length && !desk.length ? old.key : JSON.stringify([!!chat.busy, id === last, corrected, O.versions[id], threads.map(t => t && [t.title, t.state]), ideas, desk, O.answers[id], m.skill && skillName(m.skill), m.device && deviceName(m.device)])
+      const key = same && old && old.last === (id === last) && !threads.length && !ideas.length && !desk.length ? old.key : JSON.stringify([!!chat.busy, id === last, corrected, O.versions[id], O.undo?.[id], threads.map(t => t && [t.title, t.state]), ideas, desk, O.answers[id], m.skill && skillName(m.skill), m.device && deviceName(m.device)])
       const with_ = { key, busy: !!chat.busy, last: id === last, corrected }
       let view = old
       if (!old || old.m !== m || old.key !== key) {
@@ -522,7 +534,7 @@ function chatPage() {
     views.forEach((_, id) => { if (!(id in O.messages)) views.delete(id) })
     // On its way, once this chat is free or there's room for another thread.
     list.append(...waitsFor(O.id).map((text, i) => teamMessage(`${lead ? 'From a thread' : 'From the coordinator'}, waiting its turn`, text, `mail ${i}`)))
-    had = { around, versions: O.versions, corrected: O.corrected }
+    had = { around, versions: O.versions, corrected: O.corrected, undo: O.undo }
   }
   function update() {
     const P = state.place, chat = state.chats[P.open], project = state.projects[chat ? chat.project : P.project]

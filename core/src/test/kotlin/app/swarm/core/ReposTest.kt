@@ -134,6 +134,30 @@ class ReposTest {
         return Kit(fileTools(repos.mounts) + repos.tools(box, online = true))
     }
 
+    @Test fun `undoes changes to a copy, pushed or not`() = runBlocking {
+        start()
+        val store = ChatStore(temp.newFolder())
+        val log = UndoLog(store); val all = checkouts()
+        fun kit(message: String) = Recorder(log, "c1", message).let { it to Kit(RepoTools(gitHub, "t", mapOf("r" to all.open("c1", "o/r", "t", it))).run { fileTools(mounts) + tools(box(), online = true) }) }
+        val (one, first) = kit("m1")
+        assertFalse(first.use("edit_file", args("path" to "r/src/a.txt", "old_text" to "two", "new_text" to "2")).failed)
+        assertFalse(first.use("remove_repository_file", args("path" to "r/run.sh")).failed)
+        assertFalse(first.use("run_in_repository", args("command" to "echo 3 >> src/a.txt; echo new > made.txt; rm src/gone.txt")).failed)
+        assertEquals(setOf("src/a.txt" to EditKind.CHANGED, "run.sh" to EditKind.DELETED, "made.txt" to EditKind.MADE, "src/gone.txt" to EditKind.DELETED), one.edits.map { it.path to it.kind }.toSet())
+        assertFalse(first.use("push_changes", args("message" to "x", "branch" to "b")).failed)
+        val (two, second) = kit("m2")
+        assertFalse(second.use("write_file", args("path" to "r/src/a.txt", "content" to "all new")).failed)
+        assertEquals(1, two.edits.size)
+
+        val heard = mutableListOf<FileEdit>()
+        log.undo("c1", setOf("m1", "m2"), { all.open("c1", "o/r", "t") }) { kept, how -> heard += FileEdit(kept.folder, kept.path, EditKind.CHANGED).how() }
+        assertEquals(heard.toString(), 5, heard.count { it.state == EditState.UNDONE })
+        // What was pushed has to be pushed again, as it was.
+        val (_, third) = kit("m3")
+        assertFalse(third.use("push_changes", args("message" to "back")).failed)
+        assertEquals("", git("diff", "--name-only", "main", "b"))
+    }
+
     @Test fun `works in a copy and pushes it`() = runBlocking {
         start()
         val kit = kit()

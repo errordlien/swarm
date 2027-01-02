@@ -55,6 +55,9 @@ class NetworkFoldersTest {
         assertFalse(first == second)
         assertTrue(runCatching { files.write("$name/new/deep [x]/b.txt", "x".encodeToByteArray(), first) }.exceptionOrNull() is ChangedException)
         assertTrue(runCatching { files.read("$name/new/deep [x]/b.txt", 3) }.isFailure)
+        val extra = files.write("$name/new/deep [x]/extra.txt", ByteArray(3), null)
+        assertTrue(runCatching { files.delete("$name/new/deep [x]/extra.txt", "other") }.exceptionOrNull() is ChangedException)
+        files.delete("$name/new/deep [x]/extra.txt", extra)
         // Nothing half written stays behind.
         assertEquals(listOf("b.txt"), File(share, "$name/new/deep [x]").list()!!.toList())
         val big = ByteArray(3_000_000) { (it * 31).toByte() }

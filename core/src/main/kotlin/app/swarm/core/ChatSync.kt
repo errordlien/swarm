@@ -223,7 +223,7 @@ internal class ChatSync(
             val titled = if (a.titledAt != b.titledAt) maxOf(a, b, compareBy { it.titledAt }) else newest
             val messages = (a.messages + b.messages).groupBy { it.id }.values
                 // The same message only differs if something went wrong, or an older Swarm dropped the files its tools made. Any choice will do, if both make it.
-                .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxWith(compareBy({ m: Message -> m.files.size }, { m -> json.encodeToString(m) })) } }
+                .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxWith(compareBy({ m: Message -> m.files.size }, { m -> m.edits.count { it.state == EditState.UNDONE } }, { m -> json.encodeToString(m) })) } }
             val placed = if (a.projectAt != b.projectAt) maxOf(a, b, compareBy { it.projectAt }) else newest
             val tied = if (a.runsOnAt != b.runsOnAt) maxOf(a, b, compareBy { it.runsOnAt }) else newest
             val kept = if (a.archivedAt != b.archivedAt) maxOf(a, b, compareBy { it.archivedAt }) else newest

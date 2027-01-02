@@ -609,6 +609,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             }
             "edit" -> here { if (!edit(message(state.value.open ?: throw ChatException("That chat is gone.")), need("text"), ours()) && state.value.alert == null) throw ChatException("That couldn't be sent. Wait for the reply to end.") }
             "retry" -> here { if (!retry(message(state.value.open ?: throw ChatException("That chat is gone.")), ours()) && state.value.alert == null) throw ChatException("That couldn't be sent. Wait for the reply to end.") }
+            "undo" -> here { undo(need("chat"), need("message")) }
             "version" -> here { showVersion(need("message")) }
             "halt" -> here { stop() }
             "carry" -> here { carryOn(need("id")) }
