@@ -498,7 +498,7 @@ internal class SettingsSync(
         s.hiddenModels.forEach { (id, hidden) -> put(HIDDEN + id, buildJsonObject { put("all", hidden.all); put("names", JsonArray(hidden.names.sorted().map(::JsonPrimitive))) }) }
         if (mutable.value.central) work(s)
         // Signing in to one is done on each device: the sign-ins renew themselves, which breaks if two share one.
-        s.servers.filter { !isThisDevice(it.url) }.forEach { t ->
+        s.servers.filter { !it.onlyHere }.forEach { t ->
             put(SERVER + t.id, buildJsonObject {
                 put("name", t.name); put("url", t.url); put("asks", t.asks); put("on", t.on)
                 secrets[t.id]?.let { put("key", it) }
@@ -551,7 +551,7 @@ internal class SettingsSync(
     /** Something that's here under this name, but only for this device. */
     private fun isOnlyHere(s: Settings, name: String): Boolean {
         val id = name.substringAfter('/', "")
-        return (name.startsWith(PROVIDER) && s.providers.any { it.id == id && it.onlyHere }) || (name.startsWith(SERVER) && s.servers.any { it.id == id && isThisDevice(it.url) })
+        return (name.startsWith(PROVIDER) && s.providers.any { it.id == id && it.onlyHere }) || (name.startsWith(SERVER) && s.servers.any { it.id == id && it.onlyHere })
     }
 
     /**
@@ -719,7 +719,7 @@ internal class SettingsSync(
                 value == null -> {
                     // One that's now at localhost was only taken out of the account.
                     if (name.startsWith(PROVIDER)) now.providers.firstOrNull { it.id == id && !it.onlyHere }?.let { host.removeProvider(id) }
-                    else now.servers.firstOrNull { it.id == id && !isThisDevice(it.url) }?.let { host.removeServer(id) }
+                    else now.servers.firstOrNull { it.id == id && !it.onlyHere }?.let { host.removeServer(id) }
                     true
                 }
                 value !is JsonObject -> false
@@ -757,7 +757,7 @@ internal class SettingsSync(
                     val client = (value["client"] as? JsonObject)?.let { c -> c.text("id")?.let { OwnClient(it, c.text("tenant")) } }
                     val boxes = try { mailboxes((value["mailboxes"] as? JsonArray).orEmpty().joinToString(" ") { (it as? JsonPrimitive)?.content.orEmpty() }) } catch (_: ChatException) { emptyList() }
                     var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client, mailboxes = boxes, parts = (value["parts"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.take(40) }.take(40).toSet()).named()
-                    if (new.name.isEmpty() || normaliseServerUrl(new.url) != new.url || isThisDevice(new.url)) false else {
+                    if (new.name.isEmpty() || normaliseServerUrl(new.url) != new.url || new.onlyHere) false else {
                         val key = value.text("key")
                         // Except here, where the two may be a work and a personal account.
                         if (matching && now.servers.none { it.id == id }) now.servers.firstOrNull { it.url == new.url && new.url != Microsoft365.URL && SERVER + it.id !in news && (secrets[it.id] ?: key) == key }?.let { host.renameServer(it.id, id) }

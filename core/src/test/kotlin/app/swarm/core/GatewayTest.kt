@@ -93,6 +93,29 @@ class GatewayTest {
         Unit
     }
 
+    @Test fun `borrows a program on the PC, and answers what it asks`() = runBlocking {
+        val (server, pc, _) = pair()
+        val made = ProgramsTest.program(folder.newFolder("shop"), "old")
+        pc.swarm.saveServer(ToolServer(id = "s", name = "Shop", url = made.url, program = made, asks = false), "TOKEN=hush")
+        pc.swarm.allowFolders(pc.swarm.state.value.settings.devices.single().id, true)
+        assertTrue("it's only for the PC", server.swarm.state.value.settings.servers.isEmpty())
+        model.enqueue(call("Shop_ask", "{}"))
+        model.enqueue(sse("done"))
+        assertTrue(server.swarm.send("Go"))
+        fun Message.form() = steps.firstOrNull()?.calls?.single()?.form
+        val asked = server.until { it.open!!.path().last().form() != null }.open!!.path().last()
+        assertEquals("How big?", asked.form()!!.message)
+        // Not good enough, so it's still there.
+        server.swarm.answer(asked, 0, 0, Answer.ONCE, mapOf("size" to listOf("big")))
+        kotlinx.coroutines.delay(300)
+        server.until { it.open!!.path().last().form() != null }
+        server.swarm.answer(asked, 0, 0, Answer.ONCE, mapOf("size" to listOf("4")))
+        val done = server.settled()
+        assertEquals("""{"action":"accept","content":{"size":4}}""", done.steps.single().calls.single().result)
+        assertEquals(null, done.form())
+        assertFalse(folder.root.walk().filter { it.isFile }.any { it.name != "Shop.java" && "hush" in it.readText() })
+    }
+
     @Test fun `a PC that doesn't allow it lends its model only`() = runBlocking {
         val (server, pc, id) = pair()
         val work = folder.newFolder("work")

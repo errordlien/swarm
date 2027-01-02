@@ -134,6 +134,8 @@ data class ToolCall(
     val always: String? = null,
     /** There's no "always" for this one. */
     val once: Boolean = false,
+    /** What the service behind it wants from the person before it goes on. Then it's that they're asked, and not whether it may run. */
+    val form: Form? = null,
     /** Where the browser is that it used: [HERE], [BrowserPlace.HONEYCOMB] or a linked device. */
     val browser: String? = null,
     /** What the file it writes held before, if that's short enough to keep. */
@@ -197,7 +199,7 @@ data class Message(
     fun stopped(why: String): Message = copy(
         state = MessageState.STOPPED, notice = why,
         steps = steps.map { step ->
-            step.copy(calls = step.calls.map { if (it.state == CallState.WAITING || it.state == CallState.RUNNING) it.copy(state = CallState.STOPPED, asking = false) else it })
+            step.copy(calls = step.calls.map { if (it.state == CallState.WAITING || it.state == CallState.RUNNING) it.copy(state = CallState.STOPPED, asking = false, form = null) else it })
         },
     )
 }

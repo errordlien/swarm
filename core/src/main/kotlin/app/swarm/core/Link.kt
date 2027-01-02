@@ -97,7 +97,7 @@ internal sealed interface Ask {
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
     @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false, val skills: List<Skill> = emptyList(), /** Linked to the project, like "owner/name". */ val repos: List<String> = emptyList(), val web: Boolean = false) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
-    @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
+    @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer, /** What they filled in, for a [Form]. */ val filled: Map<String, List<String>>? = null) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
     /** Get both devices' chats the same. This is a fingerprint of each one here. */
     @Serializable data class Compare(val chats: Map<String, String>, val projects: String = "", val notes: String = "", val skills: String = "", val guides: String = "") : Ask
@@ -122,7 +122,9 @@ internal sealed interface Ask {
     /** What to ask the person about a call of one of those, if anything. */
     @Serializable data class Look(val place: FarPlace, val tool: String, val arguments: JsonObject, val outside: Boolean, val alone: Boolean, val web: Boolean = false) : Ask
     /** Use it. The person has been asked, if they had to be. */
-    @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject, /** For a command, by the names it knows them by. */ val secrets: Map<String, String> = emptyMap()) : Ask
+    @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject, /** For a command, by the names it knows them by. */ val secrets: Map<String, String> = emptyMap(), /** It can show a [Told.Wonders] to the person. */ val forms: Boolean = false) : Ask
+    /** What the person filled in, or null if they said no. */
+    @Serializable data class Filled(val filled: Map<String, List<String>>?) : Ask
     /** A connection to something on the network there. After [Told.Ran], both sides send what's said, and an empty frame when they're done. */
     @Serializable data class Reach(val host: String, val port: Int, val waitMs: Int = 10_000) : Ask
     /**
@@ -183,6 +185,8 @@ internal sealed interface Told {
     @Serializable data class Room(val tokens: Int?) : Told
     @Serializable data class Kit(val tools: List<FarTool>, /** The networks it lets this one on, or null if it doesn't. */ val networks: List<String>? = null) : Told
     @Serializable data class Look(val look: FarLook) : Told
+    /** The tool of an [Ask.Use] wants something from the person first. The answer is an [Ask.Filled] on the same stream. */
+    @Serializable data class Wonders(val form: Form) : Told
     /** What came of an [Ask.Use]. Its [files] come next, one frame each. */
     @Serializable data class Used(val text: String, val failed: Boolean, val files: List<FarFile> = emptyList()) : Told
     /** It doesn't have the message that this goes after, so it needs the whole chat. */

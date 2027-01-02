@@ -1,5 +1,11 @@
 package app.swarm.core
 
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -7,6 +13,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -17,6 +24,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** A tool as its server describes it. */
 @Serializable
@@ -80,7 +88,12 @@ data class ToolServer(
     val parts: Set<String> = emptySet(),
     /** What each tool may do, once the person has said. It never goes back to null, so other devices can tell that from an older Swarm leaving it out. */
     val rules: ToolRules? = null,
+    /** It's this program, on this computer, and [url] only stands in for it. Never synced: see [Program]. */
+    val program: Program? = null,
 ) {
+    /** It means something else on any other device, or nothing. */
+    internal val onlyHere: Boolean get() = program != null || isThisDevice(url)
+
     /** Whether it's one whose tools Swarm knows, at its own address: GitHub's, and those that only look up public documentation. */
     val known: Boolean get() = (preset == GITHUB || preset in DOCS) && serverPresets.any { it.id == preset && it.url == url }
 
@@ -107,8 +120,12 @@ private const val MODERN = "2026-07-28"
 /** Asked of servers that still want a handshake. They answer with the version they'd rather use. */
 private const val HANDSHAKE = "2025-11-25"
 
-/** Speaks MCP over HTTP, both the 2026 version and the ones before it that start with a handshake. */
-internal class McpClient(http: OkHttpClient) {
+/**
+ * Speaks MCP over HTTP, and with [programs] also to ones that run on this
+ * computer: both the 2026 version and the ones before it that start with a
+ * handshake.
+ */
+internal class McpClient(http: OkHttpClient, private val programs: Programs? = null) {
     private val http = http.newBuilder().stayPut().build()
     private val ids = AtomicLong()
 
@@ -117,15 +134,33 @@ internal class McpClient(http: OkHttpClient) {
         val error get() = message?.get("error") as? JsonObject
     }
 
+    fun forget(serverId: String) { programs?.stop(serverId) }
+
+    private suspend fun openProgram(server: ToolServer, key: String?): McpSession {
+        val running = (programs ?: throw ChatException("${server.name} is a program on another device.")).start(server, key)
+        // Two at once would both shake hands.
+        val version = running.turn.withLock {
+            running.version ?: run {
+                // One that only speaks the 2026 version says no to this. The other way round, some would just stop.
+                val hello = post(server, key, McpSession(HANDSHAKE, running.id, emptyList()), "initialize", HELLO)
+                (hello.result?.text("protocolVersion") ?: MODERN).also {
+                    if (it < MODERN) post(server, key, McpSession(it, running.id, emptyList()), "notifications/initialized", emptyMap(), notify = true)
+                    running.version = it
+                }
+            }
+        }
+        val session = McpSession(version, running.id, emptyList())
+        return McpSession(version, running.id, listTools(server, key, session, post(server, key, session, "tools/list", emptyMap())))
+    }
+
     /** Works out which version the server speaks, and what tools it has. */
     suspend fun open(server: ToolServer, key: String?): McpSession {
+        if (server.program != null) return openProgram(server, key)
         val modern = McpSession(MODERN, null, emptyList())
         val first = post(server, key, modern, "tools/list", emptyMap())
         if (first.result != null) return McpSession(MODERN, null, listTools(server, key, modern, first))
         val hello = post(
-            server, key, McpSession(HANDSHAKE, null, emptyList()), "initialize",
-            mapOf("protocolVersion" to JsonPrimitive(HANDSHAKE), "capabilities" to JsonObject(emptyMap()), "clientInfo" to CLIENT),
-        )
+            server, key, McpSession(HANDSHAKE, null, emptyList()), "initialize", HELLO)
         val version = hello.result?.text("protocolVersion") ?: throw problem(hello.takeIf { it.error != null } ?: first)
         val session = McpSession(version, hello.sessionId, emptyList())
         post(server, key, session, "notifications/initialized", emptyMap(), notify = true)
@@ -154,22 +189,33 @@ internal class McpClient(http: OkHttpClient) {
 
     /** Null means the server seems to have forgotten this session, so [open] a new one. Never null when it's [fresh]. */
     suspend fun call(server: ToolServer, key: String?, session: McpSession, tool: ServerTool, arguments: JsonObject, fresh: Boolean): ToolResult? {
-        val answer = post(server, key, session, "tools/call", mapOf("name" to JsonPrimitive(tool.name), "arguments" to arguments), tool)
+        val told = mapOf("name" to JsonPrimitive(tool.name), "arguments" to arguments)
+        val answer = if (server.program != null && programs?.current(server, key)?.id != session.sessionId) null else try { ask(server, key, session, "tools/call", told, tool) } catch (e: Gone) { if (fresh) throw e else null }
         // It should be 404, but some say 400.
-        if (!fresh && session.sessionId != null && answer.result == null && answer.status in setOf(400, 404)) return null
-        val result = answer.result ?: return ToolResult(problem(answer).message!!, failed = true)
-        if (result.text("resultType") == "input_required") return ToolResult("This tool wants to ask the person something directly, which Swarm can't do yet.", failed = true)
-        val parts = (result["content"] as? JsonArray).orEmpty().mapNotNull { part ->
-            val item = part as? JsonObject ?: return@mapNotNull null
-            when (val type = item.text("type")) {
-                "text" -> item.text("text")
-                "resource" -> (item["resource"] as? JsonObject)?.let { it.text("text") ?: "[file: ${it.text("uri")}]" }
-                "resource_link" -> "[link: ${item.text("uri")}]"
-                else -> "[$type, which Swarm can't show yet]"
+        if (answer == null || (!fresh && session.sessionId != null && server.program == null && answer.result == null && answer.status in setOf(400, 404))) return if (fresh) throw ChatException("${server.name} stopped running.") else null
+        return McpContent.read(server, answer.result ?: return ToolResult(problem(answer).message!!, failed = true))
+    }
+
+    /** Asks for something that the server may want to know more for first. The person is asked, and then the server again. */
+    private suspend fun ask(server: ToolServer, key: String?, session: McpSession, method: String, params: Map<String, JsonElement>, tool: ServerTool? = null): Answer {
+        var all = params
+        repeat(MAX_ASKS) {
+            val answer = post(server, key, session, method, all, tool)
+            val result = answer.result
+            if (result?.text("resultType") == "input_required") {
+                val answers = result.obj("inputRequests").orEmpty().mapValues { (_, value) ->
+                    val one = value as? JsonObject
+                    if (one?.text("method") != "elicitation/create") throw ChatException("This tool wants something from Swarm that it can't give: ${visible(one?.text("method").orEmpty()).take(60)}.")
+                    elicit(server, one.obj("params") ?: JsonObject(emptyMap()))
+                }
+                all = params + ("inputResponses" to JsonObject(answers)) + listOfNotNull(result["requestState"]?.let { "requestState" to it })
+                return@repeat
             }
+            // How servers from before ask for a page to be opened first.
+            val pages = answer.error?.takeIf { (it["code"] as? JsonPrimitive)?.intOrNull == PAGE_FIRST }?.obj("data")?.all("elicitations").orEmpty()
+            if (pages.isEmpty() || pages.take(5).any { elicit(server, it).text("action") != "accept" }) return answer
         }
-        val text = parts.joinToString("\n").ifBlank { result["structuredContent"]?.toString() ?: "Done." }
-        return ToolResult(text, failed = result.text("isError") == "true")
+        throw ChatException("${server.name} kept asking for more, so Swarm stopped.")
     }
 
     private suspend fun post(
@@ -180,13 +226,21 @@ internal class McpClient(http: OkHttpClient) {
         val all = if (!session.modern) params else params + ("_meta" to buildJsonObject {
             put("$META/protocolVersion", session.version)
             put("$META/clientInfo", CLIENT)
-            put("$META/clientCapabilities", JsonObject(emptyMap()))
+            put("$META/clientCapabilities", ABILITIES)
         })
         val body = buildJsonObject {
             put("jsonrpc", "2.0")
             if (!notify) put("id", id)
             put("method", method)
             if (all.isNotEmpty()) put("params", JsonObject(all))
+        }
+        val waiting = wayBack()
+        if (server.program != null) {
+            val running = programs?.current(server, key)?.takeIf { it.id == session.sessionId } ?: throw Gone(server.name)
+            // Starting one can mean downloading it first.
+            val seconds = if (method == "initialize") 180L else if (tool != null) 3_600L else 60L
+            val message = running.ask(body, if (notify) null else id, seconds, if (tool == null) null else { it -> withContext(waiting) { reply(server, it) } })
+            return Answer(200, message, session.sessionId)
         }
         val request = request(server.url, key)
             .header("Accept", "application/json, text/event-stream")
@@ -204,22 +258,49 @@ internal class McpClient(http: OkHttpClient) {
                 }
             }
         }
-        return send(request.build(), if (notify) null else id)
+        if (tool == null) return send(request.build(), if (notify) null else id)
+        return coroutineScope {
+            send(request.build(), id) { asked ->
+                launch {
+                    val result = reply(server, asked)
+                    val back = buildJsonObject {
+                        put("jsonrpc", "2.0"); put("id", asked.getValue("id"))
+                        if (result != null) put("result", result) else put("error", buildJsonObject { put("code", -32601); put("message", "Swarm doesn't do that.") })
+                    }
+                    val told = request(server.url, key).header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", session.version).post(back.toString().toRequestBody("application/json".toMediaType()))
+                    session.sessionId?.let { told.header("Mcp-Session-Id", it) }
+                    // If it doesn't get through, the call itself says so.
+                    try { send(told.build(), null) } catch (_: ChatException) { }
+                }
+            }.also { coroutineContext.cancelChildren() }
+        }
     }
 
-    private suspend fun send(request: Request, id: Long?): Answer = http.fetch(request, "The tool server") { response ->
+    /** The way back to the person, from wherever a server's own question turns up. */
+    private suspend fun wayBack() = currentCoroutineContext()[Asking] ?: EmptyCoroutineContext
+
+    /** What a server from before the 2026 version asks in the middle of a call. Null if it's nothing Swarm does. */
+    private suspend fun reply(server: ToolServer, asked: JsonObject): JsonObject? = when (asked.text("method")) {
+        "ping" -> JsonObject(emptyMap())
+        "elicitation/create" -> elicit(server, asked.obj("params") ?: JsonObject(emptyMap()))
+        else -> null
+    }
+
+    private class Gone(name: String) : ChatException("$name stopped running.")
+
+    private suspend fun send(request: Request, id: Long?, onAsked: ((JsonObject) -> Unit)? = null): Answer = http.fetch(request, "The tool server") { response ->
         if (response.code == 401) throw SignInNeeded(response.headers("WWW-Authenticate").firstOrNull { it.startsWith("Bearer", ignoreCase = true) })
         if (response.code == 403) throw ChatException("The tool server refused access. Your key or account may not be allowed to do this.")
         val message = when {
             id == null -> null
-            response.body.contentType()?.subtype == "event-stream" -> readStream(response, id)
+            response.body.contentType()?.subtype == "event-stream" -> readStream(response, id, onAsked)
             else -> parse(response.source(MAX_ANSWER).readUtf8()) as? JsonObject
         }
         Answer(response.code, message, response.header("Mcp-Session-Id"))
     }
 
-    /** Skips progress notes until the answer to [id] comes. */
-    private fun readStream(response: Response, id: Long): JsonObject? {
+    /** Skips progress notes until the answer to [id] comes. What the server asks meanwhile goes to [onAsked]. */
+    private fun readStream(response: Response, id: Long, onAsked: ((JsonObject) -> Unit)?): JsonObject? {
         val source = response.source(MAX_ANSWER)
         val data = StringBuilder()
         while (true) {
@@ -229,6 +310,7 @@ internal class McpClient(http: OkHttpClient) {
                 val message = parse(data.toString()) as? JsonObject
                 data.clear()
                 if (message != null && message.text("id") == id.toString() && "method" !in message) return message
+                if (message != null && "method" in message && message["id"] is JsonPrimitive) onAsked?.invoke(message)
             }
             if (line == null) return null
         }
@@ -249,7 +331,11 @@ internal class McpClient(http: OkHttpClient) {
         private const val META = "io.modelcontextprotocol"
         private const val MAX_PAGES = 20
         private const val MAX_ANSWER = 32L * 1024 * 1024
+        private const val MAX_ASKS = 10
+        private const val PAGE_FIRST = -32042
+        private val ABILITIES = buildJsonObject { put("elicitation", buildJsonObject { put("form", JsonObject(emptyMap())); put("url", JsonObject(emptyMap())) }) }
         private val CLIENT = buildJsonObject { put("name", "Swarm"); put("version", "0.1") }
+        private val HELLO = mapOf("protocolVersion" to JsonPrimitive(HANDSHAKE), "capabilities" to ABILITIES, "clientInfo" to CLIENT)
         private val TOKEN = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
         private val HEADER_TYPES = setOf("string", "integer", "boolean")
 

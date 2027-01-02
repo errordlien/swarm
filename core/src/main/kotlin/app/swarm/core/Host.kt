@@ -75,7 +75,7 @@ internal class Host(
         when (ask) {
             is Ask.Run -> run(device, ask, wire)
             is Ask.Follow -> mine(device, ask.messageId)?.let { follow(it, wire) } ?: wire.send(GONE)
-            is Ask.Reply -> mine(device, ask.messageId)?.let { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) } ?: wire.send(GONE)
+            is Ask.Reply -> mine(device, ask.messageId)?.let { engine.answer(ask.messageId, ask.step, ask.call, ask.answer, ask.filled); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Stop -> { stopped += device to ask.messageId; mine(device, ask.messageId)?.job?.cancel(); wire.send(Told.Ok) }
             is Ask.Made -> {
                 val file = mine(device, ask.messageId)?.now?.value?.files?.firstOrNull { it.id == ask.id }
@@ -87,7 +87,7 @@ internal class Host(
             is Ask.Browse -> browse(device, wire)
             is Ask.Hold -> mine(device, ask.messageId)?.let { hold("$device/${it.chatId}", ask.on); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Ready -> wire.send(if (box()?.ready() == true) Told.Ok else Told.No(NO_BOX))
-            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.Settings, is Ask.SignIns, is Ask.Vault, is Ask.Repositories -> Unit
+            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.Settings, is Ask.SignIns, is Ask.Vault, is Ask.Repositories, is Ask.Filled -> Unit
             is Ask.Chat -> lender.chat(ask, wire)
             is Ask.Room -> lender.room(ask, wire)
             is Ask.Kit -> if (trusted(device)) lender.kit(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))

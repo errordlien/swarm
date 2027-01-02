@@ -9,6 +9,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -123,7 +125,7 @@ internal class Engine(
     /** Replies for which [near] went wrong, so it's asked again whether that's still there. */
     private val doubted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
-    private val mcp = McpClient(web)
+    private val mcp = McpClient(web, if (computer != null) Programs() else null)
     private val gitHub = GitHub(web)
     val checkouts = Checkouts(store, gitHub)
     private val builtIns = builtIns(web, pdf, zone)
@@ -132,7 +134,7 @@ internal class Engine(
     /** Services that had no tools and were asked again, by server and address: when that was, and why it didn't work. */
     private val silent = ConcurrentHashMap<Pair<String, String>, Pair<Long, String?>>()
     /** Questions on screen, by [place]. */
-    private val questions = ConcurrentHashMap<String, CompletableDeferred<Answer>>()
+    private val questions = ConcurrentHashMap<String, CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>>()
     /** Pages searches came back with, by chat. */
     private val found = ConcurrentHashMap<String, FoundPages>()
     private val documents = Documents(store, pdf)
@@ -150,7 +152,7 @@ internal class Engine(
 
     private suspend fun openWith(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key, server) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
 
-    fun forget(serverId: String) { opened.keys.removeAll { it.first == serverId }; sessions.keys.removeAll { it.first == serverId } }
+    fun forget(serverId: String) { opened.keys.removeAll { it.first == serverId }; sessions.keys.removeAll { it.first == serverId }; mcp.forget(serverId) }
 
     /** Keys that came from the password manager, by server and the address there, so its log doesn't get an entry for each call. */
     private val opened = ConcurrentHashMap<Pair<String, String>, Pair<String, Long>>()
@@ -159,15 +161,20 @@ internal class Engine(
     fun forgetKeys() { opened.keys.toList().forEach { (server, _) -> forget(server) } }
 
     private suspend fun real(server: ToolServer, key: String?): String? {
-        if (key == null || !key.startsWith("pass://")) return key
+        // Each of a program's variables can be in there.
+        if (server.program != null) return key?.lines()?.map { line -> line.substringAfter('=', "").trim().takeIf { it.startsWith("pass://") }?.let { "${line.substringBefore('=')}=${secret(server, it)}" } ?: line }?.joinToString("\n")
+        return if (key == null || !key.startsWith("pass://")) key else secret(server, key)
+    }
+
+    private suspend fun secret(server: ToolServer, key: String): String {
         val vault = vault?.takeIf { it.on } ?: throw ChatException("The key for ${server.name} is in a password manager that isn't connected on this device. Connect it in Settings, or enter the key itself.")
         opened[server.id to key]?.let { (value, until) -> if (System.currentTimeMillis() < until) return value }
         return vault.real(key, "connect to ${server.name}")!!.also { opened[server.id to key] = it to System.currentTimeMillis() + KEY_MS }
     }
 
     /** Answers a tool's question: which reply, which of its steps, which call. */
-    fun answer(messageId: String, step: Int, call: Int, answer: Answer) {
-        questions[place(messageId, step, call)]?.complete(answer)
+    fun answer(messageId: String, step: Int, call: Int, answer: Answer, filled: Map<String, List<String>>? = null) {
+        questions[place(messageId, step, call)]?.complete(answer to filled)
     }
 
     private fun place(messageId: String, step: Int, call: Int) = "$messageId/$step/$call"
@@ -546,9 +553,9 @@ internal class Engine(
         val covered = (doubt?.covers ?: listOf(tool.covers(arguments))).map { listOf(work.chatId, work.folder.orEmpty(), tool.shares ?: tool.name, if (tool.shares != null) "" else tool.title, it) }
         if (doubt != null && (doubt.once || covered.any { it !in allowed })) {
             val key = place(messageId, step, at)
-            val question = CompletableDeferred<Answer>().also { questions[key] = it }
+            val question = CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>().also { questions[key] = it }
             set { it.copy(state = CallState.WAITING, asking = true, why = listOfNotNull(doubt.why, SAW_WEB.takeIf { web && work.alone == null && tool.shares != "browser" }).joinToString(" ").ifEmpty { null }, always = doubt.always, once = doubt.once) }
-            val answer = try { question.await() } finally { questions.remove(key) }
+            val (answer) = try { question.await() } finally { questions.remove(key) }
             if (answer == Answer.ALWAYS && !doubt.once) allowed += covered
             if (answer == Answer.NO) {
                 set { it.copy(state = CallState.REFUSED, asking = false, result = "The person said no to this. Don't look for a way around it. Carry on without it, or ask what they'd like instead.") }
@@ -557,7 +564,8 @@ internal class Engine(
         }
         set { it.copy(state = CallState.RUNNING, asking = false) }
         val result = try {
-            tool.run(arguments)
+            val turn = Mutex()
+            withContext(Asking { form -> turn.withLock { fill(form, place(messageId, step, at), set) } }) { tool.run(arguments) }
         } catch (e: Exception) {
             if (stopped(e)) throw e
             ToolResult((e as? ChatException)?.message ?: "It went wrong: ${e.message ?: e::class.simpleName}", failed = true)
@@ -575,6 +583,20 @@ internal class Engine(
         made.forEach(files::add)
         set { it.copy(files = made) }
         return done(result)
+    }
+
+    /** Has the person fill in [form], and returns what they put, or null if they said no. */
+    private suspend fun fill(form: Form, key: String, set: ((ToolCall) -> ToolCall) -> Unit): Map<String, List<String>>? {
+        while (true) {
+            val question = CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>().also { questions[key] = it }
+            set { it.copy(state = CallState.WAITING, asking = true, form = form, why = null, always = null, once = true) }
+            val (answer, filled) = try { question.await() } finally { questions.remove(key); set { it.copy(state = CallState.RUNNING, asking = false, form = null) } }
+            if (answer == Answer.NO) return null
+            // A plain yes, like from an older Swarm, stands for the form as it came.
+            val all = filled ?: form.start
+            if (runCatching { form.content(all) }.isSuccess) return all
+            if (filled == null) return null
+        }
     }
 
     /** Why to ask about this call, or null to go ahead. */
@@ -826,7 +848,7 @@ internal class Engine(
         if (servers) {
             val names = tools.mapTo(HashSet()) { it.first.name }
             // The internet looks the same from anywhere, so only what's here or on the network here.
-            services(settings().servers.filter { s -> s.url.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true }).first.forEach { server -> tools += offeredBy(server, names, alone = false, NO_FILES).map { it to server.id } }
+            services(settings().servers.filter { s -> s.program != null || s.url.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true }).first.forEach { server -> tools += offeredBy(server, names, alone = false, NO_FILES).map { it to server.id } }
         }
         return tools
     }

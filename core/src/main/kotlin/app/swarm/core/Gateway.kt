@@ -154,8 +154,14 @@ internal class Lender(
     suspend fun use(device: String, ask: Ask.Use, wire: Wire) = working {
         val tool = tool(device, ask.place, ask.tool, ask.secrets)
         var result: ToolResult? = null
-        alive(wire) {
-            result = try { tool.run(ask.arguments) } catch (e: ChatException) { ToolResult(e.message!!, failed = true) }
+        val turn = Mutex()
+        alive(wire, turn) {
+            val asking = Asking { form ->
+                if (!ask.forms) return@Asking null
+                turn.withLock { wire.send(Told.Wonders(form)) }
+                (wire.ask(MOST_FILLED) as? Ask.Filled)?.filled
+            }
+            result = try { withContext(asking) { tool.run(ask.arguments) } } catch (e: ChatException) { ToolResult(e.message!!, failed = true) }
         }
         val done = result!!
         wire.send(Told.Used(engine.hide(done.text), done.failed, done.files.map { FarFile(it.name, it.mime) } + done.looks.map { FarFile(it.name, it.mime, look = true) }))
@@ -163,7 +169,10 @@ internal class Lender(
         done.looks.forEach { wire.send(it.bytes) }
     }
 
-    companion object { const val BEAT_MS = 3_000L }
+    companion object {
+        const val BEAT_MS = 3_000L
+        private const val MOST_FILLED = 1024 * 1024
+    }
 }
 
 /** The borrowing side: [call] asks a device something, and hangs up when it returns. */
@@ -254,9 +263,15 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         val title = visible(far.title).take(120)
         suspend fun use(arguments: JsonObject): ToolResult {
             var result: ToolResult? = null
+            val asking = currentCoroutineContext()[Asking]
             val handed = if (vault == null) emptyMap() else secretsIn(arguments, vault)
-            talk(device, Ask.Use(place, far.name, if (vault == null) arguments else arguments.without("secrets"), handed)) { wire ->
-                val used = wire.next(device) as? Told.Used ?: throw odd()
+            talk(device, Ask.Use(place, far.name, if (vault == null) arguments else arguments.without("secrets"), handed, forms = asking != null)) { wire ->
+                var told = wire.next(device)
+                while (told is Told.Wonders) {
+                    wire.send(Ask.Filled(asking?.ask?.invoke(told.form)))
+                    told = wire.next(device)
+                }
+                val used = told as? Told.Used ?: throw odd()
                 if (used.files.size > MOST_FILES) throw odd()
                 val came = used.files.map { it to wire.read(SwarmController.MAX_FILE.toInt()) }
                 result = ToolResult(used.text, used.failed, came.filter { !it.first.look }.map { (f, bytes) -> MadeFile(f.name, f.mime, bytes) }, looks = came.filter { it.first.look }.map { (f, bytes) -> Look(f.name, f.mime, bytes) })

@@ -320,6 +320,8 @@ class SwarmController(
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val browsing = Browsing(scope, Browsers())
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools, { here })
+    /** Whether tool servers can be programs on this device. */
+    val runsPrograms: Boolean get() = computer != null
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads, { busy -> mutable.update { it.copy(hosting = busy) } }) { links.lends(it) }
@@ -697,12 +699,12 @@ class SwarmController(
         else change(id) { it.copy(folder = folder, model = model ?: it.model, runsOn = explicit, runsOnAt = if (explicit == it.runsOn) it.runsOnAt else maxOf(now(), it.runsOnAt + 1)) }
     }
 
-    /** Answers a tool's question: which reply, which of its steps, which call. */
-    fun answer(message: Message, step: Int, call: Int, answer: Answer) {
-        val device = handedTo(message) ?: return engine.answer(message.id, step, call, answer)
+    /** Answers a tool's question: which reply, which of its steps, which call, and for a [Form], what's [filled] in. */
+    fun answer(message: Message, step: Int, call: Int, answer: Answer, filled: Map<String, List<String>>? = null) {
+        val device = handedTo(message) ?: return engine.answer(message.id, step, call, answer, filled)
         scope.launch {
             try {
-                links.ask(device, Ask.Reply(message.id, step, call, answer))
+                links.ask(device, Ask.Reply(message.id, step, call, answer, filled))
             } catch (e: ChatException) {
                 alert("Your answer didn't get through. ${e.message}")
             }
@@ -2165,7 +2167,7 @@ class SwarmController(
                         }
                         is Ask.Repositories -> wire.send(try { Told.Repositories(engine.repositories()) } catch (e: ChatException) { Told.Repositories(emptyList(), e.message) })
                         is Ask.Live -> { takeOver(ask); live.tell(link().id, ask, wire, shared) }
-                        is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) }
+                        is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer, ask.filled); wire.send(Told.Ok) }
                         is Ask.Hold -> { mine(ask.messageId)?.let { browsing.hold(it, ask.on) }; wire.send(Told.Ok) }
                         else -> Unit
                     }
