@@ -150,7 +150,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
                 label = { Text(if (hasKey && same) "Key (saved, type to replace)" else if (preset != null) "Token" else "Key (if it needs one)") },
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             )
-            if (state.settings.vault != null) Text("To keep the key in ${swarm.passwordManager}, write where it is there, like pass://Vault/Item/password.", style = body)
+            state.vault?.takeIf { it.count != null }?.let { Text("To keep the key in ${it.name}, write where it is there, like pass://Vault/Item/password.", style = body) }
             if (hasKey && !same) Text("The address changed, so the saved key won't be used. Enter it again if this address needs one.", style = body)
         }
         if (ownApp) {

@@ -60,6 +60,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 
 data class SwarmState(
@@ -69,6 +70,10 @@ data class SwarmState(
     /** What's going on with the password manager, while it's being connected or if that failed. */
     val vaultNote: String? = null,
     val vaultBusy: Boolean = false,
+    /** What the password manager that can be connected on this device is called. */
+    val vaultName: String? = null,
+    /** The one on the server that does the work. */
+    val homeVault: HomeVault? = null,
     val loaded: Boolean = false,
     val chats: Map<String, Conversation> = emptyMap(),
     /** Null is a new chat that hasn't been sent yet. */
@@ -119,6 +124,9 @@ data class SwarmState(
     /** What that server has saved, like [withKey]. */
     val homeKeys: Set<String> = emptySet(),
 ) {
+    /** The password manager that chats use, or null if there can't be one: the server's, if that does the work. */
+    val vault: HomeVault? get() = if (home != null) homeVault else vaultName?.let { HomeVault(it, settings.vault, vaultBusy, vaultNote) }
+
     /** Whether the person signed in to the tool server with this id, here or for the server that does the work. */
     fun signedInTo(server: String): Boolean = (server + SwarmController.SIGN_IN).let { it in withKey || (home != null && it in homeKeys) }
 
@@ -280,7 +288,7 @@ class SwarmController(
     /** The only account whose settings this one takes from a linked app. */
     private val owner: String? = null,
 ) {
-    private val mutable = MutableStateFlow(SwarmState(leads = leads))
+    private val mutable = MutableStateFlow(SwarmState(leads = leads, vaultName = passwords?.name))
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
 
     private val keys = ConcurrentHashMap<String, String>()
@@ -310,7 +318,7 @@ class SwarmController(
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads, { busy -> mutable.update { it.copy(hosting = busy) } }) { links.lends(it) }
     private val matrix = Matrix(baseHttp, door)
     private val knocking = baseHttp.newBuilder().callTimeout(40, TimeUnit.SECONDS).stayPut().build()
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
@@ -1931,6 +1939,9 @@ class SwarmController(
             return Device(id, name, ticket, chats = chosen.chats, folderAccess = chosen.folderAccess, auto = chosen.auto && s.linksItself)
         }
 
+        /** Whether this one's network is there for [id] too. Only for the server that does the work, which the person said yes to. */
+        fun lends(id: String) = trusts(id) && state.value.settings.homeDevice?.id == id
+
         fun trusts(id: String) = device(id)?.folderAccess == true
 
         fun show(id: String) {
@@ -1998,7 +2009,7 @@ class SwarmController(
                     if (ask is Ask.Compare) sync.serve(link().id, ask, wire, { trusts(from) }, shared)
                     if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
                 }
-                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
+                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
                     val shared = { device(from)?.chats == true }
                     if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
                     when (ask) {
@@ -2014,13 +2025,19 @@ class SwarmController(
                             wire.send(Told.Settings(joined))
                         }
                         is Ask.SignIns -> wire.send(Told.Taken(moveIn(ask)))
+                        is Ask.Vault -> {
+                            if (passwords == null) return wire.send(Told.No("The server can't use a password manager."))
+                            // How that goes, the apps hear with everything else.
+                            if (ask.token == null) disconnectVault() else if (!ask.moving || (state.value.settings.vault == null && !state.value.vaultBusy)) connectVault(ask.token)
+                            wire.send(Told.Ok)
+                        }
                         is Ask.Live -> { takeOver(ask); live.tell(link().id, ask, wire, shared) }
                         is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) }
                         is Ask.Hold -> { mine(ask.messageId)?.let { browsing.hold(it, ask.on) }; wire.send(Told.Ok) }
                         else -> Unit
                     }
                 }
-                ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns -> wire.send(Told.No("That device doesn't do the work of others any more."))
+                ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault -> wire.send(Told.No("That device doesn't do the work of others any more."))
                 else -> host.serve(from, ask, wire)
             }
         }
@@ -2208,6 +2225,7 @@ class SwarmController(
                         try {
                             coroutineScope {
                             val telling = launch { tellSettings(id) }
+                            val moving = launch { try { moveVault(id) } catch (_: ChatException) { /* Once it's back. */ } }
                             live.hear(me, Ask.Live(sync.prints(me), left?.mail.orEmpty(), left?.awaited.orEmpty()), wire, onChat = { chat ->
                                 val busy = state.value.chats[chat]?.busy == true
                                 if (!busy || now() - (savedAt[chat] ?: 0) > SAVE_MS) { savedAt[chat] = now(); scope.launch { keep(chat) } }
@@ -2219,6 +2237,7 @@ class SwarmController(
                                 saveSettings()
                             }
                             telling.cancel()
+                            moving.cancel()
                             }
                         } finally { withContext(NonCancellable) { runCatching { wire.close() } } }
                     }
@@ -2326,6 +2345,22 @@ class SwarmController(
             val told = try { ask(id, Ask.SignIns(mine, fresh != null)) } catch (e: UnreachableException) { if (fresh != null) return; throw e } catch (e: ChatException) { return }
             // Only if it didn't change meanwhile.
             (told as? Told.Taken)?.ids.orEmpty().forEach { one -> if (keys[one + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } == mine[one]) keepTokens(one, null) }
+        }
+
+        /** Has the server connect the person's password manager, or with null disconnect it. */
+        suspend fun homeVault(id: String, token: String?, moving: Boolean = false) { ask(id, Ask.Vault(token, moving)) }
+
+        /** One that was connected here goes to the server, which does everything that needs it. Here it's forgotten once the server has it. */
+        suspend fun moveVault(id: String) {
+            if (!state.value.settings.run { vault != null } || keys[VAULT_KEY] == null) return
+            var sent = false
+            state.map { it.homeVault }.distinctUntilChanged().first { there ->
+                // An older server, or one without.
+                if (there == null) return@first false
+                if (there.count != null) { disconnectHere(); return@first true }
+                if (!sent && !there.busy) { sent = true; keys[VAULT_KEY]?.let { homeVault(id, it, moving = true) } }
+                false
+            }
         }
 
         private val gathering = Mutex()
@@ -2706,18 +2741,28 @@ class SwarmController(
         /** What linked devices lend for work in [folders], with the names of those that should have but can't be asked. */
         suspend fun lent(folders: List<Mount>, alone: Boolean, have: Set<String>): Pair<List<Tool>, List<String>> = coroutineScope {
             val s = state.value
+            val near = ConcurrentLinkedQueue<Nearby>()
             val all = s.settings.devices.filter { it.lends }.map { device ->
                 val there = folders.filter { it.folder == null && !it.readOnly && device.id in holders(it.key) }.associate { it.name to it.key }
                 async {
                     // One that's known to be away only holds things up, unless the work is in a folder there.
                     if (there.isEmpty() && s.reached[device.id] != true) return@async null
-                    try { withTimeout(8_000) { borrower.tools(device.id, FarPlace(there, servers = true), alone, have) } to null } catch (e: Exception) {
+                    try { withTimeout(8_000) { borrower.tools(device.id, FarPlace(there, servers = true), alone, have, engine.vault) }.let { (tools, nets) -> nets?.let { near += Nearby(device.id, device.name, it) }; tools } to null } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
                         emptyList<Tool>() to device.name.takeIf { there.isNotEmpty() && e !is ChatException || e.cause is UnreachableException }
                     }
                 }
             }.awaitAll().filterNotNull()
-            all.flatMap { it.first } to all.mapNotNull { it.second }
+            val network = if (near.isEmpty()) emptyList() else NetworkTools(near.sortedBy { it.name }, engine.vault?.takeIf { it.on }, borrower::reach, { state.value.settings.sshKeys }, ::knowKey).all()
+            // So the model can say what's missing, if it's asked about something at home.
+            val asleep = if (near.isEmpty()) s.settings.devices.filter { it.lends && s.reached[it.id] != true }.map { it.name } else emptyList()
+            all.flatMap { it.first } + network to (all.mapNotNull { it.second } + asleep).distinct()
+        }
+
+        private fun knowKey(place: String, key: String) {
+            if (state.value.settings.sshKeys[place] == key) return
+            mutable.update { it.copy(settings = it.settings.copy(sshKeys = it.settings.sshKeys + (place to key))) }
+            saveSettings()
         }
 
         private fun holders(key: String): Set<String> = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == key } }?.on?.keys ?: lentFolders[key]?.let(::setOf).orEmpty()
@@ -3279,17 +3324,21 @@ class SwarmController(
         return NearBox(all) { job, session -> links.code(there.id, job, session) }
     }
 
-    /** What the password manager that can be connected here is called, or null if none can. */
-    val passwordManager: String? get() = passwords?.name
 
     private var connecting: Job? = null
 
     /** Connects the password manager with the access token in [text]. */
     @Synchronized
     fun connectVault(text: String) {
-        val passwords = passwords ?: return
         val token = ProtonPass.tokenIn(text)
-        if (token == null) { mutable.update { it.copy(vaultNote = "That doesn't have an access token in it. It starts with pst_, and Proton Pass shows it once, when you make it.") }; return }
+        fun say(note: String?, busy: Boolean) = mutable.update { if (it.home != null) it.copy(homeVault = it.homeVault?.copy(note = note, busy = busy)) else it.copy(vaultNote = note, vaultBusy = busy) }
+        if (token == null) return say("That doesn't have an access token in it. It starts with pst_, and Proton Pass shows it once, when you make it.", false)
+        state.value.home?.let { home ->
+            say(null, true)
+            scope.launch { try { links.homeVault(home.id, token) } catch (e: ChatException) { say(e.message, false) } }
+            return
+        }
+        val passwords = passwords ?: return
         connecting?.cancel()
         mutable.update { it.copy(vaultBusy = true, vaultNote = null) }
         connecting = scope.launch {
@@ -3313,6 +3362,15 @@ class SwarmController(
     /** Forgets the token and the sign-in made with it. The token itself can only be ended in the password manager. */
     @Synchronized
     fun disconnectVault() {
+        state.value.home?.let { home ->
+            scope.launch { try { links.homeVault(home.id, null) } catch (e: ChatException) { mutable.update { it.copy(homeVault = it.homeVault?.copy(note = e.message)) } } }
+            return
+        }
+        disconnectHere()
+    }
+
+    @Synchronized
+    private fun disconnectHere() {
         connecting?.cancel()
         keys.remove(VAULT_KEY)
         engine.forgetKeys()

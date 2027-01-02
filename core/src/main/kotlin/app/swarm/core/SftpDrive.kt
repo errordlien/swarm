@@ -21,7 +21,7 @@ internal class SftpDrive(private val place: RemotePlace, user: String?, password
     private val top: String
 
     /** Knows one key: the one the person said yes to. */
-    private class Known(private val key: String?) : HostKeyRepository {
+    internal class Known(val key: String?) : HostKeyRepository {
         var shown: ByteArray? = null
         override fun check(host: String, key: ByteArray): Int {
             shown = key
@@ -48,13 +48,11 @@ internal class SftpDrive(private val place: RemotePlace, user: String?, password
         session = jsch.getSession(user, place.host, place.port ?: 22)
         if (privateKey.isNullOrBlank()) session.setPassword(password.orEmpty().encodeToByteArray())
         session.setConfig("StrictHostKeyChecking", "yes")
-        // The post-quantum kinds first. The middle two are for OpenSSH before 9.9.
-        session.setConfig("kex", (listOf("mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com") + session.getConfig("kex").split(',')).distinct().joinToString(","))
+        quantumSafe(session)
         session.setConfig("PreferredAuthentications", if (privateKey.isNullOrBlank()) "password,keyboard-interactive" else "publickey")
         // For servers that only ask for the password as a question.
         session.userInfo = Answers(password.orEmpty())
-        // Ask for the kind of key already known, as a server can have several.
-        hostKey?.let { kind(Base64.getDecoder().decode(it)) }?.let { session.setConfig("server_host_key", if (it == "ssh-rsa") "rsa-sha2-512,rsa-sha2-256" else it) }
+        prefer(session, hostKey)
         session.setDaemonThread(true)
         try {
             session.connect(20_000)
@@ -79,7 +77,7 @@ internal class SftpDrive(private val place: RemotePlace, user: String?, password
         }
     }
 
-    private class Answers(private val password: String) : UserInfo, com.jcraft.jsch.UIKeyboardInteractive {
+    internal class Answers(private val password: String) : UserInfo, com.jcraft.jsch.UIKeyboardInteractive {
         override fun getPassphrase(): String? = null
         override fun getPassword() = password
         override fun promptPassword(message: String?) = true
@@ -169,6 +167,14 @@ internal class SftpDrive(private val place: RemotePlace, user: String?, password
     override fun close() { runCatching { session.disconnect() } }
 
     companion object {
+        /** The post-quantum kinds first. The middle two are for OpenSSH before 9.9. */
+        fun quantumSafe(session: Session) = session.setConfig("kex", (listOf("mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com") + session.getConfig("kex").split(',')).distinct().joinToString(","))
+
+        /** Asks for the kind of key already known, as a server can have several. [old]: also the way of old devices. */
+        fun prefer(session: Session, hostKey: String?, old: Boolean = false) {
+            hostKey?.let { kind(Base64.getDecoder().decode(it)) }?.let { session.setConfig("server_host_key", if (it == "ssh-rsa") "rsa-sha2-512,rsa-sha2-256" + (if (old) ",ssh-rsa" else "") else it) }
+        }
+
         /** Its name for the kind of key, from the start of the key itself. */
         private fun kind(key: ByteArray): String? = runCatching { String(key, 4, java.nio.ByteBuffer.wrap(key).int, Charsets.US_ASCII) }.getOrNull()
         /** As `ssh-keygen -l` shows it. */

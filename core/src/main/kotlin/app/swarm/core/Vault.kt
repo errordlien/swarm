@@ -164,6 +164,7 @@ internal class Vault(private val manager: PasswordManager, private val token: ()
 
     companion object {
         const val FIND = "find_login"
+        const val ODD = "The secrets have to be lines like GITHUB_TOKEN=3f2a91c0de/password, with an id from $FIND."
         private const val MOST_FOUND = 30
         /** As long as a site would still take it, with some room. */
         private const val CODE_MS = 5 * 60_000L
@@ -275,6 +276,29 @@ internal fun wanted(text: String): List<Wanted>? = text.split('\n', ',').map { i
     val (name, item, field) = WANTED.matchEntire(line)?.destructured ?: return null
     Wanted(name, item, field)
 }.takeIf { all -> all.size <= 20 && all.distinctBy { it.name.uppercase() }.size == all.size }
+
+/** What [args] ask for, opened. */
+internal suspend fun secretsIn(args: JsonObject, vault: Vault?): Map<String, String> {
+    val asked = args.text("secrets")?.takeIf { it.isNotBlank() } ?: return emptyMap()
+    val all = vault?.let { wanted(asked) } ?: throw ChatException(Vault.ODD)
+    return all.associate { it.name to vault.field(vault.item(it.item), it.field, "give a command ${it.name}") }
+}
+
+/** What to ask about a command that's handed secrets, or null if it isn't. */
+internal suspend fun Vault.doubt(args: JsonObject): Doubt? = args.text("secrets")?.takeIf { it.isNotBlank() }?.let { secrets ->
+    Doubt("This command is handed ${wanted(secrets)?.map { it.words(this) }?.joinToString() ?: "secrets"} from $name. A command can send what it's given anywhere, so only allow one you understand.", always = "Always allow this exact command with these secrets in this chat")
+}
+
+internal fun Vault.parameter() = Triple("secrets?", "string", "Secrets from $name that the command needs, as environment variables. One to a line, each a name of your choice, the id from ${Vault.FIND} and a field: GITHUB_TOKEN=3f2a91c0de/password. Use them by that name in the command. You won't see them, and the person is always asked.")
+
+internal fun JsonObject.without(name: String) = JsonObject(this - name)
+
+/** This schema with one more argument, which isn't required. */
+internal fun JsonObject.with(field: Triple<String, String, String>): JsonObject = JsonObject(this + ("properties" to JsonObject((this["properties"] as? JsonObject).orEmpty() + schema(field).getValue("properties") as JsonObject)))
+
+/** The password manager on the server that does the work, for an app to show. */
+@kotlinx.serialization.Serializable
+data class HomeVault(val name: String, val count: Int? = null, val busy: Boolean = false, val note: String? = null)
 
 private val WANTED = Regex("([A-Za-z_][A-Za-z0-9_]{0,99})\\s*=\\s*([0-9a-f]{10})/([^/,\\n]{1,100})")
 

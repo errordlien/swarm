@@ -44,7 +44,7 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
                 if (now != waiting) { waiting = now; wire.send(now) }
                 val set = s.settings.hive?.sections
                 if (set != null && set != settings) { settings = set; wire.send(Told.Settings(set)) }
-                val able = Told.Services(s.settings.servers.filter { it.on }.associate { it.id to it.tools }, s.withKey.filterTo(HashSet()) { it.endsWith(SwarmController.SIGN_IN) })
+                val able = Told.Services(s.settings.servers.filter { it.on }.associate { it.id to it.tools }, s.withKey.filterTo(HashSet()) { it.endsWith(SwarmController.SIGN_IN) }, s.vaultName?.let { HomeVault(it, s.settings.vault, s.vaultBusy, s.vaultNote) })
                 if (able != services) { services = able; wire.send(able) }
                 if (first) { first = false; wire.send(Told.Caught) }
             }
@@ -89,7 +89,7 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
             is Told.Waiting -> state.update { it.copy(settings = it.settings.copy(mail = told.mail, awaited = told.awaited)) }
             is Told.Settings -> onSettings(told.sections)
             // Those at home are this device's own to ask.
-            is Told.Services -> state.update { s -> s.copy(homeKeys = told.signedIn, settings = s.settings.copy(servers = s.settings.servers.map { if (it.public) it.copy(tools = told.tools[it.id] ?: it.tools) else it })) }
+            is Told.Services -> state.update { s -> s.copy(homeKeys = told.signedIn, homeVault = told.vault, settings = s.settings.copy(servers = s.settings.servers.map { if (it.public) it.copy(tools = told.tools[it.id] ?: it.tools) else it })) }
             Told.Caught -> { forget(state.value.chats.keys.filter { isWatchChat(it) && it !in heard }, onChat); onCaught() }
             is Told.No -> throw ChatException(told.reason)
             else -> Unit

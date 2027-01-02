@@ -24,21 +24,28 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.visible
 
 private const val HELP = "https://proton.me/support/pass-access-tokens"
 
-/** Connects the password manager, on devices where its tool runs. */
+/** Connects the password manager: on the server that does the work, or on a device where its tool runs. */
 @Composable
 internal fun PasswordsSection(state: SwarmState, swarm: SwarmController, platform: Platform) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val small = MaterialTheme.typography.bodySmall
     Text("Passwords", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
-    val name = swarm.passwordManager
-    if (name == null) {
-        Text("Connect Proton Pass in Swarm on your PC. Chats that run there can use it, and ask you here first. Proton's tool for this doesn't run on a phone.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    val vault = state.vault
+    val server = state.home?.let { visible(it.name) }
+    if (vault == null) {
+        Text(
+            if (server != null) "$server hasn't said yet whether it can use a password manager. It may be out of reach, or need an update."
+            else "Connect Proton Pass in Swarm on your PC. Chats that run there can use it, and ask you here first. Proton's tool for this doesn't run on a phone.",
+            style = MaterialTheme.typography.bodyMedium, color = quiet,
+        )
         return
     }
-    val count = state.settings.vault
+    val name = vault.name
+    val count = vault.count
     var token by remember { mutableStateOf("") }
     LaunchedEffect(count) { if (count != null) token = "" }
     Panel {
@@ -46,22 +53,23 @@ internal fun PasswordsSection(state: SwarmState, swarm: SwarmController, platfor
             Text(name, style = MaterialTheme.typography.titleSmall)
             Text(
                 "Swarm can give commands the keys they need, and connect services with a key that stays in $name. " +
-                    "The AI model only learns the names of what's there, never a password, and Swarm asks you before each new use.",
+                    "The AI model only learns the names of what's there, never a password, and Swarm asks you before each new use." +
+                    if (server != null) " It's connected on $server, for all your devices." else "",
                 style = small, color = quiet,
             )
             if (count != null) {
                 Text("Connected. Swarm can see $count ${if (count == 1) "entry" else "entries"}.", style = MaterialTheme.typography.bodyMedium)
-                state.vaultNote?.let { Text(it, style = small, color = quiet) }
+                vault.note?.let { Text(it, style = small, color = quiet) }
                 TextButton(swarm::disconnectVault) { Text("Disconnect") }
             } else {
                 Text("You need a paid Proton plan. In Proton Pass on the web, make an access token for an AI agent and give it a vault with only what Swarm needs, not your whole account. Then paste the token here.", style = small, color = quiet)
                 OutlinedTextField(
-                    token, { token = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !state.vaultBusy, label = { Text("Access token") },
+                    token, { token = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !vault.busy, label = { Text("Access token") },
                     visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 )
-                state.vaultNote?.let { Text(it, style = small, color = if (state.vaultBusy) quiet else MaterialTheme.colorScheme.error) }
+                vault.note?.let { Text(it, style = small, color = if (vault.busy) quiet else MaterialTheme.colorScheme.error) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton({ swarm.connectVault(token) }, enabled = token.isNotBlank() && !state.vaultBusy) { Text(if (state.vaultBusy) "Connecting…" else "Connect") }
+                    FilledTonalButton({ swarm.connectVault(token) }, enabled = token.isNotBlank() && !vault.busy) { Text(if (vault.busy) "Connecting…" else "Connect") }
                     TextButton({ platform.openUrl(HELP) }) { Text("How to make one") }
                 }
             }

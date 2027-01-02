@@ -23,18 +23,17 @@ fun computerTools(folder: File, pdf: PdfTools? = null): List<Tool> {
 }
 
 /** Runs commands in one of [mounts], which all have to be folders of this computer. With a [vault], a command can be handed secrets that the model never sees. */
-internal fun commandTool(mounts: List<Mount>, named: Boolean = true, vault: Vault? = null): Tool {
+internal fun commandTool(mounts: List<Mount>, named: Boolean = true, vault: Vault? = null, handed: Map<String, String> = emptyMap()): Tool {
     val which = Triple("folder", "string", "Which linked folder to start in: ${mounts.joinToString { "\"${it.name}\"" }}")
     fun find(args: JsonObject) = if (!named) mounts.single() else mounts.firstOrNull { it.name.equals(args.text("folder")?.trim('/', '\\'), ignoreCase = true) }
     return Tool(
         "run_command", "Run a command",
         "Runs a command in ${if (isWindows) "Windows PowerShell" else "sh"}, starting in ${if (named) "a linked folder on this computer" else "the working folder"}, and returns what it prints. It can't answer questions, so use options that avoid prompts. Everyday Git commands, looking at files, and pushing to a branch of its own run straight away when they're written plainly, without variables, redirects or scripts. Push in a command of its own. The person is asked about anything else, and about pushing to the main branch, so work on another branch and use the file tools to change files.",
         schema(*listOfNotNull(which.takeIf { named }, Triple("command", "string", "The command"), Triple("timeout_seconds?", "integer", "Give up after this long. 120 unless set, 1800 at most."),
-            vault?.let { Triple("secrets?", "string", "Secrets from ${it.name} that the command needs, as environment variables. One to a line, each a name of your choice, the id from ${Vault.FIND} and a field: GITHUB_TOKEN=3f2a91c0de/password. Use them by that name in the command. You won't see them, and the person is always asked.") }).toTypedArray()),
+            vault?.parameter()).toTypedArray()),
         doubt = { args, _ ->
             val folder = find(args)?.folder
-            val secrets = args.text("secrets").orEmpty()
-            if (vault != null && secrets.isNotBlank()) return@Tool Doubt("This command is handed ${wanted(secrets)?.map { it.words(vault) }?.joinToString() ?: "secrets"} from ${vault.name}. A command can send what it's given anywhere, so only allow one you understand.", always = "Always allow this exact command with these secrets in this chat")
+            vault?.doubt(args)?.let { return@Tool it }
             // Nothing is routine about a command that's handed something besides its own words.
             if (folder == null || args.keys.any { it !in setOf("folder", "command", "timeout_seconds") }) Doubt() else commandDoubt(folder, args.text("command").orEmpty())
         },
@@ -47,12 +46,11 @@ internal fun commandTool(mounts: List<Mount>, named: Boolean = true, vault: Vaul
             folder == null -> ToolResult("There's no folder \"${args.text("folder")}\" to run commands in. These work: ${mounts.joinToString { it.name }}.", failed = true)
             command.isNullOrBlank() -> ToolResult("There was no command.", failed = true)
             else -> {
-                val asked = args.text("secrets")?.takeIf { it.isNotBlank() }
-                val secrets = if (asked == null) emptyMap() else {
-                    val all = vault?.let { wanted(asked) } ?: return@Tool ToolResult("The secrets have to be lines like GITHUB_TOKEN=3f2a91c0de/password, with an id from ${Vault.FIND}.", failed = true)
-                    all.associate { it.name to vault.field(vault.item(it.item), it.field, "give a command ${it.name}") }
-                }
-                runCommand(folder, command, (args.text("timeout_seconds")?.toDoubleOrNull()?.toLong() ?: 120).coerceIn(1, 1800), secrets, vault?.veil)
+                if (args.text("secrets")?.ifBlank { null }?.let { vault == null || wanted(it) == null } == true) return@Tool ToolResult(Vault.ODD, failed = true)
+                val secrets = handed + secretsIn(args, vault)
+                val veil = vault?.veil ?: if (handed.isEmpty()) null else Veil()
+                if (veil != null) handed.values.forEach(veil::add)
+                runCommand(folder, command, (args.text("timeout_seconds")?.toDoubleOrNull()?.toLong() ?: 120).coerceIn(1, 1800), secrets, veil)
             }
         }
     }

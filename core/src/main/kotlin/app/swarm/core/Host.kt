@@ -51,6 +51,8 @@ internal class Host(
     private val home: Boolean,
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
+    /** Whether a linked device may use the network here. Only the server that does the work. */
+    private val onNetwork: (String) -> Boolean,
 ) {
     private class Running(val device: String, val chatId: String, val folder: String?, /** Whether it can use any folder here. */ val inFolders: Boolean, val now: MutableStateFlow<Message>, val job: Job)
     /** Lines to the browser here, by which device has them. */
@@ -60,7 +62,7 @@ internal class Host(
     /** Runs of code for other devices. */
     private val coding: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private val running = ConcurrentHashMap<String, Running>()
-    private val lender: Lender = Lender(client, engine, settings, key, { device, id -> if (trusted(device)) folders.forCommands(id) else null }, ::busy)
+    private val lender: Lender = Lender(client, engine, settings, key, { device, id -> if (trusted(device)) folders.forCommands(id) else null }, { device -> if (onNetwork(device)) Networks.here() else null }, ::busy)
     /** Replies told to stop, in case that got here before the reply itself. */
     private val stopped: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
 
@@ -85,12 +87,13 @@ internal class Host(
             is Ask.Browse -> browse(device, wire)
             is Ask.Hold -> mine(device, ask.messageId)?.let { hold("$device/${it.chatId}", ask.on); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Ready -> wire.send(if (box()?.ready() == true) Told.Ok else Told.No(NO_BOX))
-            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.Settings, is Ask.SignIns -> Unit
+            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.Settings, is Ask.SignIns, is Ask.Vault -> Unit
             is Ask.Chat -> lender.chat(ask, wire)
             is Ask.Room -> lender.room(ask, wire)
             is Ask.Kit -> if (trusted(device)) lender.kit(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))
             is Ask.Look -> if (trusted(device)) lender.look(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))
             is Ask.Use -> if (trusted(device)) lending(device) { lender.use(device, ask, wire) } else wire.send(Told.No(NO_FOLDERS))
+            is Ask.Reach -> if (onNetwork(device)) lending(device) { Networks.serve(ask, wire) } else wire.send(Told.No("That device doesn't let this one on its network."))
             is Ask.Folder -> if (trusted(device)) folders.serve(ask, wire) else wire.send(Told.No(NO_FOLDERS))
         }
     }

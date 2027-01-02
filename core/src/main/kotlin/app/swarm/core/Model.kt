@@ -461,6 +461,8 @@ data class Settings(
     val movedTo: String? = null,
     /** Servers the person does or doesn't let do the work. One from their Matrix account may without asking. */
     val homes: Map<String, Boolean> = emptyMap(),
+    /** The keys of what's been signed in to over SSH, by address and port. */
+    val sshKeys: Map<String, String> = emptyMap(),
     /**
      * Chats that were deleted, with the start of each message's id. Linked
      * devices delete them too, unless theirs has a message that isn't here.

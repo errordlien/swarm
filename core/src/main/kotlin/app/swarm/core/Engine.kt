@@ -105,7 +105,7 @@ internal class Engine(
     private val browsing: Pair<Browsing, suspend () -> BrowserPlace?>? = null,
     /** What each model can take at once. */
     val rooms: Rooms = Rooms(),
-    private val vault: Vault? = null,
+    internal val vault: Vault? = null,
     /** What the person calls this device. */
     private val device: () -> String = { "this device" },
     /** Told what a service turned out to offer, when it had been out of reach before. */
@@ -691,6 +691,7 @@ internal class Engine(
         // Last, so what's here itself keeps its name.
         val (lent, away) = work.lent?.invoke(connected.mapTo(HashSet()) { it.id }) ?: (emptyList<Tool>() to emptyList())
         lent.forEach { tool -> tools += tool.named(free(tool.name, names)) }
+        if (vault != null && lent.any { it.name == "run_command" || it.name == USE_SSH } && tools.none { it.name == Vault.FIND }) tools += vault.findTool()
         return Kit(tools.take(MAX_TOOLS), aboutServices(settings.servers, without, away, (tools.size - MAX_TOOLS).coerceAtLeast(0)))
     }
 
@@ -713,11 +714,11 @@ internal class Engine(
      * folders, and tool servers that only it can reach. Each comes with the id
      * of its tool server, if it's from one.
      */
-    internal suspend fun lent(folders: List<Mount>, servers: Boolean): List<Pair<Tool, String?>> {
+    internal suspend fun lent(folders: List<Mount>, servers: Boolean, secrets: Map<String, String> = emptyMap()): List<Pair<Tool, String?>> {
         val vault = vault?.takeIf { it.on }
         val tools = mutableListOf<Pair<Tool, String?>>()
         if (computer != null && folders.isNotEmpty()) {
-            tools += commandTool(folders, vault = vault) to null
+            tools += commandTool(folders, vault = vault, handed = secrets) to null
             if (vault != null) tools += vault.findTool() to null
         }
         if (servers) {
