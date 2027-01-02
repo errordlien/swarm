@@ -75,6 +75,60 @@ private fun folded(rows: List<DiffRow>): List<DiffRow> {
     return out
 }
 
+internal const val OURS = "<<<<<<<"
+internal const val THEIRS = ">>>>>>>"
+
+/** Which line of [b] each line of [a] is, or -1 for those that went. */
+private fun matches(a: List<String>, b: List<String>): IntArray {
+    val out = IntArray(a.size) { -1 }
+    var start = 0
+    while (start < a.size && start < b.size && a[start] == b[start]) { out[start] = start; start++ }
+    var end = 0
+    while (end < a.size - start && end < b.size - start && a[a.size - 1 - end] == b[b.size - 1 - end]) { out[a.size - 1 - end] = b.size - 1 - end; end++ }
+    val n = a.size - start - end
+    val m = b.size - start - end
+    if (n == 0 || m == 0 || n.toLong() * m > MAX_PAIRS) return out
+    val common = Array(n + 1) { IntArray(m + 1) }
+    for (i in n - 1 downTo 0) for (j in m - 1 downTo 0) common[i][j] = if (a[start + i] == b[start + j]) common[i + 1][j + 1] + 1 else maxOf(common[i + 1][j], common[i][j + 1])
+    var i = 0
+    var j = 0
+    while (i < n && j < m) when {
+        a[start + i] == b[start + j] -> { out[start + i] = start + j; i++; j++ }
+        common[i + 1][j] >= common[i][j + 1] -> i++
+        else -> j++
+    }
+    return out
+}
+
+/** What [before] comes to with the changes of both, and how many places they clash in. Those have both versions, marked the way Git does. */
+internal fun merged(before: String, ours: String, theirs: String, us: String, them: String): Pair<String, Int> {
+    val a = before.split('\n')
+    val o = ours.split('\n')
+    val t = theirs.split('\n')
+    val inOurs = matches(a, o)
+    val inTheirs = matches(a, t)
+    val out = mutableListOf<String>()
+    var clashes = 0
+    var i = 0
+    var j = 0
+    var k = 0
+    while (i < a.size || j < o.size || k < t.size) {
+        if (i < a.size && inOurs[i] == j && inTheirs[i] == k) { out += a[i]; i++; j++; k++; continue }
+        // On to the next line that all three have.
+        val next = (i until a.size).firstOrNull { inOurs[it] >= j && inTheirs[it] >= k }
+        val was = a.subList(i, next ?: a.size)
+        val mine = o.subList(j, next?.let(inOurs::get) ?: o.size)
+        val other = t.subList(k, next?.let(inTheirs::get) ?: t.size)
+        when {
+            mine == other || other == was -> out += mine
+            mine == was -> out += other
+            else -> { clashes++; out += "$OURS $us"; out += mine; out += "======="; out += other; out += "$THEIRS $them" }
+        }
+        i += was.size; j += mine.size; k += other.size
+    }
+    return out.joinToString("\n") to clashes
+}
+
 private val HUNK = Regex("^@@ -(\\d{1,9})(?:,\\d+)? \\+(\\d{1,9})(?:,\\d+)? @@")
 
 /** Reads a patch as git writes them, or as models do, with parts missing. Empty if there's nothing like one in it. */

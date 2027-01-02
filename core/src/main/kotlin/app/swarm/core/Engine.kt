@@ -139,6 +139,7 @@ internal class Engine(
     private val gitHub = GitHub(web)
     val checkouts = Checkouts(store, gitHub)
     val undoing = UndoLog(store)
+    val hub get() = gitHub
     private val builtIns = builtIns(web, pdf, zone)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
@@ -710,7 +711,7 @@ internal class Engine(
         // Their own links are their go-ahead.
         val said = work.history.filter { it.role == Role.USER && !it.fromTeam }.joinToString("\n") { it.text }
         linksIn(said).forEach(pages::add)
-        tools += gitHub.tools(github) { spot -> work.history.any { it.role == Role.USER && spot in it.text } }
+        tools += gitHub.tools(github) { spot -> work.history.any { it.role == Role.USER && !it.fromGitHub && spot in it.text } }
         val offers = if (settings.serverTools) server?.offers() else null
         // With nobody watching, a service asks about every call, and a reader can't.
         val searchers = if (work.alone != null) emptyList() else settings.servers.filter { it.on && it.preset in SEARCHERS && it.offered.isNotEmpty() && it.offered.all { tool -> it.permission(tool.name) == Permission.ALLOW } }
@@ -765,7 +766,7 @@ internal class Engine(
     }
 
     /** The token the person gave GitHub's tool server, which Swarm uses for its own tools as well. */
-    private suspend fun gitHubToken(settings: Settings): String? = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { s -> key(s.id)?.let { if (it.startsWith("pass://")) try { real(s, it) } catch (_: ChatException) { null } else it } }?.ifBlank { null }
+    internal suspend fun gitHubToken(settings: Settings = settings()): String? = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { s -> key(s.id)?.let { if (it.startsWith("pass://")) try { real(s, it) } catch (_: ChatException) { null } else it } }?.ifBlank { null }
 
     /** What the person can link to a project. Throws a [ChatException] that says what's missing. */
     suspend fun repositories(): List<GitHubRepository> = gitHub.repositories(gitHubToken(settings()) ?: throw ChatException("Connect GitHub first, in Settings under Tools. Then your repositories are listed here."))
@@ -1029,7 +1030,7 @@ internal class Engine(
                     AttachmentKind.FILE -> Unit
                 }
             }
-            if (message.fromTeam) text.append(if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else if (message.fromProject) FROM_AFAR else NOT_THE_PERSON).append('\n')
+            if (message.fromTeam) text.append(if (message.fromGitHub) GITHUB_SAYS else if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else if (message.fromProject) FROM_AFAR else NOT_THE_PERSON).append('\n')
             if (message.refines) text.append(WHILE_WORKING).append('\n')
             text.append(clip(message.text))
         }

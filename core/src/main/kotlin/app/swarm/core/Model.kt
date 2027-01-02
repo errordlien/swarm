@@ -245,6 +245,9 @@ data class Conversation(
     val remindSetAt: Long = 0,
     /** Up to when the person has seen it, on any device. */
     val seenAt: Long = 0,
+    /** The pull requests it looks after, and when that was last written down. */
+    val pulls: List<Pull> = emptyList(),
+    val pullsAt: Long = 0,
 ) {
     /** Whether it's time to come back to this. Whatever happened in it since counts as that. */
     fun reminds(now: Long) = remindAt in updatedAt + 1..now
