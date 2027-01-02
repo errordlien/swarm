@@ -1616,6 +1616,12 @@ class SwarmController(
 
     fun deleteNotes(ids: Collection<String>) = note(ids.map { NoteChange(it, null) })
 
+    /** Whether these go with every chat. Leaves alone what's already that way, so its date stays. */
+    fun useNotesAlways(ids: Collection<String>, on: Boolean) {
+        val changes = state.value.notes.filter { it.id in ids && it.core != on }.map { NoteChange(it.id, it.text, on) }
+        if (changes.isNotEmpty()) note(changes)
+    }
+
     // Skills
 
     private fun skill(change: (List<Skill>) -> List<Skill>) {

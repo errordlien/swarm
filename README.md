@@ -483,8 +483,10 @@ page. On Windows they open in your browser.
 ## Memory
 
 Swarm can keep short notes about you and use them in every chat. Ask it to
-remember something, or add notes yourself in Settings, where you can also change
-or delete them. Notes go to whichever model you're using, cloud ones included,
+remember something, or add notes yourself. **Manage memories**, under
+Instructions and memory in Settings, lists them all: search them, open one to
+change or delete it or to see the chat it was picked up from, or select several
+at once. Notes go to whichever model you're using, cloud ones included,
 so there's a switch to turn memory off. Once a chat has files, web pages or
 other tool results in it, Swarm asks you before a model changes a note.
 
@@ -503,7 +505,7 @@ change that, or switch it off, for each device. The assistant on Honeycomb
 doesn't do this.
 
 To bring over what ChatGPT, Claude, Gemini or Copilot remembers, choose Import
-from another AI in the same place. Copy the prompt it shows, send it to that
+in the same place. Copy the prompt it shows, send it to that
 assistant, paste its answer back and tick what to keep. It can also read the memories in Claude's data
 export. It doesn't bring over past chats.
 

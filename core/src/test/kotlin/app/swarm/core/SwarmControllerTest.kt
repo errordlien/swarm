@@ -318,6 +318,26 @@ class SwarmControllerTest {
         assertEquals("New", swarm.state.value.notes.single().text)
     }
 
+    @Test fun `finds and changes several memories`() = runBlocking {
+        swarm.addNotes(listOf("Runs Unraid at home", "Home is Brisbane", "Likes tea"))
+        fun texts(looking: String) = swarm.state.value.notes.matching(looking).map { it.text }.toSet()
+        assertEquals(setOf("Runs Unraid at home", "Home is Brisbane"), texts(" HOME "))
+        assertEquals(setOf("Runs Unraid at home"), texts("home  unr"))
+        assertEquals(3, texts(" ").size)
+        assertTrue(texts("home tea").isEmpty())
+
+        val before = swarm.state.value.notes
+        swarm.useNotesAlways(before.take(2).map { it.id }, true)
+        val always = swarm.state.value.notes.filter { it.core }
+        assertEquals(before.take(2).map { it.id }.toSet(), always.map { it.id }.toSet())
+        // Those that were already that way keep their date, and one that's gone stays gone.
+        swarm.deleteNotes(listOf(before[2].id))
+        swarm.useNotesAlways(before.map { it.id }, true)
+        assertEquals(always.toSet(), swarm.state.value.notes.toSet())
+        swarm.useNotesAlways(listOf(before[0].id), false)
+        assertEquals(before[1].id, swarm.state.value.notes.single { it.core }.id)
+    }
+
     private fun rpc(result: String) = MockResponse(body = "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":$result}")
     /** Answers with the request's own id, as a real server does. */
     private fun toolServer(answer: (method: String, okhttp3.Headers) -> MockResponse) = MockWebServer().apply {
