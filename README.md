@@ -100,6 +100,9 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   Swarm shows who it goes to or what it's about, as Microsoft has it. A
   workplace's admin may have to approve it, and always for reading Teams channels.
   At work it can also read shared mailboxes: name each one in its settings.
+- **Gmail, Google Calendar and Slack** go through Google's and Slack's own
+  servers. Both only let in an app you've made there, so adding one shows the
+  steps, and takes its client ID and secret. Gmail and Google Calendar share one.
 - **Sign in once.** With [your server doing the work](#your-server-does-the-work),
   a sign-in made in any app moves to the server and is deleted from the app, so
   every chat can use it. Tool servers on one of your own devices stay there, and

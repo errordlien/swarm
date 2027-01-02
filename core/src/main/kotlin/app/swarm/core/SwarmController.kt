@@ -2195,7 +2195,7 @@ class SwarmController(
             val had = keys.containsKey(id + SIGN_IN) && !ask.fresh && try { signIn.access(server) != null } catch (_: ChatException) { false }
             val old = if (had) tokens else signIn.replace(id, tokens)
             // For one app, a service may end the sign-in that stays along with the other.
-            if (old != null && old.clientId != (if (had) keys[id + SIGN_IN]?.let { Json.decodeFromString<Tokens>(it).clientId } else tokens.clientId)) scope.launch { signIn.revoke(old) }
+            if (old != null && old.clientId != (if (had) keys[id + SIGN_IN]?.let { Json.decodeFromString<Tokens>(it).clientId } else tokens.clientId)) scope.launch { revoke(old, id) }
             if (!had) { engine.forget(id); scope.launch { try { refreshTools(server) } catch (_: ChatException) { } } }
             id
         }
@@ -3151,17 +3151,18 @@ class SwarmController(
      * one, while the address stays the same. If it wants the person to sign in,
      * or [again] says they want to, [open] shows them the page.
      */
-    suspend fun saveServer(server: ToolServer, key: String?, again: Boolean = false, open: ((String) -> Boolean)? = null) {
+    suspend fun saveServer(server: ToolServer, key: String?, again: Boolean = false, secret: String? = null, open: ((String) -> Boolean)? = null) {
         val before = state.value.settings.servers.firstOrNull { it.id == server.id }
         val use = (key?.trim() ?: keys[server.id]?.takeIf { before?.url == server.url })?.ifEmpty { null }
         val moved = before?.url != server.url || before.client != server.client
+        val hidden = if (server.client == null) null else secret?.trim()?.ifEmpty { null } ?: appSecret(server)
         var tokens: Tokens? = null
         // The server that does the work has the sign-in, so it's the one to ask.
         val there = state.value.run { home != null && use == null && !moved && server.public && !keys.containsKey(server.id + SIGN_IN) && signedInTo(server.id) }
         suspend fun signedIn(needed: SignInNeeded): List<ServerTool> {
             mutable.update { it.copy(signingIn = it.signingIn + 1) }
             val new = try {
-                signIn.start(server, needed, open ?: throw needed)
+                signIn.start(server, needed, hidden, open ?: throw needed)
             } finally {
                 mutable.update { it.copy(signingIn = it.signingIn - 1) }
             }
@@ -3191,15 +3192,18 @@ class SwarmController(
                     val saved = server.copy(tools = tools).let { if (rules != null) it.ruled(rules) else it }.careful(now)
                     if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
                 }
-                if (!gone) { if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use }
+                if (!gone) {
+                    if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use
+                    if (hidden == null) keys.remove(server.id + APP_SECRET) else keys[server.id + APP_SECRET] = hidden
+                }
             }
             if (gone) {
-                tokens?.let { signIn.revoke(it) }
+                tokens?.let { revoke(it, server.id) }
                 return@withContext
             }
             if (tokens != null || use != null || moved) signIn.replace(server.id, tokens)?.let { old ->
                 // For one app, a service may end the new sign-in along with the old.
-                if (old.clientId != tokens?.clientId) scope.launch { signIn.revoke(old) }
+                if (old.clientId != tokens?.clientId) scope.launch { revoke(old, server.id) }
             }
             mutable.update { it.copy(withKey = keys.keys.toSet()) }
             saveKeys()
@@ -3241,7 +3245,18 @@ class SwarmController(
     }
 
     /** [saveServer], in the background. */
-    fun connect(server: ToolServer, key: String?, again: Boolean = false, open: (String) -> Boolean) = Connecting { saveServer(server, key, again, open) }
+    fun connect(server: ToolServer, key: String?, again: Boolean = false, secret: String? = null, open: (String) -> Boolean) = Connecting { saveServer(server, key, again, secret, open) }
+
+    /** The secret that goes with the app someone registered, if it's on this device: for this service, or another that uses the same app. */
+    private fun appSecret(server: ToolServer): String? = server.client?.let { app ->
+        state.value.settings.servers.filter { it.client == app && (it.id == server.id || sameFamily(it, server)) }.firstNotNullOfOrNull { keys[it.id + APP_SECRET] }
+    }
+    fun hasAppSecret(server: ToolServer): Boolean = appSecret(server) != null
+
+    /** Google ends every sign-in there is through an app along with one of them. */
+    private suspend fun revoke(tokens: Tokens, but: String) {
+        if (state.value.settings.servers.none { it.id != but && it.client?.id == tokens.clientId }) signIn.revoke(tokens)
+    }
 
     // Settings in the person's Matrix account
 
@@ -3356,7 +3371,7 @@ class SwarmController(
         }
 
         override fun renameServer(id: String, to: String) {
-            for (kind in listOf("", SIGN_IN)) keys.remove(id + kind)?.let { keys[to + kind] = it }
+            for (kind in listOf("", SIGN_IN, APP_SECRET)) keys.remove(id + kind)?.let { keys[to + kind] = it }
             engine.forget(id)
             mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(id = to) else it })) }
         }
@@ -3399,9 +3414,10 @@ class SwarmController(
 
     fun removeServer(id: String) {
         engine.forget(id)
-        scope.launch { signIn.replace(id, null)?.let { signIn.revoke(it) } }
+        scope.launch { signIn.replace(id, null)?.let { revoke(it, id) } }
         account.whole {
             keys.remove(id)
+            keys.remove(id + APP_SECRET)
             mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.filter { it.id != id }), withKey = keys.keys.toSet()) }
         }
         scope.launch { saveKeys() }
@@ -3720,6 +3736,7 @@ class SwarmController(
         private const val VAULT_KEY = "#vault"
         /** After a tool server's id: what signing in to it gave. */
         const val SIGN_IN = "#sign-in"
+        private const val APP_SECRET = "#app-secret"
         private const val STRANGER = "That device doesn't know this one. Link them again."
         const val COORDINATOR = "Coordinator"
         const val MOST_THREADS = 20

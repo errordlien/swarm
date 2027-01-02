@@ -112,8 +112,8 @@ internal class SignIn(
         try { tokenRequest(tokens, mapOf("token" to (tokens.refresh ?: tokens.access)), url) } catch (_: ChatException) { /* It'll run out by itself. */ }
     }
 
-    /** Takes the person through signing in, with [open] showing a page in their browser, or saying it can't. */
-    suspend fun start(server: ToolServer, needed: SignInNeeded, open: (String) -> Boolean): Tokens {
+    /** Takes the person through signing in, with [open] showing a page in their browser, or saying it can't. [secret] belongs to the app they registered, if it has one. */
+    suspend fun start(server: ToolServer, needed: SignInNeeded, secret: String? = null, open: (String) -> Boolean): Tokens {
         val home = server.url.toHttpUrlOrNull() ?: throw ChatException("That address isn't valid.")
         val near = isLocalHost(home.host)
         fun safe(url: String?, what: String): HttpUrl {
@@ -125,6 +125,8 @@ internal class SignIn(
         }
         val known = server.client ?: sharedApp(server)
         val graph = server.url == Microsoft365.URL
+        // Only at its own address, as what it asks for is.
+        val preset = serverPresets.firstOrNull { it.id == server.preset && it.url == server.url }
         val said = needed.challenge.orEmpty()
         // Graph doesn't say how to sign in, as MCP servers do.
         val about = if (graph) null else (listOfNotNull(parameter(said, "resource_metadata")) + wellKnown(home, "oauth-protected-resource"))
@@ -152,14 +154,15 @@ internal class SignIn(
         val authorize = safe(meta.text("authorization_endpoint"), "sign-in page")
         val token = safe(meta.text("token_endpoint"), "sign-in service")
 
-        val scopes = LinkedHashSet((if (graph) Microsoft365.scopes(server).joinToString(" ") else parameter(said, "scope") ?: about?.list("scopes_supported")?.joinToString(" ")).orEmpty().split(' ').filter { it.isNotEmpty() })
+        val scopes = LinkedHashSet((if (graph) Microsoft365.scopes(server).joinToString(" ") else preset?.scopes?.ifEmpty { null }?.joinToString(" ") ?: parameter(said, "scope") ?: about?.list("scopes_supported")?.joinToString(" ")).orEmpty().split(' ').filter { it.isNotEmpty() })
         if (microsoft || "offline_access" in meta.list("scopes_supported").orEmpty()) scopes += "offline_access"
         val scope = scopes.joinToString(" ").ifEmpty { null }
 
-        return door().use { door ->
+        val port = preset?.port ?: 0
+        return door().let { if (port != 0 && it is BrowserReturn) { it.close(); BrowserReturn.open(port) } else it }.use { door ->
             val back = if (known == null) door.address else door.ownAddress
                 ?: throw ChatException("Signing in to ${server.name} only works in Swarm on your phone or PC, not on a server.")
-            val client = known?.let { buildJsonObject { put("client_id", it.id) } }
+            val client = known?.let { buildJsonObject { put("client_id", it.id); if (!secret.isNullOrBlank()) put("client_secret", secret.trim()) } }
                 ?: register(server, safe(meta.text("registration_endpoint") ?: throw NeedsClientException("${server.name} only lets in apps it knows, so it needs a key, or a client ID from an app you register there."), "sign-in service"), back, scope)
             val verifier = random()
             val state = random()
@@ -175,7 +178,7 @@ internal class SignIn(
                     "code_challenge" to encode(MessageDigest.getInstance("SHA-256").digest(verifier.encodeToByteArray())), "code_challenge_method" to "S256",
                     // Or the browser quietly picks whichever account it already has.
                     "prompt" to "select_account".takeIf { microsoft },
-                ).forEach { (name, value) -> if (value != null) setQueryParameter(name, value) }
+                ).plus(preset?.extras.orEmpty()).forEach { (name, value) -> if (value != null) setQueryParameter(name, value) }
             }.build()
             if (!open(page.toString())) throw ChatException("Couldn't open your browser to sign in.")
             val answer = withTimeoutOrNull(PATIENCE_MS) { door.wait(state) } ?: throw ChatException("Signing in to ${server.name} took too long. Try again.")
@@ -230,9 +233,11 @@ internal class SignIn(
     }
 
     private class Answer(val status: Int, all: JsonObject?) {
-        val body = all?.takeIf { status in 200..299 }
-        val error = all?.text("error")?.takeIf { status in 400..499 }
-        val problem = all?.takeIf { status !in 200..299 }?.let { it.text("error_description") ?: it.text("error") }?.take(300)
+        // Slack says it's fine, and then that it isn't.
+        private val fine = status in 200..299 && all?.text("ok") != "false"
+        val body = all?.takeIf { fine }
+        val error = all?.text("error")?.takeIf { !fine && status < 500 }
+        val problem = all?.takeIf { !fine }?.let { it.text("error_description") ?: it.text("error") }?.take(300)
     }
 
     private suspend fun send(request: Request): Answer = http.fetch(request, "The sign-in service") { Answer(it.code, parse(it.peekBody(MAX_ANSWER).string()) as? JsonObject) }
@@ -265,7 +270,7 @@ internal class SignIn(
         private val ONE_TENANT = Regex("https://login\\.microsoftonline\\.com/[0-9a-fA-F-]{36}/v2\\.0")
         private val SHARED_TENANTS = setOf("common", "organizations")
         /** Answers that mean a sign-in is finished for good. */
-        private val OVER = setOf("invalid_grant", "invalid_client", "unauthorized_client")
+        private val OVER = setOf("invalid_grant", "invalid_client", "unauthorized_client", "invalid_refresh_token", "token_expired", "token_revoked")
         private const val EARLY_MS = 60_000L
         private const val PATIENCE_MS = 10 * 60_000L
         private const val MAX_ANSWER = 256L * 1024

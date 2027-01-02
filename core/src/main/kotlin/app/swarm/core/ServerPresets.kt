@@ -29,7 +29,25 @@ data class ServerPreset(
     val mailboxes: Boolean = false,
     /** It can do more than read, as far as the person turns that on. */
     val parts: Boolean = false,
+    /** Apps registered there come with a secret. */
+    val secret: Boolean = false,
+    /** Where the browser comes back to, if that has to be registered beforehand. */
+    internal val port: Int = 0,
+    /** What to ask for, where the service would otherwise have Swarm ask for everything there is. */
+    internal val scopes: List<String> = emptyList(),
+    /** What the sign-in page needs to be told besides. */
+    internal val extras: Map<String, String> = emptyMap(),
+    /** Services that share one registered app. */
+    val family: String? = null,
 )
+
+private const val GOOGLE_PORT = 47814
+private const val GOOGLE_STEPS = "Google wants you to make your own key to your account first. It takes a few minutes, and Gmail and Calendar can share it. Open Google's setup page, add http://localhost:$GOOGLE_PORT as the redirect URI, accept and continue. Then put the client ID and secret it gives you here."
+/** Turns on everything needed, in the person's own account and for only them. */
+private const val GOOGLE_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true"
+/** Or it signs the person out after an hour. */
+private val GOOGLE_EXTRAS = mapOf("access_type" to "offline", "prompt" to "select_account consent")
+private fun google(vararg scopes: String) = scopes.map { "https://www.googleapis.com/auth/$it" }
 
 /**
  * The ids of Swarm's apps at Microsoft, made by scripts/register-microsoft-apps.ps1.
@@ -51,6 +69,11 @@ private val ADMIN_READS = listOf(
 )
 
 /** Checked against each company's own documentation on 30 December 2026. */
+private val SLACK_SCOPES = listOf(
+    "search:read.public", "search:read.private", "search:read.im", "search:read.mpim", "search:read.files", "search:read.users",
+    "channels:history", "groups:history", "im:history", "mpim:history", "channels:read", "groups:read", "im:read", "mpim:read", "users:read", "files:read", "chat:write",
+)
+
 val serverPresets = listOf(
     ServerPreset("microsoft-learn", "Microsoft Learn", "https://learn.microsoft.com/api/mcp", ServerAccess.OPEN, "Search and read Microsoft's documentation and code samples."),
     ServerPreset(
@@ -86,6 +109,20 @@ val serverPresets = listOf(
         "Add the \"Model Context Protocol Server\" integration in Home Assistant, then make a long-lived access token at the bottom of your profile's Security tab.",
         "https://www.home-assistant.io/integrations/mcp_server/", "http://homeassistant.local:8123/api/mcp",
     ),
+    ServerPreset(
+        "gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", ServerAccess.OWN_APP, "Search, read, draft, send and label mail in Gmail, through Google's own server.",
+        GOOGLE_STEPS, GOOGLE_SETUP, many = true, secret = true, port = GOOGLE_PORT, scopes = google("gmail.readonly", "gmail.compose", "gmail.modify"), extras = GOOGLE_EXTRAS, family = "google",
+    ),
+    ServerPreset(
+        "google-calendar", "Google Calendar", "https://calendarmcp.googleapis.com/mcp/v1", ServerAccess.OWN_APP, "See and change your Google calendars, through Google's own server.",
+        GOOGLE_STEPS, GOOGLE_SETUP, many = true, secret = true, port = GOOGLE_PORT,
+        scopes = google("calendar.calendarlist.readonly", "calendar.events.freebusy", "calendar.events.readonly", "calendar.events"), extras = GOOGLE_EXTRAS, family = "google",
+    ),
+    ServerPreset(
+        "slack", "Slack", "https://mcp.slack.com/mcp", ServerAccess.OWN_APP, "Search and read Slack, and send messages as you, through Slack's own server.",
+        "Slack only lets in apps made in your workspace, and its admin may have to approve yours. Make an app there. Under Agents, turn on the Slack MCP server. Under OAuth & Permissions, add http://localhost as a redirect URL, and these user token scopes: ${SLACK_SCOPES.joinToString()}. Then put the client ID and secret from Basic Information here.",
+        "https://api.slack.com/apps", many = true, secret = true, scopes = SLACK_SCOPES, family = "slack",
+    ),
     ServerPreset("terraform-registry", "Terraform", TerraformRegistry.URL, ServerAccess.OPEN, "Provider documentation, modules and policies from the public Terraform registry."),
     ServerPreset(
         "terraform", "Terraform (HCP)", "https://mcp.terraform.io/mcp", ServerAccess.KEY, "Your HCP Terraform workspaces, runs, variables and private registry.",
@@ -111,6 +148,17 @@ internal val DOCS = setOf("microsoft-learn", "terraform-registry", "aws-knowledg
 
 /** The ones that search the web. */
 internal val SEARCHERS = setOf("exa", "tavily")
+
+/** Whether an app registered for one also works for the other. */
+internal fun sameFamily(a: ToolServer, b: ToolServer): Boolean {
+    fun family(of: ToolServer) = serverPresets.firstOrNull { it.id == of.preset && it.url == of.url }?.family
+    return family(a) != null && family(a) == family(b)
+}
+
+/** The app the person already registered for another service of [preset]'s. */
+fun familyApp(preset: ServerPreset?, servers: List<ToolServer>): OwnClient? = preset?.family?.let { family ->
+    servers.firstOrNull { s -> s.client != null && serverPresets.any { it.family == family && it.id == s.preset && it.url == s.url } }?.client
+}
 
 /** The preset's app of Swarm's own, but only at the address it was made for. */
 internal fun sharedApp(server: ToolServer): OwnClient? = serverPresets.firstOrNull { it.id == server.preset && it.url == server.url }?.app

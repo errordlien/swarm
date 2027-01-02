@@ -641,7 +641,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 safely(url)
                 val before = swarm.state.value.settings.servers.firstOrNull { it.id == b.text("id") }
                 val server = (before ?: ToolServer(name = "", url = url)).copy(name = need("name").take(60), url = url, preset = before?.preset ?: b.text("preset"))
-                return connect(a) { open -> swarm.connect(server, b.text("key"), b.flag("again") == true, open) }
+                return connect(a) { open -> swarm.connect(server, b.text("key"), b.flag("again") == true, open = open) }
             }
             "server/permit" -> {
                 val may = Permission.entries.firstOrNull { it.name == b.text("may") } ?: throw Stop(400, "Something's missing: may.")

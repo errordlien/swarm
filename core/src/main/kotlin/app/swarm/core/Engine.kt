@@ -1074,7 +1074,7 @@ internal class Engine(
         private const val REDRAW_MS = 60L
         private const val SAVE_EVERY = 50
         /** Services people are likely to ask about before they've connected them. */
-        private val COMMON = setOf("microsoft-graph", GITHUB, "home-assistant")
+        private val COMMON = setOf("microsoft-graph", "gmail", "google-calendar", "slack", GITHUB, "home-assistant")
         /** How long a reply waits for a service that had no tools, and how long until the next try. */
         private const val WAKE_MS = 5_000L
         private const val ASK_AGAIN_MS = 5 * 60_000L
