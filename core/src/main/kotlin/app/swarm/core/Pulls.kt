@@ -95,6 +95,9 @@ data class Pull(
 /** The ones to show above the message box: those still going. */
 val Conversation.pullsShown: List<Pull> get() = pulls.filterNot { it.over }.takeLast(3)
 
+/** All of them, with those still going first. */
+val Conversation.pullsSorted: List<Pull> get() = pulls.asReversed().sortedBy { it.over }
+
 /** What GitHub says about a pull request now. */
 internal class PullNow(val pull: Pull, /** Anyone's words on it since it was last looked at. */ val remarks: List<String>, val heard: Long, /** GitHub is still working out if it can be merged. */ val unsure: Boolean)
 

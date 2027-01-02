@@ -465,6 +465,14 @@ someone else's as `owner/name`.
 - It can run builds and tests on its copy in the [code sandbox](#tools). That has Python,
   Node, PowerShell and Terraform. There's no Java, Go or Android, and nothing installed
   stays for the next run, so for those the checks on the pull request are the test.
+- **It looks after the pull requests it opens**, and any you ask it to watch. Your server
+  looks at each every few minutes. When checks fail, the main branch gets in the way, or
+  someone who works on the repository comments, the chat reads the check's log, fixes the
+  cause and pushes. What others write on a public repository isn't passed on. After five
+  fixes in a row that don't help, it stops and tells you.
+- How each one is going shows above the message box. Press it for the checks beside the
+  chat, and to merge, have it fixed now, or switch off fixing by itself. It only merges
+  by itself once you switch on **Merge when it's ready** there.
 - Your GitHub token is never sent into the sandbox or to a model.
 - A copy can be up to 60 MB as GitHub packs it, and up to 24 MB to run things in.
   Files in Git LFS and submodules aren't in it.

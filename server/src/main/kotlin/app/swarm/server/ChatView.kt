@@ -47,6 +47,7 @@ import app.swarm.core.fromGitHub
 import app.swarm.core.fromTeam
 import app.swarm.core.Pull
 import app.swarm.core.PullState
+import app.swarm.core.pullsSorted
 import app.swarm.core.fromWatch
 import app.swarm.core.ignoresEffort
 import app.swarm.core.inks
@@ -307,7 +308,7 @@ internal fun JsonObjectBuilder.chats(s: SwarmState, main: String, drawn: Drawn, 
         put("id", open.id)
         if (open.planning) put("planning", true)
         open.checklist()?.let { put("checklist", checksView(it)) }
-        if (open.pulls.isNotEmpty()) putAll("pulls", open.pulls.asReversed().map(::pullView))
+        if (open.pulls.isNotEmpty()) putAll("pulls", open.pullsSorted.map(::pullView))
         put("path", JsonArray(path.map { JsonPrimitive(it.id) }))
         // Which of its versions each message is.
         putJsonObject("versions") {
