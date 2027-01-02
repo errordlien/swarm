@@ -373,7 +373,7 @@ private val MIMES = mapOf(
     "pdf" to DocumentKind.PDF.mime, "docx" to DocumentKind.WORD.mime, "xlsx" to DocumentKind.SHEET.mime, "pptx" to DocumentKind.SLIDES.mime,
 )
 
-private fun mimeOf(name: String) = MIMES[name.substringAfterLast('.', "").lowercase()] ?: "application/octet-stream"
+internal fun mimeOf(name: String) = MIMES[name.substringAfterLast('.', "").lowercase()] ?: "application/octet-stream"
 
 /**
  * Pages a search came back with. A model can read these without asking,

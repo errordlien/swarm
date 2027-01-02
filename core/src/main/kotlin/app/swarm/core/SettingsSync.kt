@@ -505,6 +505,7 @@ internal class SettingsSync(
                 t.preset?.let { put("preset", it) }
                 t.client?.let { c -> putJsonObject("client") { put("id", c.id); c.tenant?.let { put("tenant", it) } } }
                 if (t.mailboxes.isNotEmpty()) put("mailboxes", JsonArray(t.mailboxes.map(::JsonPrimitive)))
+                if (t.parts.isNotEmpty()) put("parts", JsonArray(t.parts.sorted().map(::JsonPrimitive)))
                 t.rules?.let { r -> putJsonObject("rules") { put("all", r.all.name); putJsonObject("each") { r.each.forEach { (tool, may) -> put(tool, may.name) } } } }
             })
         }
@@ -631,7 +632,7 @@ internal class SettingsSync(
     private fun mayLack(name: String): List<String> {
         if (name.startsWith(PROVIDER)) return mutable.value.settings.providers.firstOrNull { PROVIDER + it.id == name }?.let { listOfNotNull("on".takeIf { _ -> it.on == null }, "was".takeIf { _ -> it.was.isEmpty() }) }.orEmpty()
         val server = (if (name.startsWith(SERVER)) mutable.value.settings.servers.firstOrNull { SERVER + it.id == name } else null) ?: return emptyList()
-        return listOfNotNull("mailboxes".takeIf { server.url == Microsoft365.URL && server.mailboxes.isEmpty() }, "rules".takeIf { server.rules == null })
+        return listOfNotNull("mailboxes".takeIf { server.url == Microsoft365.URL && server.mailboxes.isEmpty() }, "parts".takeIf { server.url == Microsoft365.URL && server.parts.isEmpty() }, "rules".takeIf { server.rules == null })
     }
 
     private fun rules(value: JsonObject): ToolRules? {
@@ -755,7 +756,7 @@ internal class SettingsSync(
                 else -> {
                     val client = (value["client"] as? JsonObject)?.let { c -> c.text("id")?.let { OwnClient(it, c.text("tenant")) } }
                     val boxes = try { mailboxes((value["mailboxes"] as? JsonArray).orEmpty().joinToString(" ") { (it as? JsonPrimitive)?.content.orEmpty() }) } catch (_: ChatException) { emptyList() }
-                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client, mailboxes = boxes).named()
+                    var new = ToolServer(id = id, name = value.text("name").orEmpty().trim().take(200), url = value.text("url").orEmpty(), asks = value.text("asks") != "false", on = value.text("on") != "false", preset = value.text("preset"), client = client, mailboxes = boxes, parts = (value["parts"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.take(40) }.take(40).toSet()).named()
                     if (new.name.isEmpty() || normaliseServerUrl(new.url) != new.url || isThisDevice(new.url)) false else {
                         val key = value.text("key")
                         // Except here, where the two may be a work and a personal account.

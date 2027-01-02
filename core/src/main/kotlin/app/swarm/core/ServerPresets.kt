@@ -27,6 +27,8 @@ data class ServerPreset(
     val many: Boolean = url == null,
     /** It can read shared mailboxes too, once the person names them. */
     val mailboxes: Boolean = false,
+    /** It can do more than read, as far as the person turns that on. */
+    val parts: Boolean = false,
 )
 
 /**
@@ -52,12 +54,12 @@ private val ADMIN_READS = listOf(
 val serverPresets = listOf(
     ServerPreset("microsoft-learn", "Microsoft Learn", "https://learn.microsoft.com/api/mcp", ServerAccess.OPEN, "Search and read Microsoft's documentation and code samples."),
     ServerPreset(
-        "microsoft-graph", "Microsoft 365", Microsoft365.URL, ServerAccess.OWN_APP, "Read your Outlook mail, calendar and OneDrive files. For work, school and personal accounts.",
+        "microsoft-graph", "Microsoft 365", Microsoft365.URL, ServerAccess.OWN_APP, "Your Outlook mail, calendar and OneDrive files, and at work Teams and SharePoint. You choose what it may change. For work, school and personal accounts.",
         "Register an app in Microsoft Entra for any organisation and personal accounts, and add http://localhost under \"Mobile and desktop applications\". Leave the tenant ID empty, unless the app is only for one organisation. At work, an admin may have to approve it.",
         "https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app",
         app = app(MicrosoftApps.FILES_AND_MAIL, "common"),
         ready = "You'll sign in on Microsoft's own page, in your browser. At work, an admin may have to approve Swarm once first. Personal accounts don't need that.",
-        approval = Microsoft365.scopes(emptyList()), many = true, mailboxes = true,
+        approval = Microsoft365.SCOPES.map { "https://graph.microsoft.com/$it" }, many = true, mailboxes = true, parts = true,
     ),
     ServerPreset(
         "microsoft-365-admin", "Microsoft 365 Admin", "https://mcp.svc.cloud.microsoft/admin", ServerAccess.OWN_APP, "Look up users, groups, sign-ins, licences, policies and Intune devices in your organisation, through Microsoft's server for IT admins. It can't change anything from Swarm yet.",
@@ -113,11 +115,11 @@ internal val SEARCHERS = setOf("exa", "tavily")
 /** The preset's app of Swarm's own, but only at the address it was made for. */
 internal fun sharedApp(server: ToolServer): OwnClient? = serverPresets.firstOrNull { it.id == server.preset && it.url == server.url }?.app
 
-/** Where an admin approves [ServerPreset.app] for everyone in their organisation, with [shared] mailboxes if someone wants them. */
-fun approvalPage(preset: ServerPreset, shared: Boolean = false): String? = preset.app?.takeIf { preset.approval.isNotEmpty() }?.let { app ->
+/** Where an admin approves [ServerPreset.app] for everyone in their organisation, with [shared] mailboxes and [parts] if someone wants them. */
+fun approvalPage(preset: ServerPreset, shared: Boolean = false, parts: Set<MicrosoftPart> = emptySet()): String? = preset.app?.takeIf { preset.approval.isNotEmpty() }?.let { app ->
     // Microsoft's own blank page, for apps with no website to come back to.
     "https://login.microsoftonline.com/organizations/v2.0/adminconsent".toHttpUrl().newBuilder().addQueryParameter("client_id", app.id)
-        .addQueryParameter("scope", (preset.approval + listOfNotNull("https://graph.microsoft.com/${Microsoft365.SHARED_MAIL}".takeIf { shared && preset.mailboxes })).joinToString(" ")).addQueryParameter("redirect_uri", "https://login.microsoftonline.com/common/oauth2/nativeclient").build().toString()
+        .addQueryParameter("scope", (preset.approval + listOfNotNull("https://graph.microsoft.com/${Microsoft365.SHARED_MAIL}".takeIf { shared && preset.mailboxes }) + (if (preset.parts) parts.flatMap { it.scopes } else emptyList()).map { "https://graph.microsoft.com/$it" }).joinToString(" ")).addQueryParameter("redirect_uri", "https://login.microsoftonline.com/common/oauth2/nativeclient").build().toString()
 }
 
 /** These two had their names before there were others like them. */

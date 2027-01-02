@@ -23,6 +23,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -116,6 +117,8 @@ internal class Engine(
     private val device: () -> String = { "this device" },
     /** Told what a service turned out to offer, when it had been out of reach before. */
     private val came: (ToolServer, List<ServerTool>) -> Unit = { _, _ -> },
+    /** Where the person is, for dates and times. */
+    private val zone: () -> ZoneId = ZoneId::systemDefault,
 ) {
     /** Replies for which [near] went wrong, so it's asked again whether that's still there. */
     private val doubted: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -123,7 +126,7 @@ internal class Engine(
     private val mcp = McpClient(web)
     private val gitHub = GitHub(web)
     val checkouts = Checkouts(store, gitHub)
-    private val builtIns = builtIns(web, pdf)
+    private val builtIns = builtIns(web, pdf, zone)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
     /** Services that had no tools and were asked again, by server and address: when that was, and why it didn't work. */
@@ -140,12 +143,12 @@ internal class Engine(
     private val withoutPictures: MutableSet<ModelRef> = ConcurrentHashMap.newKeySet()
 
     /** Checks everything the person named for [server] can be reached. */
-    suspend fun check(server: ToolServer, key: String?) = builtIns[server.url]?.check(real(server, key), server.mailboxes)
+    suspend fun check(server: ToolServer, key: String?) = builtIns[server.url]?.check(real(server, key), server)
 
     /** Checks a tool server answers, and returns what it offers. */
     suspend fun open(server: ToolServer, key: String?): List<ServerTool> = openWith(server, real(server, key))
 
-    private suspend fun openWith(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key)?.map { it.copy(reads = true) } ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
+    private suspend fun openWith(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key, server) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
 
     fun forget(serverId: String) { opened.keys.removeAll { it.first == serverId }; sessions.keys.removeAll { it.first == serverId } }
 
@@ -594,7 +597,7 @@ internal class Engine(
         if (!tool.asks) return doubt?.takeIf { it.once || (web && tool.changes) }
         // With nobody watching, a wrong guess about what's routine would go unnoticed.
         val routine = settings().routine && (!alone || tool.looks)
-        return if (routine || doubt?.once == true) doubt else Doubt(doubt?.why)
+        return if (routine || doubt?.once == true) doubt else Doubt(doubt?.why, covers = doubt?.covers, always = doubt?.always)
     }
 
     private fun keep(file: MadeFile): Attachment {
@@ -645,7 +648,7 @@ internal class Engine(
     private fun aboutServices(servers: List<ToolServer>, without: List<String>, away: List<String>, leftOut: Int): String {
         val have = servers.mapNotNull { it.preset }.toSet()
         // Only a few, as this goes along with every message, also to small models.
-        val others = serverPresets.filter { it.id in COMMON && it.id !in have }.joinToString { if (it.mailboxes) "${it.name} (Outlook mail, calendar, OneDrive)" else it.name }
+        val others = serverPresets.filter { it.id in COMMON && it.id !in have }.joinToString { if (it.mailboxes) "${it.name} (Outlook mail, calendar, OneDrive, Teams, SharePoint)" else it.name }
         return listOfNotNull(
             "This reply runs on \"${visible(device()).take(60)}\" and can only use services connected on that device.",
             if (without.isEmpty()) null else "No tools from: ${without.joinToString()}.",
@@ -711,7 +714,7 @@ internal class Engine(
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
         val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS + USE_SKILL).toHashSet()) { it.name }
         val (connected, without) = services(settings.servers - searchers.toSet())
-        tools += connected.flatMap { offeredBy(it, names, work.alone != null) }
+        tools += connected.flatMap { offeredBy(it, names, work.alone != null, files) }
         // Last, so what's here itself keeps its name.
         val (lent, away) = work.lent?.invoke(connected.mapTo(HashSet()) { it.id }) ?: (emptyList<Tool>() to emptyList())
         lent.forEach { tool -> tools += tool.named(free(tool.name, names)) }
@@ -767,7 +770,7 @@ internal class Engine(
             val allowed = linksIn(asked).filter { FoundPages.isPublic(it) }.toSet()
             suspend fun read(opens: List<Tool>): ToolResult {
                 val names = opens.mapTo(HashSet()) { it.name }.apply { add(ServerTools.SEARCH) }
-                val tools = listOfNotNull(if (offers?.search == true) server!!.searchTool(pages) else null) + opens + searchers.flatMap { offeredBy(it, names, alone = false) }.map { it.unasked(emptySet()) }
+                val tools = listOfNotNull(if (offers?.search == true) server!!.searchTool(pages) else null) + opens + searchers.flatMap { offeredBy(it, names, alone = false, NO_FILES) }.map { it.unasked(emptySet()) }
                 val ask = Message(parentId = null, role = Role.USER, text = asked, createdAt = System.currentTimeMillis())
                 val blank = Message(parentId = ask.id, role = Role.ASSISTANT, text = "", model = work.model, createdAt = ask.createdAt + 1, state = MessageState.STREAMING)
                 var last = blank
@@ -796,15 +799,15 @@ internal class Engine(
     private fun free(base: String, names: MutableSet<String>) = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first(names::add)
 
     /** A tool server's tools, under names that aren't in [names] yet. */
-    private fun offeredBy(server: ToolServer, names: MutableSet<String>, alone: Boolean): List<Tool> {
+    private fun offeredBy(server: ToolServer, names: MutableSet<String>, alone: Boolean, files: ChatFiles): List<Tool> {
         // Taken now, so a key typed in later can't go to an address it wasn't meant for.
         val key = key(server.id)
-        return (builtIns[server.url]?.offer(server.offered, server.mailboxes) ?: server.offered).map { offered ->
+        return (builtIns[server.url]?.offer(server.offered, server) ?: server.offered).map { offered ->
             val name = free("${server.name}_${offered.name}".replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(60), names)
             // OpenAI turns down a schema with no "properties" at all.
             val known = doubtAbout(server, key, offered)
             val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() }) { callServer(server, key, offered, it) }
+            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() + (if (server.url in builtIns && !offered.reads) " $args" else "") }) { callServer(server, key, offered, it, files) }
         }
     }
 
@@ -823,7 +826,7 @@ internal class Engine(
         if (servers) {
             val names = tools.mapTo(HashSet()) { it.first.name }
             // The internet looks the same from anywhere, so only what's here or on the network here.
-            services(settings().servers.filter { s -> s.url.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true }).first.forEach { server -> tools += offeredBy(server, names, alone = false).map { it to server.id } }
+            services(settings().servers.filter { s -> s.url.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true }).first.forEach { server -> tools += offeredBy(server, names, alone = false, NO_FILES).map { it to server.id } }
         }
         return tools
     }
@@ -833,6 +836,15 @@ internal class Engine(
 
     /** How calls to a server that Swarm knows are looked at. */
     private fun doubtAbout(server: ToolServer, key: String?, tool: ServerTool): (suspend (JsonObject, Boolean) -> Doubt?)? {
+        // Some only show an id, so the person is told what that stands for and who it reaches.
+        builtIns[server.url]?.takeIf { !server.known }?.let { own ->
+            return { args, _ ->
+                (if (tool.reads) null else try { own.doubt(real(server, key) ?: signIn.access(server), server, tool.name, args) } catch (e: Exception) {
+                    if (stopped(e)) throw e
+                    Doubt("Swarm couldn't look up what this is about, so be sure before you allow it." + (e as? ChatException)?.message?.let { " $it" }.orEmpty())
+                }) ?: Doubt()
+            }
+        }
         if (!server.known) return null
         val auto = server.permission(tool.name) != Permission.ASK
         if (server.preset != GITHUB) return if (auto) { _, _ -> null } else null
@@ -854,21 +866,21 @@ internal class Engine(
         return work.folders + Mount(name, "$picked", picked.path, readOnly = false, LocalFiles(picked), picked)
     }
 
-    private suspend fun callServer(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
+    private suspend fun callServer(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject, files: ChatFiles): ToolResult {
         // They may have changed their mind since the reply began.
         if (settings().servers.firstOrNull { it.id == server.id }?.permission(tool.name) == Permission.OFF) return ToolResult("The person has turned this tool off. Carry on without it.", failed = true)
-        if (!key.isNullOrBlank()) return callWith(server, real(server, key), tool, arguments)
+        if (!key.isNullOrBlank()) return callWith(server, real(server, key), tool, arguments, files)
         val access = signIn.access(server)
         return try {
-            callWith(server, access, tool, arguments)
+            callWith(server, access, tool, arguments, files)
         } catch (e: SignInNeeded) {
             val fresh = signIn.renew(server, access) ?: throw ChatException("${server.name} needs you to sign in again. Open it in Settings on ${visible(device())}.", e)
-            callWith(server, fresh, tool, arguments)
+            callWith(server, fresh, tool, arguments, files)
         }
     }
 
-    private suspend fun callWith(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject): ToolResult {
-        builtIns[server.url]?.let { return it.call(key, tool.name, arguments, server.mailboxes) }
+    private suspend fun callWith(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject, files: ChatFiles): ToolResult {
+        builtIns[server.url]?.let { return it.call(key, tool.name, arguments, server, files) }
         val place = server.id to server.url
         sessions[place]?.let { known -> mcp.call(server, key, known, tool, arguments, fresh = false)?.let { return it } }
         val session = mcp.open(server, key).also { sessions[place] = it }
@@ -890,7 +902,7 @@ internal class Engine(
             skills,
             REVIEW.takeIf { history.lastOrNull { it.role == Role.USER }?.review == true },
             RESEARCH.takeIf { tools.isNotEmpty() && history.lastOrNull { it.role == Role.USER }?.research == true },
-            "Today is ${LocalDate.now()}.".takeIf { tools.any { it.name == ServerTools.SEARCH || it.name == ASK_WEB || it.name == OPEN } },
+            LocalDate.now(zone()).let { "Today is $it, a ${it.dayOfWeek.name.lowercase().replaceFirstChar(Char::uppercase)}." }.takeIf { tools.any { "event" in it.name || it.name == ServerTools.SEARCH || it.name == ASK_WEB || it.name == OPEN } },
             FROM_READER.takeIf { tools.any { it.name == ASK_WEB } },
             LAST_ROUND.takeIf { work.reading != null && tools.isEmpty() },
             "On GitHub, put changes on a branch of their own and open a pull request. Don't change the main branch directly unless the person asked for exactly that.".takeIf { tools.any { it.name.endsWith("create_or_update_file") || it.name.endsWith("push_files") } },
@@ -1069,3 +1081,6 @@ internal class Engine(
         const val MAX_TOTAL = 24L * 1024 * 1024
     }
 }
+
+/** For tools used where there's no chat to have files in. */
+private val NO_FILES = ChatFiles(emptyList()) { null }
