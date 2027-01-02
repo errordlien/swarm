@@ -36,7 +36,7 @@ class ResidentTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val dir get() = File(root.root, "abc")
     private val mouth = object : Mouth {
-        override suspend fun send(room: String, body: String, html: String) = null
+        override suspend fun send(room: String, body: String, html: String, quiet: Boolean) = null
         override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray) = null
         override suspend fun typing(room: String, on: Boolean) = Unit
         override fun link(userId: String) = ""

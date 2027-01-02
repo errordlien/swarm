@@ -20,6 +20,14 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("swarm.versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("swarm.version").getOrElse(libs.versions.swarm.get())
+
+        // Nectar's Firebase project, which Honeycomb's push gateway has the key for. None of this is
+        // secret: it's in every copy of the app, and sending takes that key. Nectar's repository has the
+        // same in app/google-services.json.
+        buildConfigField("String", "FCM_PROJECT_ID", "\"nectar-bd9c2\"")
+        buildConfigField("String", "FCM_SENDER_ID", "\"770346612014\"")
+        buildConfigField("String", "FCM_APP_ID", "\"1:770346612014:android:ceae936c93932653fcb6bf\"")
+        buildConfigField("String", "FCM_API_KEY", "\"AIzaSyDXZ15EppTwDKCFr8dL1K6XMDpl9hMZAEc\"")
     }
 
     // The key comes from the release workflow, never from the repository. Without it the release APK is unsigned.
@@ -79,6 +87,11 @@ dependencies {
         // An older copy of the Bouncy Castle that :core brings, under another name.
         exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
     }
+    // Waking the phone for news: through Google, or an app like ntfy.
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
+    implementation(libs.androidx.fragment)
+    implementation(libs.unifiedpush.connector)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)

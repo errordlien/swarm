@@ -11,6 +11,7 @@ import app.swarm.core.ModelPick
 import app.swarm.core.ModelRef
 import app.swarm.core.Plan
 import app.swarm.core.Project
+import app.swarm.core.News
 import app.swarm.core.Repeat
 import app.swarm.core.Role
 import app.swarm.core.SwarmController
@@ -134,6 +135,13 @@ internal fun JsonObjectBuilder.watches(s: SwarmState, swarm: SwarmController, no
         }
     })
     putAll("watchPlaces", places.map { (id, name) -> buildJsonObject { put("id", id); put("name", name) } })
+    put("resting", s.settings.resting)
+    // For this browser to show, by when it was: what's only for one phone isn't.
+    putJsonObject("news") {
+        s.news.filter { it.by == null || it.by == News.PAGE }.forEach { n ->
+            putJsonObject(n.id.toString()) { put("title", visible(n.title)); put("text", visible(n.text)); if (n.chatId in s.chats) put("chat", n.chatId) }
+        }
+    }
     s.settings.quietHours?.let { putJsonObject("quietHours") { put("from", it.from); put("to", it.to) } }
 }
 
@@ -221,6 +229,7 @@ internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, mo
             swarm.saveWatch(project().id, watch, runNow = old == null && repeat == Repeat.MINUTES, model = picked())
         }
         "watch/delete" -> swarm.deleteWatch(need("id"))
+        "resting" -> swarm.setResting(on())
         "quiet" -> swarm.setQuietHours(if (on()) app.swarm.core.QuietHours((b.number("from") ?: 22).coerceIn(0, 23).toInt(), (b.number("to") ?: 7).coerceIn(0, 23).toInt()) else null)
         else -> return null
     }

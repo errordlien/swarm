@@ -121,10 +121,10 @@ fun main() {
         }
         Window(
             onCloseRequest = {
-                // Something is to run here, or is running.
-                if (hides && (next != null || state.chats.values.any { it.isWatch && it.busy })) {
+                // Something is to run here, or is running, or the server may have something to tell.
+                if (hides && (next != null || (state.settings.notify && state.home?.tells == true) || state.chats.values.any { it.isWatch && it.busy })) {
                     shown = false
-                    if (!explained) { explained = true; tray.sendNotification(Notification("Swarm is still running", "It stays beside the clock for what it has to do by itself. Right-click it to quit.")) }
+                    if (!explained) { explained = true; tray.sendNotification(Notification("Swarm is still running", "It stays beside the clock to tell you things and for what it has to do by itself. Right-click it to quit.")) }
                 } else exitApplication()
             },
             visible = shown,

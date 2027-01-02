@@ -23,7 +23,8 @@ import app.swarm.core.WatchKeeper
 import app.swarm.core.isWatch
 import app.swarm.core.ToolCall
 import app.swarm.core.newId
-import app.swarm.core.toolArguments
+import app.swarm.core.shown
+import app.swarm.core.News
 import app.swarm.core.visible
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
@@ -75,7 +76,7 @@ data class Person(
 /** How an assistant reaches its person's chat. */
 interface Mouth {
     /** Returns the message's id. */
-    suspend fun send(room: String, body: String, html: String): String?
+    suspend fun send(room: String, body: String, html: String, quiet: Boolean = false): String?
     /** Sends a file, and returns the message's id. */
     suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String?
     suspend fun typing(room: String, on: Boolean)
@@ -94,7 +95,7 @@ data class Question(
     val task: String?,
     val since: Long,
 ) {
-    val arguments: List<Pair<String, String>> get() = listOfNotNull(what.why?.let { "Why I'm asking" to visible(it) }, what.about?.let { "About" to visible(it) }) + toolArguments(what.arguments)
+    val arguments: List<Pair<String, String>> get() = what.shown
     /** Too long to be sure they read it in a chat message. */
     val long: Boolean get() = arguments.sumOf { it.first.length + it.second.length } > 1_500
 }
@@ -116,6 +117,8 @@ class Assistant(
     passwords: PasswordManager? = null,
     /** What runs code, searches and has browsers for them, if this server's Honeycomb does. */
     helper: Helper? = null,
+    /** Wakes their phones through Google. */
+    gateway: String? = null,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val saved = sealed.file("person")
@@ -136,7 +139,7 @@ class Assistant(
     val swarm = SwarmController(
         ChatStore(folder, sealed::file, hidesNames = true), sealed.file("keys"), scope, now = now, usualName = "My server",
         tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom, passwords = passwords, leads = true,
-        helper = { helper }, owner = userId, browses = true, catchesUp = true,
+        helper = { helper }, owner = userId, browses = true, catchesUp = true, gateway = gateway, elsewhere = { it == roomReply },
     )
 
     val zone: ZoneId get() = person.value.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: usualZone
@@ -150,12 +153,12 @@ class Assistant(
             val at = now()
             scope.launch {
                 whole.await()
-                say("**${plain(watch.title)}**, in ${plain(project.name)}\n\n${reply.text.trim()}")
+                say("**${plain(watch.title)}**, in ${plain(project.name)}\n\n${reply.text.trim()}", quiet = swarm.reachesPhone)
                 give(reply)
                 queue.send(Result("$RAN \"${watch.title}\" from the channel \"${project.name}\" ran on ${moment(at, zone)}, and this was sent:]", reply.text.trim()))
             }
         }
-        override fun problem(project: Project, title: String, text: String) { scope.launch { whole.await(); say("**${plain(title)}**, in ${plain(project.name)}\n\n$text") } }
+        override fun problem(project: Project, title: String, text: String) { scope.launch { whole.await(); say("**${plain(title)}**, in ${plain(project.name)}\n\n$text", quiet = swarm.reachesPhone) } }
     }
 
     private sealed interface Item
@@ -175,6 +178,8 @@ class Assistant(
     private val speaking = Mutex()
     /** Whether the reply being written is for the Matrix chat, not the page. */
     @Volatile private var inRoom = true
+    /** The last reply that was for the Matrix chat. It's sent there, so nobody needs to be told of it. */
+    @Volatile private var roomReply: String? = null
 
     // Saving
 
@@ -204,18 +209,18 @@ class Assistant(
 
     // Talking
 
-    /** Sends something to the Matrix chat, if there is one. */
-    suspend fun say(markdown: String): String? {
+    /** Sends something to the Matrix chat, if there is one. [quiet]: their phone has told them already. */
+    suspend fun say(markdown: String, quiet: Boolean = false): String? {
         var id: String? = null
         // Matrix takes 64 KB at once. It holds this twice, and encryption makes it a third bigger.
-        parts(markdown).flatMap { if (it.encodeToByteArray().size + html(it).encodeToByteArray().size > 36_000) parts(it, 3_000) else listOf(it) }.forEach { id = post(it, html(it)) }
+        parts(markdown).flatMap { if (it.encodeToByteArray().size + html(it).encodeToByteArray().size > 36_000) parts(it, 3_000) else listOf(it) }.forEach { id = post(it, html(it), quiet) }
         return id
     }
 
-    private suspend fun post(body: String, html: String): String? {
+    private suspend fun post(body: String, html: String, quiet: Boolean = false): String? {
         val room = person.value.room ?: return null
         return try {
-            speaking.withLock { mouth.send(room, body, html).also { last = it } }
+            speaking.withLock { mouth.send(room, body, html, quiet).also { last = it } }
         } catch (e: java.io.IOException) {
             log("Couldn't send a message to ${person.value.userId}: ${e.message}")
             null
@@ -336,6 +341,7 @@ class Assistant(
         val chatId = person.value.chatId
         inRoom = here
         val id = swarm.say(turn(text, files))
+        if (here) roomReply = id
         val typing = if (here) scope.launch { while (true) { if (questions.value.none { it.task == null }) quietly { mouth.typing(it, true) }; delay(20_000) } } else null
         val reply = try {
             swarm.state.first { s -> s.chats[chatId]?.messages?.firstOrNull { it.id == id }?.state != MessageState.STREAMING }.chats[chatId]?.messages?.firstOrNull { it.id == id }
@@ -368,6 +374,9 @@ class Assistant(
         val before = questions.value
         if (open.map { it.key } == before.map { it.key }) return
         questions.value = open.map { q -> before.firstOrNull { it.key == q.key } ?: q }
+        // What tasks do isn't in any chat, so Swarm can't see it there.
+        before.filter { q -> open.none { it.key == q.key } }.forEach { swarm.settled(it.message.id, it.step, it.call) }
+        open.filter { q -> tasks.values.any { it.id == q.message.id } && before.none { it.key == q.key } }.forEach { swarm.ask(it.message, it.step, it.call, "", it.task.orEmpty()) }
         val wait = if (inRoom) 0L else 60_000L
         open.filter { q -> before.none { it.key == q.key } }.forEach { q ->
             scope.launch {
@@ -385,7 +394,7 @@ class Assistant(
         val list = if (q.long) emptyList() else q.arguments.map { (name, value) -> "$name: ${value.replace("\n", "\n    ")}" }
         val body = listOf(start, visible(q.what.title), list.joinToString("\n"), how).filter { it.isNotEmpty() }.joinToString("\n\n")
         val html = "<p>${escape(start)}</p><p><strong>${escape(visible(q.what.title))}</strong></p>" + (if (list.isEmpty()) "" else "<pre><code>${escape(list.joinToString("\n"))}</code></pre>") + "<p>${escape(how)}</p>"
-        asking.withLock { post(body, html)?.let { asked[it] = q.key } }
+        asking.withLock { post(body, html, quiet = q.message.id != roomReply && swarm.reachesPhone)?.let { asked[it] = q.key } }
     }
 
     /** The question a message asked. An answer can come before Synapse has said what the message is called. */
@@ -437,6 +446,7 @@ class Assistant(
         val task = person.value.tasks.firstOrNull { it.id == id } ?: return "There's no such task."
         if (task.running) return "It's running already."
         if (spentToday() >= person.value.limit) return LIMIT
+        if (swarm.state.value.settings.resting) return "Background work is paused. Turn it back on under Activity first."
         start(task)
         return null
     }
@@ -455,7 +465,7 @@ class Assistant(
         questions.value.filter { at - it.since > PATIENCE }.forEach { answer(it, Answer.NO) }
         val p = person.value
         if (p.tasks.any { it.over && at - (it.runs.firstOrNull()?.at ?: at) > 30 * 24 * HOUR }) change { it.copy(tasks = it.tasks.filterNot { t -> t.over && at - (t.runs.firstOrNull()?.at ?: at) > 30 * 24 * HOUR }) }
-        if (p.room == null) return
+        if (p.room == null || swarm.state.value.settings.resting) return
         for (task in p.tasks) {
             if (task.paused || task.running || task.nextAt == null || task.nextAt > at) continue
             val late = task.plan.repeat != Repeat.ONCE && at - task.nextAt > LATE
@@ -525,15 +535,18 @@ class Assistant(
         when (outcome) {
             Run.Outcome.NOTHING -> return
             Run.Outcome.DONE -> {
-                say("$title\n\n$text")
+                tellOf(News.Kind.REPORT, task, text)
+                say("$title\n\n$text", quiet = swarm.reachesPhone)
                 give(done)
                 queue.send(Result("$RAN \"${task.title}\" ran on ${moment(began, zone)}, and this was sent:]", text))
             }
             // Once is enough to know, unless it gives up.
-            Run.Outcome.FAILED -> if (after.paused && !task.paused) say("$title has failed ${after.failures} times in a row, so I've paused it. The last problem: ${kept}\n\nYou can start it again on your page.")
-            else if (after.failures == 1) say("$title didn't finish. $kept" + (if (text.isNotEmpty()) "\n\nThis is how far it got:\n\n$text" else ""))
+            Run.Outcome.FAILED -> if (after.paused && !task.paused || after.failures == 1) { tellOf(News.Kind.PROBLEM, task, if (after.paused && !task.paused) "It has failed ${after.failures} times in a row, so it's paused. $kept" else "It didn't finish. $kept"); if (after.paused && !task.paused) say("$title has failed ${after.failures} times in a row, so I've paused it. The last problem: ${kept}\n\nYou can start it again on your page.", quiet = swarm.reachesPhone)
+            else say("$title didn't finish. $kept" + (if (text.isNotEmpty()) "\n\nThis is how far it got:\n\n$text" else ""), quiet = swarm.reachesPhone) }
         }
     }
+
+    private fun tellOf(kind: News.Kind, task: Task, text: String) = swarm.tell(kind, person.value.chatId, visible(task.title), text)
 
     /** Nothing is saved after this. */
     suspend fun close() {

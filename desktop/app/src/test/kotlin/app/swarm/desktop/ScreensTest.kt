@@ -66,6 +66,8 @@ import app.swarm.core.artifacts
 import app.swarm.core.coordinatorId
 import app.swarm.core.document
 import app.swarm.ui.ActivityScreen
+import app.swarm.ui.Platform
+import app.swarm.ui.Waking
 import app.swarm.ui.ArtifactPanel
 import app.swarm.ui.BrowserPage
 import app.swarm.ui.ChannelDialog
@@ -421,6 +423,18 @@ class ScreensTest {
         val state = runBlocking { swarm.state.first { it.loaded } }
         draw("activity-wide", 900, 1000, dark = true, open = null) { ActivityScreen(state, swarm, DesktopPlatform(), null) {} }
         draw("activity-phone", 400, 1000, dark = false, open = null) { ActivityScreen(state, swarm, DesktopPlatform(), {}) {} }
+        val phone = object : Platform by DesktopPlatform() {
+            override val isDesktop = false
+            override val waking = object : Waking {
+                override val status = MutableStateFlow("Your server wakes this phone through Google, which only learns that there's something.")
+                override val canGoogle = true
+                override fun useGoogle() = Unit
+                override fun pickOther() = Unit
+                override suspend fun attempt(): String? = null
+            }
+        }
+        val linked = state.copy(homeId = "h", settings = state.settings.copy(resting = true, homes = mapOf("h" to true), devices = listOf(Device("h", "My server", "", chats = true, home = true, tells = true))))
+        draw("activity-woken-phone", 400, 1000, dark = true, open = null) { ActivityScreen(linked, swarm, phone, {}) {} }
         draw("channels-phone", 400, 860, dark = true, open = null) { ChannelList(state, swarm, {}) {} }
         draw("channel-edit-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { ChannelDialog(home, state, swarm, {}) {} } }
         draw("watch-edit-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { WatchDialog(home, bins, false, state, swarm, DesktopPlatform()) {} } }

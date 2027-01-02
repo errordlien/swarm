@@ -47,7 +47,7 @@ class PhoneWakerTest {
         assertTrue(wake("""{"rejected":[]}""", got))
         val (token, body) = got.single()
         assertNull(token)
-        val expected = """{"notification":{"prio":"high","devices":[{"app_id":"app.nectar.android.fcm","pushkey":"phone","data":{"format":"event_id_only","default_payload":{"nectar_account":"main","nectar_wake":"verify"}}}]}}"""
+        val expected = """{"notification":{"prio":"high","devices":[{"app_id":"app.nectar.android.fcm","pushkey":"phone","data":{"format":"event_id_only","default_payload":{"nectar_account":"main","nectar_wake":"verify","room_id":"!verify"}}}]}}"""
         assertEquals(Json.parseToJsonElement(expected) as JsonObject, Json.parseToJsonElement(body))
     }
 

@@ -25,6 +25,7 @@ import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -48,7 +49,7 @@ class AssistantTest {
     /** How long Synapse takes to say what a message is called, after the person has it. */
     @Volatile private var slow = 0L
     private val mouth = object : Mouth {
-        override suspend fun send(room: String, body: String, html: String): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); delay(slow); return id }
+        override suspend fun send(room: String, body: String, html: String, quiet: Boolean): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); delay(slow); return id }
         override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to "$mime $name ${bytes.size > 100}"); return id }
         override suspend fun typing(room: String, on: Boolean) = Unit
         override fun link(userId: String) = "https://page/#t=1"
@@ -249,6 +250,30 @@ class AssistantTest {
         tick()
         withTimeout(5_000) { a.person.first { it.tasks.single().runs.firstOrNull()?.outcome == Run.Outcome.NOTHING } }
         quiet()
+    }
+
+    @Test fun `what tasks say and ask is news for the apps too, and a pause holds them`() = runBlocking {
+        fun news() = a.swarm.state.value.news
+        // What's answered in the chat is there already.
+        answers += says("Hi"); say("Hello"); assertEquals("Hi", heard().second)
+        assertNull(a.save(Task(id = "t1", title = "Report", instructions = "Mail Bob", plan = Plan("2026-12-30T10:00", Repeat.DAILY))))
+        now += Assistant.HOUR + 1
+        a.swarm.setResting(true)
+        a.tick()
+        assertFalse(a.person.value.tasks.single().running)
+        assertNotNull(a.runNow("t1"))
+        a.swarm.setResting(false)
+        answers += calls("Mail_send_mail", "{\"to\":\"bob\"}"); answers += says("Mailed")
+        a.tick()
+        heard()
+        val asks = withTimeout(5_000) { a.swarm.state.first { it.news.isNotEmpty() } }.news.single()
+        assertEquals("Report", asks.title)
+        assertTrue(asks.question!!.about.any { "bob" in it })
+        assertNull(a.swarm.settle(asks.id, yes = true))
+        assertEquals("**Report**\n\nMailed", heard().second)
+        withTimeout(5_000) { a.swarm.state.first { s -> s.news.none { it.question != null } } }
+        assertEquals(listOf("Report" to "Mailed"), news().map { it.title to it.text })
+        assertEquals(1, used.size)
     }
 
     @Test fun `a task asks even for what it may do in the chat, and gives up waiting`() = runBlocking {
