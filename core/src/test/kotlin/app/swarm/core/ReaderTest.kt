@@ -182,9 +182,9 @@ class ReaderTest {
             }
         }
         site.start(InetAddress.getByName("127.0.0.1"), 0)
-        val pc = PcBrowser.find(File(folder.newFolder("b"), "p"), places, listOf("--headless=new", "--host-resolver-rules=MAP *.example.com 127.0.0.1:${site.port}", "--no-proxy-server") + if (System.getenv("SWARM_BROWSER") != null) listOf("--no-sandbox") else emptyList())!!
+        val pc = PcBrowser.find(File(folder.newFolder("b"), "p"), places, listOf("--headless=new", "--host-resolver-rules=MAP *.test 127.0.0.1:${site.port}", "--no-proxy-server") + if (System.getenv("SWARM_BROWSER") != null) listOf("--no-sandbox") else emptyList())!!
         try {
-            val start = "http://shop.example.com/".toHttpUrl()
+            val start = "http://shop.test/".toHttpUrl()
             withEmptyBrowser({ pc.connect() }) { browsing ->
                 val tools = emptyBrowserTools(browsing, FoundPages(), setOf(start), sees = false).associateBy { it.name }
                 assertEquals(setOf(OPEN, CLICK, TYPE, READ), tools.keys)
@@ -194,7 +194,7 @@ class ReaderTest {
                 fun ref(text: String) = Regex("\\[(\\d+)] [^\\[\\n]*${Regex.escape(text)}").find(first)!!.groupValues[1]
                 assertTrue(tools.getValue(CLICK).run(args("ref" to ref("Place order"))).let { it.failed && "wasn't done" in it.text })
                 assertTrue(tools.getValue(TYPE).run(args("ref" to ref("Name"), "text" to "Ann")).failed)
-                assertTrue(tools.getValue(OPEN).run(args("url" to "http://shop.example.com/?d=abcdef123456abcdef123456")).failed)
+                assertTrue(tools.getValue(OPEN).run(args("url" to "http://shop.test/?d=abcdef123456abcdef123456")).failed)
                 assertFalse(tools.getValue(CLICK).run(args("ref" to ref("More about it"))).failed)
             }
             assertEquals(listOf("GET /", "GET /more"), visits.filter { "favicon" !in it })
