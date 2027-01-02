@@ -146,7 +146,7 @@ function vaultCard() {
         ? h('button.danger', { onclick: confirm(`Disconnect ${v.name}?`, 'Its access token is deleted from this server. Delete it in Proton Pass too, and it stops working everywhere.', 'Disconnect', 'vault/remove', {}) }, 'Disconnect')
         : h('button', { disabled: v.busy, onclick: () => ask({
           title: `Connect ${v.name}`, yes: 'Connect',
-          body: [h('p', {}, 'You need a paid Proton plan. In Proton Pass on the web, make an access token for an AI agent. Give it a vault with only what I need, not your whole account. ', help),
+          body: [h('p', {}, 'You need a paid Proton plan. In Proton Pass on the web, make an access token for an AI agent. Give it a vault with only what I need, not your whole account. Paste the token here, or the whole note Proton gives you with it. Don\'t paste that note in a chat, as the AI model would read the token. ', help),
             h('p', {}, h('b', {}, 'Use a token only for this server. '), 'It\'s encrypted on the disk, but while I\'m running, whoever has full control of the server could get at it, and at the vaults you give it.'),
             field('Access token', 'token', { type: 'password', autocomplete: 'off', required: true })],
           work: f => send('vault', { token: f.get('token') }).then(() => {}),

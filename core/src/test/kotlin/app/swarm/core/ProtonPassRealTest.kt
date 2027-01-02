@@ -24,6 +24,8 @@ class ProtonPassRealTest {
         val tool = dir.listFiles()!!.first { it.name == "pass-cli" || it.name == "pass-cli.exe" }
         fun help(vararg command: String) = ProcessBuilder(listOf(tool.path) + command + "--help").redirectErrorStream(true).start().inputStream.reader().readText()
         fun has(text: String, vararg parts: String) = parts.forEach { assertTrue("$it isn't in:\n$text", it in text) }
+        // How tokens look, which is how Swarm finds one in what's pasted.
+        has(help("login"), "pst_<token>::<key>")
         has(help("vault", "list"), "--output")
         has(help("item", "list"), "--share-id", "--filter-state", "--output", "--show-secrets")
         has(help("item", "view"), "--share-id", "--item-id", "--field", "--output")

@@ -62,7 +62,7 @@ internal fun PasswordsSection(state: SwarmState, swarm: SwarmController, platfor
                 vault.note?.let { Text(it, style = small, color = quiet) }
                 TextButton(swarm::disconnectVault) { Text("Disconnect") }
             } else {
-                Text("You need a paid Proton plan. In Proton Pass on the web, make an access token for an AI agent and give it a vault with only what Swarm needs, not your whole account. Then paste the token here.", style = small, color = quiet)
+                Text("You need a paid Proton plan. In Proton Pass on the web, make an access token for an AI agent and give it a vault with only what Swarm needs, not your whole account. Then paste the token here, or the whole note Proton gives you with it. Don't paste that note in a chat, as the AI model would read the token.", style = small, color = quiet)
                 OutlinedTextField(
                     token, { token = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !vault.busy, label = { Text("Access token") },
                     visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),

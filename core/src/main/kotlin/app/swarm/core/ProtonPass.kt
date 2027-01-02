@@ -90,15 +90,27 @@ class ProtonPass(private val folder: File, http: OkHttpClient = baseHttp, privat
     private suspend fun entries(token: String, fresh: Boolean): List<Entry> {
         listed?.let { (whose, all, until) -> if (!fresh && whose == token && now() < until) return all }
         val vaults = shares(parse(ask(token, LOOKING, "vault", "list", "--output", "json")) ?: throw odd())
+        fun entry(one: JsonObject, share: String, vault: String): Entry {
+            val id = one["id"].string() ?: one["item_id"].string()!!
+            val login = login(one)
+            return Entry(VaultItem(shortId("$share/$id"), title(one), vault, login != null || (one["type"] ?: one["item_type"]).string().equals("login", ignoreCase = true), login?.let(::user), login?.let(::sites).orEmpty()), share, id)
+        }
         // Without --show-secrets, passwords aren't in here at all.
-        val all = vaults.flatMap { (share, name) ->
+        val whole = vaults.flatMap { (share, name) ->
             val said = parse(ask(token, LOOKING, "item", "list", "--share-id=$share", "--filter-state", "active", "--output", "json")) ?: throw odd()
-            items(said).map { one ->
-                val id = one["id"].string() ?: one["item_id"].string()!!
-                val login = login(one)
-                Entry(VaultItem(shortId("$share/$id"), title(one), name, login != null || (one["type"] ?: one["item_type"]).string().equals("login", ignoreCase = true), login?.let(::user), login?.let(::sites).orEmpty()), share, id)
-            }
-        }.distinctBy { it.item.id }
+            items(said).map { entry(it, share, name) }
+        }
+        // Entries can be shared one by one too. Those are in no vault the token can see, and only in the list of everything.
+        val single = try {
+            val known = vaults.map { it.first }.toSet()
+            items(parse(ask(token, LOOKING, "item", "list", "--filter-state", "active", "--output", "json")) ?: throw odd())
+                .mapNotNull { one -> one["share_id"].string()?.takeIf { it !in known }?.let { entry(one, it, SINGLE) } }
+        } catch (e: ChatException) {
+            // What's in the vaults is still of use.
+            if (vaults.isEmpty()) throw e
+            emptyList()
+        }
+        val all = (whole + single).distinctBy { it.item.id }
         listed = Triple(token, all, now() + LIST_MS)
         return all
     }
@@ -252,6 +264,8 @@ class ProtonPass(private val folder: File, http: OkHttpClient = baseHttp, privat
         private val HASH = Regex("[0-9a-f]{64}")
         private const val LOOKING = "Swarm: see which logins there are"
         private const val SESSION = "swarm-pass-"
+        /** In place of a vault's name, also in pass:// addresses. */
+        private const val SINGLE = "Shared"
         /** Theirs last two hours. */
         private const val SESSION_MS = 110 * 60_000L
         private const val LIST_MS = 5 * 60_000L
