@@ -1408,18 +1408,19 @@ class SwarmController(
     fun runsHere(watch: Watch): Boolean = watches.me.isNotEmpty() && watch.on == watches.me
 
     /** Adds a watch, or changes the one with its id. A blank [Watch.on] is this device. Throws a [ChatException] if it can't be. */
-    suspend fun saveWatch(projectId: String, watch: Watch, runNow: Boolean = false) {
+    suspend fun saveWatch(projectId: String, watch: Watch, runNow: Boolean = false, model: ModelRef? = state.value.here(watch.pick)) {
         watch.plan.problem()?.let { throw ChatException(it) }
         if (watch.title.isBlank() || watch.task.isBlank()) throw ChatException("A watch needs a name and something to do.")
         if (watch.title.length > Watch.MAX_TITLE || watch.task.length > Watch.MAX_TASK) throw ChatException("That's too long for a watch.")
         if (!runNow && watch.plan.next(Instant.ofEpochMilli(now()), watch.clock) == null) throw ChatException("That time has already gone.")
         val on = watch.on.ifEmpty { state.value.home?.id ?: known() }
+        val ref = model?.named()
         if (projectId == MAIN_CHANNEL.id && state.value.project(projectId) == null) saveProject(MAIN_CHANNEL)
         val project = state.value.project(projectId) ?: throw ChatException("That channel was deleted.")
         val old = project.watching.firstOrNull { it.id == watch.id }
         if (old == null && project.watching.size >= Watch.MOST) throw ChatException("There are already ${Watch.MOST} watches here. Delete one first.")
         val at = maxOf(now(), (old?.at ?: 0) + 1)
-        val new = watch.copy(title = watch.title.trim(), task = watch.task.trim(), on = on, at = at, wanted = if (runNow) maxOf(at, (old?.last?.at ?: 0) + 1) else old?.wanted ?: 0, last = old?.last?.copy(failures = 0))
+        val new = watch.copy(title = watch.title.trim(), task = watch.task.trim(), on = on, at = at, wanted = if (runNow) maxOf(at, (old?.last?.at ?: 0) + 1) else old?.wanted ?: 0, last = old?.last?.copy(failures = 0), pick = (old?.pick ?: ModelPick()).to(ref, at))
         // What was allowed was for what it did before.
         val changed = old != null && old.task != new.task
         mutable.update { s ->
@@ -1442,6 +1443,34 @@ class SwarmController(
     fun pauseWatch(id: String, on: Boolean) = act(id, if (on) WatchAction.PAUSE else WatchAction.RESUME)
     fun runWatch(id: String) = act(id, WatchAction.RUN_NOW)
     fun deleteWatch(id: String) = act(id, WatchAction.DELETE)
+
+    /** Has one watch run on [model], or with null on what its channel or project has for its watches. */
+    fun setWatchModel(id: String, model: ModelRef?) = pick(model) { s, ref, at ->
+        val project = s.all.firstOrNull { p -> p.watching.any { it.id == id } }
+        s.withProject(project?.id) { it.watch(id) { w -> w.copy(pick = w.pick.to(ref, at)) } }
+    }
+
+    /** Has the watches in a channel or project run on [model], or with null on what its chat does. Those with a model of their own keep it. */
+    fun setWatchDefault(projectId: String, model: ModelRef?) {
+        if (projectId == MAIN_CHANNEL.id && state.value.project(projectId) == null) saveProject(MAIN_CHANNEL)
+        setPick(projectId, Project.WATCHES, model)
+    }
+
+    private fun setPick(projectId: String, what: String, model: ModelRef?) = pick(model) { s, ref, at -> s.withProject(projectId) { p -> p.copy(picks = p.picks + (what to (p.picks[what] ?: ModelPick()).to(ref, at))) } }
+
+    private fun ModelPick.to(ref: ModelRef?, now: Long) = if (ref == model) this else ModelPick(ref, maxOf(now, at + 1))
+
+    /** Every device gets to see it, so it has to say which one the model is on. */
+    private suspend fun ModelRef.named() = if (device == null) copy(device = known()) else this
+
+    private fun pick(model: ModelRef?, edit: (SwarmState, ModelRef?, Long) -> SwarmState) {
+        scope.launch {
+            val ref = try { model?.named() } catch (e: ChatException) { alert(e.message!!); return@launch }
+            mutable.update { edit(it, ref, now()) }
+            saveSettings()
+            links.changed()
+        }
+    }
 
     fun setWatchLimit(tokens: Long) { mutable.update { it.copy(settings = it.settings.copy(watchLimit = tokens.coerceIn(10_000, 100_000_000))) }; saveSettings(); watches.tick() }
     fun setQuietHours(hours: QuietHours?) { mutable.update { it.copy(settings = it.settings.copy(quietHours = hours)) }; saveSettings(); watches.tick() }
@@ -1544,7 +1573,10 @@ class SwarmController(
     private inner class Watching : Watches.Host {
         override suspend fun begin(project: Project, watch: Watch, aside: String, alone: Alone): String {
             val s = state.value
-            val model = s.usable(s.coordinator(project.id)?.model) ?: s.usable(s.settings.model) ?: throw ChatException("No model is set up here.")
+            // One that was picked for this is never swapped for another, which could cost money or be less private.
+            val picked = s.here(watch.pick) ?: s.here(project.picks[Project.WATCHES])
+            val model = if (picked != null) s.usable(picked) ?: throw ChatException(s.obstacle(picked, null) ?: "${picked.model} isn't set up any more. Pick another model.")
+                else s.usable(s.coordinator(project.id)?.model) ?: s.usable(s.settings.model) ?: throw ChatException("No model is set up here.")
             // It only gets its last answer, so the rest is for the person to look back at, and needn't grow for good.
             val path = s.chats[watch.chatId]?.path().orEmpty().takeLast(2 * RUNS_KEPT).dropWhile { it.role != Role.USER }.mapIndexed { i, m -> if (i == 0) m.copy(parentId = null) else m }
             val chat = Conversation(watch.chatId, watch.title, path.firstOrNull()?.createdAt ?: now(), now(), path, path.lastOrNull()?.id, model, projectId = project.id, projectAt = now())
@@ -3208,6 +3240,7 @@ class SwarmController(
         override fun renameProvider(id: String, to: String) {
             keys.remove(id)?.let { keys[to] = it }
             fun ModelRef.renamed() = if (device == null && providerId == id) copy(providerId = to) else this
+            fun ModelPick.renamed(s: SwarmState) = model?.takeIf { it.device == null || it.device == s.settings.me }?.copy(device = null)?.let { it.renamed().takeIf { new -> new != it } }?.let { ModelPick(it.copy(device = model.device), maxOf(now(), at + 1)) } ?: this
             var moved = emptyList<String>()
             mutable.update { s ->
                 val chats = s.chats.values.filter { it.model?.let { m -> m.renamed() != m } == true }.map { it.copy(model = it.model!!.renamed(), changedAt = maxOf(now(), it.changed + 1)) }
@@ -3216,6 +3249,7 @@ class SwarmController(
                     chats = s.chats + chats.associateBy { it.id }, draftModel = s.draftModel?.renamed(),
                     settings = s.settings.copy(
                         providers = s.settings.providers.map { if (it.id == id) it.copy(id = to) else it }, model = s.settings.model?.renamed(),
+                        projects = s.settings.projects.map { p -> if (p.deleted) p else p.copy(picks = p.picks.mapValues { it.value.renamed(s) }, watches = p.watches.map { w -> w.copy(pick = w.pick.renamed(s)) }) },
                         models = s.settings.models.mapKeys { if (it.key == id) to else it.key },
                         hiddenModels = s.settings.hiddenModels.mapKeys { if (it.key == id) to else it.key },
                     ),

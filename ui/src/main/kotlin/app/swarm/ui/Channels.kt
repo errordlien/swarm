@@ -61,6 +61,7 @@ import app.swarm.core.ChannelIdea
 import app.swarm.core.ChatException
 import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Message
+import app.swarm.core.ModelRef
 import app.swarm.core.Plan
 import app.swarm.core.Project
 import app.swarm.core.Repeat
@@ -71,8 +72,10 @@ import app.swarm.core.Watch
 import app.swarm.core.channelsRead
 import app.swarm.core.fromMain
 import app.swarm.core.fromWatch
+import app.swarm.core.here
 import app.swarm.core.isChannel
 import app.swarm.core.newChannelId
+import app.swarm.core.watchDefault
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -148,6 +151,8 @@ internal fun PageHead(title: String, onMenu: (() -> Unit)?, end: @Composable () 
 fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, onOpen: (String) -> Unit, idea: ChannelIdea? = null, onClose: () -> Unit) {
     val before = remember { shown?.let { state.project(it.id) } }
     var channel by remember { mutableStateOf(shown ?: idea?.let { Project(it.id, it.name, it.purpose, icon = it.icon) } ?: Project(newChannelId(), "")) }
+    val modelBefore = remember { state.here(before?.picks?.get(Project.WATCHES)) }
+    var model by remember { mutableStateOf(modelBefore) }
     var styling by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     if (deleting) {
@@ -168,6 +173,7 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
                 swarm.makeChannel(idea.copy(name = channel.name.trim(), purpose = channel.instructions, icon = channel.icon))
                 if (channel.color.isNotEmpty()) swarm.saveProject(channel, channel.copy(color = ""))
             }
+            if (model != modelBefore) swarm.setWatchDefault(channel.id, model)
             if (shown == null) onOpen(channel.id); onClose()
         },
         // Closing by a stray press would lose what was typed.
@@ -179,6 +185,7 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
             channel.instructions, { channel = channel.copy(instructions = it) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp), shape = RoundedCornerShape(14.dp),
             label = { Text("Purpose") }, placeholder = { Text("What it's for, what matters to you here, and what the AI should or shouldn't do") },
         )
+        WatchDefault(channel, model, state, swarm) { model = it }
         if (shown != null && shown.id != MAIN_CHANNEL.id) TextButton({ deleting = true }) { Text("Delete channel", color = MaterialTheme.colorScheme.error) }
     }
 }
@@ -305,6 +312,16 @@ fun WatchReport(message: Message, state: SwarmState, swarm: SwarmController, pla
     }
 }
 
+/** What the watches in a channel or project run on, unless one has its own. */
+@Composable
+fun WatchDefault(project: Project, picked: ModelRef?, state: SwarmState, swarm: SwarmController, onPick: (ModelRef?) -> Unit) = ModelRow(
+    "Model for watches", picked, "Follow the ${if (project.isChannel) "channel's chat" else "coordinator"}" + (state.coordinator(project.id)?.model ?: state.settings.model)?.let { " (${it.model})" }.orEmpty(), state, swarm, onPick,
+)
+
+/** The same, applied as it's picked. */
+@Composable
+fun WatchDefault(project: Project, state: SwarmState, swarm: SwarmController) = WatchDefault(project, state.here(project.picks[Project.WATCHES]), state, swarm) { swarm.setWatchDefault(project.id, it) }
+
 /** In a channel's or project's header: what runs by itself here. */
 @Composable
 fun WatchButton(project: Project, state: SwarmState, onClick: () -> Unit) {
@@ -336,6 +353,7 @@ fun WatchList(project: Project, state: SwarmState, swarm: SwarmController, platf
             Text("These run by themselves, with ${if (project.isChannel) "this channel's purpose" else "this project's instructions"} and tools. They ask before anything that needs your OK.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Ideas { editing = it.start(LocalDateTime.now()) to true }
         } else TextButton({ adding = true }) { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Text("Add another", Modifier.padding(start = 6.dp)) }
+        WatchDefault(project, state, swarm)
     }
 }
 
@@ -368,6 +386,7 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
     var date by remember { mutableStateOf(start.toLocalDate().toString()) }
     val devices = remember { swarm.watchDevices(state) }
     var on by remember { mutableStateOf(shown.on.ifEmpty { devices.keys.firstOrNull().orEmpty() }) }
+    var model by remember { mutableStateOf(state.here(shown.pick)) }
     var problem by remember { mutableStateOf<String?>(null) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val shape = RoundedCornerShape(14.dp)
@@ -391,7 +410,7 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
         val plan = Plan(begin.toString().take(16), repeat, every, if (repeat == Repeat.WEEKLY) days.toSortedSet() else emptySet())
         scope.launch {
             try {
-                swarm.saveWatch(project.id, shown.copy(title = title.ifBlank { task.lineSequence().first().take(50) }, task = task, plan = plan, on = on, zone = if (new) shown.zone else ZoneId.systemDefault().id), runNow = new && repeat == Repeat.MINUTES)
+                swarm.saveWatch(project.id, shown.copy(title = title.ifBlank { task.lineSequence().first().take(50) }, task = task, plan = plan, on = on, zone = if (new) shown.zone else ZoneId.systemDefault().id), runNow = new && repeat == Repeat.MINUTES, model = model)
                 onClose()
             } catch (e: ChatException) {
                 problem = e.message
@@ -421,6 +440,7 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
                 }
             }
         }
+        ModelRow("Model", model, "Follow the ${if (project.isChannel) "channel" else "project"}" + state.watchDefault(project)?.let { " (${it.model})" }.orEmpty(), state, swarm) { model = it }
         if (devices.size > 1) {
             Text("Runs on", style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { devices.forEach { (id, name) -> FilterChip(on == id, { on = id }, { Text(name) }) } }

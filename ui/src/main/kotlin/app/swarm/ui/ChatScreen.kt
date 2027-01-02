@@ -729,10 +729,22 @@ private fun Choice(name: String, about: String) = Column(Modifier.widthIn(max = 
     Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Every model once. With [onTie], the person can also have the chat run on one device only, which it is now if it's [tied]. */
+/** A row that says which model something runs on, and opens the list to change it. Nothing picked is [usual], in words. */
+@Composable
+fun ModelRow(title: String, picked: ModelRef?, usual: String, state: SwarmState, swarm: SwarmController, onPick: (ModelRef?) -> Unit) {
+    var picking by remember { mutableStateOf(false) }
+    Panel {
+        OpenRow(title, picked?.model ?: usual, { picking = true })
+        // What's in the way is only worth saying about a choice made here.
+        picked?.let { state.obstacle(it, null) }?.let { Text(it, Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    }
+    if (picking) ModelPicker(state, swarm, picked, onPick, usual = usual, onUsual = { onPick(null) }) { picking = false }
+}
+
+/** Every model once. With [usual], there's a way to pick none first. With [onTie], the person can also have the chat run on one device only, which it is now if it's [tied]. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, onPick: (ModelRef) -> Unit, tied: String? = null, onTie: ((String?) -> Unit)? = null, onClose: () -> Unit) {
+fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, onPick: (ModelRef) -> Unit, tied: String? = null, onTie: ((String?) -> Unit)? = null, usual: String? = null, onUsual: () -> Unit = {}, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { swarm.refreshDevices() }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -764,6 +776,7 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
         }
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
             val typed = query.trim()
+            if (usual != null && typed.isEmpty()) item(key = "usual") { PickRow(usual, picked == null, true) { onUsual(); onClose() } }
             groups.forEachIndexed { i, group ->
                 val models = group.shown.filter { it.contains(typed, ignoreCase = true) }
                 // Some providers don't list everything they serve.
@@ -777,22 +790,28 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
                     val on = picked != null && group.has(picked) && picked.model == model
                     val place = ref?.device
                     val asleep = ref == null || state.reached[place] == false
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                            .selectable(on, enabled = !asleep, role = ButtonRole.RadioButton) { ref?.let(onPick); onClose() }.heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(if (listed) model else "Use \"$model\"", style = MaterialTheme.typography.titleSmall, color = if (asleep) quiet else MaterialTheme.colorScheme.onSurface)
-                            if (ref == null) Text("Not on ${state.nameOf(tied ?: HERE)}", style = small, color = quiet)
-                            else if (place != null && place != tied && place != state.home?.id) Text("Runs on ${state.nameOf(place)}" + if (asleep) ", which isn't answering" else "", style = small, color = quiet)
-                        }
-                        if (on) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
+                    PickRow(
+                        if (listed) model else "Use \"$model\"", on, !asleep,
+                        if (ref == null) "Not on ${state.nameOf(tied ?: HERE)}" else if (place != null && place != tied && place != state.home?.id) "Runs on ${state.nameOf(place)}" + if (asleep) ", which isn't answering" else "" else null,
+                    ) { ref?.let(onPick); onClose() }
                 }
             }
             val hidden = groups.sumOf { g -> g.models.count { it !in g.shown && it.contains(typed, ignoreCase = true) } }
             if (hidden > 0) item(key = "hidden") { Text("$hidden hidden. Change that in Settings, under Models.", Modifier.padding(12.dp), style = small, color = quiet) }
         }
     }
+}
+
+/** One of a list to pick from. */
+@Composable
+private fun PickRow(name: String, on: Boolean, enabled: Boolean, about: String? = null, onPick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+        .selectable(on, enabled = enabled, role = ButtonRole.RadioButton, onClick = onPick).heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f)) {
+        Text(name, style = MaterialTheme.typography.titleSmall, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        if (about != null) Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (on) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
 }
