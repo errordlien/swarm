@@ -30,9 +30,9 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-/** On a reply the person stopped. */
 /** Shown on a reply that carries on once the person turns background work back on. */
 const val RESTING = "Paused, like all background work. It carries on when you turn that back on."
+/** On a reply the person stopped. */
 internal const val STOPPED = "Stopped."
 
 internal const val CLOSED = "Swarm closed before this finished."
