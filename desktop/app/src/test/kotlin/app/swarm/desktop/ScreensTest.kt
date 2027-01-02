@@ -88,6 +88,7 @@ import app.swarm.ui.NoteDialog
 import app.swarm.ui.OpenArtifact
 import app.swarm.ui.ProjectList
 import app.swarm.ui.ProjectScreen
+import app.swarm.ui.RepositoryDialog
 import app.swarm.ui.SearchBox
 import app.swarm.ui.ServerDialog
 import app.swarm.ui.ServerPicker
@@ -447,6 +448,7 @@ class ScreensTest {
         draw("project-list-phone", 400, 860, dark = false, open = null) { ProjectList(state, swarm, {}) {} }
         draw("project-settings-phone", 400, 1900, dark = true, open = null) { ProjectScreen(garden, state, swarm, DesktopPlatform(), mutableMapOf(), 2, {}, {}) {} }
         draw("project-settings-wide", 1000, 1200, dark = false, open = null) { ProjectScreen(garden, state, swarm, DesktopPlatform(), mutableMapOf(), 2, {}, {}) {} }
+        draw("project-repos-phone", 400, 860, dark = false, open = null) { Box(Modifier.fillMaxSize()) { RepositoryDialog(garden, swarm) {} } }
         draw("project-icons", 400, 560, dark = false, open = null) { IconPicker(garden) {} }
         scope.cancel()
     }

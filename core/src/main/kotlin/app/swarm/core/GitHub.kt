@@ -3,6 +3,7 @@ package app.swarm.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
@@ -34,6 +35,9 @@ private val REPOSITORY = Regex("^(?:(?:https?://)?(?:www\\.)?github\\.com/)?([\\
 /** Stricter than git is, as it goes in an address. */
 private val BRANCH = Regex("^[\\w][\\w.-]*(?:/[\\w][\\w.-]*)*$")
 
+/** [typed] as a branch's name that can go in an address. */
+internal fun branchNamed(typed: String): String = typed.trim().also { if (it.length > 200 || !BRANCH.matches(it) || ".." in it) throw ChatException("\"$it\" can't be a branch's name. Use letters, digits, - and /.") }
+
 /** "owner/repo" from that or a link to it, or null. */
 internal fun repositoryIn(typed: String): String? = REPOSITORY.find(typed.trim())?.destructured?.let { (owner, repo) -> "$owner/$repo".takeIf { repo != "." && repo != ".." } }
 
@@ -44,6 +48,7 @@ internal fun repositoryIn(typed: String): String? = REPOSITORY.find(typed.trim()
  */
 internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://api.github.com/".toHttpUrl()) {
     private val http = http.newBuilder().stayPut().build()
+    private val packed = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     private fun url(path: String, vararg query: Pair<String, String>) = base.newBuilder().addPathSegments(path).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
 
@@ -72,6 +77,79 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
     suspend fun look(repository: String, token: String?): GitHubCare.Repository? = known[repository to token.orEmpty()] ?: try {
         (json(url("repos/$repository"), token) as? JsonObject)?.let { GitHubCare.Repository(it.text("default_branch"), it.obj("permissions")?.text("push") == "true") }?.also { known[repository to token.orEmpty()] = it }
     } catch (_: ChatException) { null }
+
+    // For [Checkout]s
+
+    /** A file as Git keeps it. */
+    class Blob(val id: String, val mode: String)
+
+    private val nonsense get() = ChatException("GitHub's answer didn't make sense.")
+    private suspend fun about(url: HttpUrl, token: String?) = json(url, token) as? JsonObject ?: throw nonsense
+    private suspend fun put(path: String, token: String?, method: String = "POST", body: JsonObject) = parse(send(url(path), token, body = body, method = method)) as? JsonObject ?: throw nonsense
+
+    /** What whoever's [token] this is can work in, those with the newest changes first. */
+    suspend fun repositories(token: String): List<GitHubRepository> {
+        val all = mutableListOf<GitHubRepository>()
+        for (page in 1..MAX_REPOSITORY_PAGES) {
+            val some = (json(url("user/repos", "per_page" to "100", "sort" to "pushed", "page" to "$page"), token) as? JsonArray ?: throw nonsense).filterIsInstance<JsonObject>()
+            some.filter { it.text("archived") != "true" }.mapNotNullTo(all) { one -> one.text("full_name")?.let(::repositoryIn)?.let { GitHubRepository(it, visible(one.text("description").orEmpty()).take(200), one.text("private") == "true") } }
+            if (some.size < 100) break
+        }
+        return all.distinctBy { it.name.lowercase() }
+    }
+
+    suspend fun main(repository: String, token: String?): String = known[repository to token.orEmpty()]?.main ?: about(url("repos/$repository"), token).text("default_branch") ?: throw nonsense
+
+    /** The newest commit on a branch, or null if it isn't there. */
+    suspend fun tip(repository: String, branch: String, token: String?): String? = try { about(url("repos/$repository/git/ref/heads/$branch"), token).obj("object")?.text("sha") ?: throw nonsense } catch (_: NothingThere) { null }
+
+    /** All files of a commit, packed. */
+    suspend fun download(repository: String, commit: String, token: String?, limit: Long): ByteArray {
+        suspend fun get(url: HttpUrl, token: String?): Pair<String?, ByteArray> = packed.fetch(request(url.toString(), token).header("User-Agent", "Swarm").build(), "GitHub") { response ->
+            if (response.code in 300..399) return@fetch (response.header("Location") ?: throw nonsense) to ByteArray(0)
+            if (!response.isSuccessful) throw ChatException(if (response.code == 404) "GitHub has nothing there, or it's private and this token may not see it." else "GitHub didn't send the repository (error ${response.code}).")
+            null to try { response.source(limit).readByteArray() } catch (e: OutOfMemoryError) { throw ChatException("This repository is too big for this device.", e) } catch (e: ChatException) { throw ChatException("This repository is over ${limit / 1024 / 1024} MB packed, which is too big for Swarm to work in.", e) }
+        }
+        val from = url("repos/$repository/zipball/$commit")
+        val (moved, bytes) = get(from, token)
+        if (moved == null) return bytes
+        // It hands out downloads somewhere else, by a link that works by itself. The token stays here.
+        val to = from.resolve(moved)?.takeIf { (it.host == "codeload.github.com" && it.isHttps) || (it.host == base.host && it.port == base.port) } ?: throw nonsense
+        return get(to, null).let { (again, all) -> if (again != null) throw nonsense else all }
+    }
+
+    /** Every file of a commit, by its path. */
+    suspend fun tree(repository: String, commit: String, token: String?): Map<String, Blob> {
+        val tree = about(url("repos/$repository/git/trees/$commit", "recursive" to "1"), token)
+        if (tree.text("truncated") == "true") throw ChatException("This repository has too many files to push to from here. Use edit_github_file for changes.")
+        return tree.list("tree").filterIsInstance<JsonObject>().filter { it.text("type") == "blob" }.associate { it.text("path").orEmpty() to Blob(it.text("sha").orEmpty(), it.text("mode").orEmpty()) }
+    }
+
+    /** Makes a commit that follows [parent], with these files different, or gone where there's null. It isn't on a branch yet. */
+    suspend fun commit(repository: String, parent: String, message: String, files: Map<String, Pair<ByteArray, String>?>, token: String?): String {
+        val before = about(url("repos/$repository/git/commits/$parent"), token).obj("tree")?.text("sha") ?: throw nonsense
+        val entries = files.map { (path, file) ->
+            val text = file?.first?.decodeToString()?.takeIf { it.encodeToByteArray().contentEquals(file.first) && '\u0000' !in it }
+            val blob = if (file == null || text != null) null else put("repos/$repository/git/blobs", token, body = buildJsonObject { put("encoding", "base64"); put("content", Base64.getEncoder().encodeToString(file.first)) }).text("sha") ?: throw nonsense
+            buildJsonObject { put("path", path); put("mode", file?.second ?: "100644"); put("type", "blob"); if (text != null) put("content", text) else put("sha", blob) }
+        }
+        val tree = put("repos/$repository/git/trees", token, body = buildJsonObject { put("base_tree", before); put("tree", JsonArray(entries)) }).text("sha") ?: throw nonsense
+        return put("repos/$repository/git/commits", token, body = buildJsonObject { put("message", message); put("tree", tree); put("parents", JsonArray(listOf(JsonPrimitive(parent)))) }).text("sha") ?: throw nonsense
+    }
+
+    /** Puts a branch at [commit], if that follows what's there. */
+    suspend fun move(repository: String, branch: String, commit: String, new: Boolean, token: String?) {
+        if (new) put("repos/$repository/git/refs", token, body = buildJsonObject { put("ref", "refs/heads/$branch"); put("sha", commit) })
+        else put("repos/$repository/git/refs/heads/$branch", token, "PATCH", buildJsonObject { put("sha", commit); put("force", false) })
+    }
+
+    /** Opens a pull request, unless there's one for [branch]. */
+    suspend fun openPull(repository: String, branch: String, main: String, title: String, body: String, draft: Boolean, token: String?): String {
+        val there = (json(url("repos/$repository/pulls", "state" to "open", "head" to "${repository.substringBefore('/')}:$branch"), token) as? JsonArray)?.firstOrNull() as? JsonObject
+        if (there != null) return "There's already a pull request for $branch, and it has what you pushed: ${there.text("html_url")}"
+        val made = put("repos/$repository/pulls", token, body = buildJsonObject { put("title", title); put("body", body); put("head", branch); put("base", main); put("draft", draft) })
+        return "Opened ${if (draft) "as a draft" else "it"}: ${made.text("html_url") ?: "https://github.com/$repository/pull/${made.text("number")}"}"
+    }
 
     /** [said] tells whether the person themselves wrote something in this chat. */
     fun tools(token: String?, said: (String) -> Boolean): List<Tool> {
@@ -148,7 +226,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         val where = Triple("repository", "string", "Like owner/repo")
         fun of(args: JsonObject) = args.text("repository")?.let(::repositoryIn)
         fun repository(args: JsonObject) = of(args) ?: throw ChatException("That isn't a repository on GitHub. It should look like owner/repo.")
-        fun branch(args: JsonObject) = args.text("branch")?.trim()?.ifEmpty { null }?.also { if (it.length > 200 || !BRANCH.matches(it) || ".." in it) throw ChatException("\"$it\" can't be a branch's name. Use letters, digits, - and /.") }
+        fun branch(args: JsonObject) = args.text("branch")?.trim()?.ifEmpty { null }?.let(::branchNamed)
         // In an address \ counts as /, so it would be a way out of the repository that the person allowed.
         fun path(args: JsonObject) = args.text("path").orEmpty().trim().trim('/').also { if ('\\' in it || it.split('/').any { part -> part == ".." || part == "." }) throw ChatException("That isn't a path.") }
         fun place(repository: String, path: String, branch: String?) = url("repos/$repository/contents/$path", *listOfNotNull(branch?.let { "ref" to it }).toTypedArray())
@@ -275,6 +353,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         /** GitHub leaves the changes out of longer lists. */
         private const val PER_PAGE = 60
         private const val MAX_PAGES = 5
+        private const val MAX_REPOSITORY_PAGES = 10
         private const val PART = 26_000
 
         /** A patch with the new version's line numbers in front, so comments land on the right line. */

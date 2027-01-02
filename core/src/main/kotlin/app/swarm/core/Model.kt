@@ -282,6 +282,9 @@ data class Conversation(
         copy(messages = messages.map { if (it.id == message.id) message else it })
 }
 
+/** A repository linked to a project. */
+data class LinkedRepo(val name: String, /** Otherwise the AI only knows its name. */ val copied: Boolean)
+
 /** Chats that go together, with instructions and files every one of them gets. */
 @Serializable
 data class Project(
@@ -327,6 +330,22 @@ data class Project(
     val memoryAt: Long = 0,
 ) {
     val repositories: List<String> get() = repos.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    /** Those on GitHub, like "owner/name". Chats get a copy of each to work in. */
+    val onGitHub: List<String> get() = if (deleted) emptyList() else repositories.mapNotNull(::repositoryIn).distinctBy { it.lowercase() }.take(MOST_COPIES)
+
+    /** Everything that's linked, as people see it, and whether chats here get a copy of it. */
+    val linkedRepos: List<LinkedRepo> get() = onGitHub.map { it.lowercase() }.toSet().let { copied -> repositories.map { LinkedRepo(repositoryIn(it) ?: it, repositoryIn(it)?.lowercase() in copied) } }.distinctBy { it.name.lowercase() }
+
+    fun linkingRepo(typed: String): Project {
+        val name = repositoryIn(typed) ?: throw ChatException("Type a repository as owner/name, or paste its link from GitHub.")
+        if (onGitHub.any { it.equals(name, ignoreCase = true) }) return this
+        if (onGitHub.size >= MOST_COPIES) throw ChatException("A project can have $MOST_COPIES repositories. Remove one first.")
+        val all = (repositories + name).joinToString("\n")
+        if (all.length > MAX_REPOS) throw ChatException("That's too many repositories for one project. Remove some first.")
+        return copy(repos = all)
+    }
+
+    fun unlinkingRepo(name: String): Project = copy(repos = repositories.filterNot { (repositoryIn(it) ?: it).equals(name, ignoreCase = true) }.joinToString("\n"))
     val watching: List<Watch> get() = if (deleted) emptyList() else watches.filter { !it.gone }
     /** Changes one watch, if it's still here. */
     fun watch(id: String, edit: (Watch) -> Watch) = copy(watches = watches.map { if (it.id == id && !it.gone) edit(it) else it })
@@ -406,6 +425,8 @@ data class Project(
         const val MAX_GROUP = 40
         const val MAX_GOAL = 200
         const val MAX_REPOS = 4_000
+        /** Repositories that chats get a copy of. */
+        const val MOST_COPIES = 20
         /** In [picks]: what its coordinator runs on, rather than what was last picked in that chat. */
         const val COORDINATOR = "coordinator"
         /** In [picks]: what its threads run on, unless one has its own. */

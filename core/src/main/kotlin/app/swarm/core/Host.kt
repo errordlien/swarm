@@ -87,7 +87,7 @@ internal class Host(
             is Ask.Browse -> browse(device, wire)
             is Ask.Hold -> mine(device, ask.messageId)?.let { hold("$device/${it.chatId}", ask.on); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Ready -> wire.send(if (box()?.ready() == true) Told.Ok else Told.No(NO_BOX))
-            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.Settings, is Ask.SignIns, is Ask.Vault -> Unit
+            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.Settings, is Ask.SignIns, is Ask.Vault, is Ask.Repositories -> Unit
             is Ask.Chat -> lender.chat(ask, wire)
             is Ask.Room -> lender.room(ask, wire)
             is Ask.Kit -> if (trusted(device)) lender.kit(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))
@@ -171,7 +171,7 @@ internal class Host(
         // It mustn't reach through this device what others only let this one use. Its own way there still works.
         val linked = if (trusted(device)) ask.folders else ask.folders.map { f -> f.copy(on = f.on.filterKeys { it == device }) }
         val now = MutableStateFlow(ask.blank)
-        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device),
+        val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device), repos = ask.repos.mapNotNull(::repositoryIn).take(Project.MOST_COPIES),
             docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead, skills = ask.skills, browser = trusted(device), secrets = trusted(device))
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {

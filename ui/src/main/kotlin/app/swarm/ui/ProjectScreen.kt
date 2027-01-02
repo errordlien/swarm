@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Hub
@@ -65,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -311,19 +313,29 @@ private fun About(project: Project, onTab: (Int) -> Unit) = Column(verticalArran
         }
     }
     Panel {
+        Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Change the repositories", role = Role.Button) { onTab(2) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Repositories", style = MaterialTheme.typography.titleSmall)
+            val repos = project.linkedRepos
+            if (repos.isEmpty()) Text("Link the code this project is about.", style = MaterialTheme.typography.bodySmall, color = quiet)
+            repos.take(5).forEach { Short(Icons.Outlined.Code, it.name) }
+            if (repos.size > 5) Text("${repos.size - 5} more", style = MaterialTheme.typography.bodySmall, color = quiet)
+        }
+    }
+    Panel {
         Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the files", role = Role.Button) { onTab(1) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Files and folders", style = MaterialTheme.typography.titleSmall)
             val names = project.links.map { Icons.Outlined.FolderOpen to it.name } + project.files.map { Icons.Outlined.Description to it.name }
             if (names.isEmpty()) Text("Add what every chat here should be able to read.", style = MaterialTheme.typography.bodySmall, color = quiet)
-            names.take(5).forEach { (icon, name) ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(icon, null, Modifier.size(16.dp), tint = quiet)
-                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            names.take(5).forEach { (icon, name) -> Short(icon, name) }
             if (names.size > 5) Text("${names.size - 5} more", style = MaterialTheme.typography.bodySmall, color = quiet)
         }
     }
+}
+
+@Composable
+private fun Short(icon: ImageVector, name: String) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
 }
 
 /** The start of the newest answer, without its formatting. */
@@ -378,7 +390,7 @@ private fun FilesTab(project: Project, state: SwarmState, swarm: SwarmController
 }
 
 /** Changes the project as it is now, which another device may have changed as well. */
-private fun SwarmController.change(id: String, how: (Project) -> Project) {
+internal fun SwarmController.change(id: String, how: (Project) -> Project) {
     val now = state.value.project(id) ?: return
     how(now).takeIf { it != now }?.let { saveProject(it, now) }
 }
@@ -391,7 +403,6 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     var name by typed(project.name) { new -> if (new.isNotBlank()) swarm.change(project.id) { it.copy(name = new.trim()) } }
     var instructions by typed(project.instructions) { new -> swarm.change(project.id) { it.copy(instructions = new) } }
     var goal by typed(project.goal) { new -> swarm.change(project.id) { it.copy(goal = new.trim()) } }
-    var repos by typed(project.repos) { new -> swarm.change(project.id) { it.copy(repos = new.trim()) } }
     var group by typed(project.group) { new -> swarm.change(project.id) { it.copy(group = new.trim()) } }
     NameRow(project, name, { name = it }) { styling = !styling }
     if (styling) IconPicker(project) { changed -> swarm.change(project.id) { it.copy(icon = changed.icon, color = changed.color) } }
@@ -405,10 +416,7 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     Text("The ones from Settings count here too. Change one to give this project its own version, turn one off, or add files only this project needs.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     GuidesSection(project, state, swarm, platform)
     Section("Repositories")
-    OutlinedTextField(
-        repos, { repos = it }, Modifier.fillMaxWidth().heightIn(min = 90.dp, max = 220.dp), shape = RoundedCornerShape(16.dp),
-        placeholder = { Text("owner/name, one to a line") }, supportingText = { Text("Where this project's code is, so you needn't say each time. Connect GitHub under Tools for the AI to work in them.") },
-    )
+    Repositories(project, swarm)
     Section("Memory")
     Panel { SwitchRow("Use memory in this project", project.memory, if (state.settings.memory) "Chats here know what Swarm remembers about you, and can add to it." else "Memory is off in Settings, so this makes no difference now.") { on -> swarm.change(project.id) { it.copy(memory = on) } } }
     Section("Models")

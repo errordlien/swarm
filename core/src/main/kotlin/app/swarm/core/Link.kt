@@ -95,7 +95,7 @@ internal sealed interface Ask {
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
     @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false, /** What this device can run. Null from an older Swarm. */ val offers: List<Offer>? = null, val browser: Boolean = false, val lends: Boolean = false) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
-    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false, val skills: List<Skill> = emptyList()) : Ask
+    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false, val skills: List<Skill> = emptyList(), /** Linked to the project, like "owner/name". */ val repos: List<String> = emptyList()) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
@@ -139,6 +139,8 @@ internal sealed interface Ask {
     @Serializable data class SignIns(val tokens: Map<String, Tokens>, val fresh: Boolean) : Ask
     /** Connects the person's password manager on the server, or with null disconnects it. [moving]: it was connected on a device before, so one that's there already stays. */
     @Serializable data class Vault(val token: String?, val moving: Boolean = false) : Ask
+    /** What's on the person's GitHub, answered with a [Told.Repositories]. The server has the token. */
+    @Serializable data object Repositories : Ask
     /** Say how the chats are now, and keep saying it. [prints] are of those that are here already. [mail] and [awaited] are left from when this device did the work. */
     @Serializable data class Live(val prints: Map<String, String>, val mail: List<Mail> = emptyList(), val awaited: Map<String, String> = emptyMap()) : Ask
     /** Whether an [Code] would get anywhere now. */
@@ -195,6 +197,7 @@ internal sealed interface Told {
     @Serializable data class Waiting(val mail: List<Mail>, val awaited: Map<String, String>) : Told
     @Serializable data class Settings(val sections: Map<String, JsonObject>) : Told
     @Serializable data class Taken(val ids: List<String>) : Told
+    @Serializable data class Repositories(val all: List<GitHubRepository>, /** Why there are none. */ val problem: String? = null) : Told
     /** The tools of each tool server that the server can use, and which it's signed in to. */
     @Serializable data class Services(val tools: Map<String, List<ServerTool>>, val signedIn: Set<String>, val vault: HomeVault? = null) : Told
     /** That's everything there was. From here on, it's news. */

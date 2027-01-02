@@ -75,6 +75,8 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null, 
     private val projects = File(dir, "projects")
     /** Which project's document the file with this id is, if it is one. */
     @Volatile internal var docOf: (String) -> String? = { null }
+    /** What chats have of the repositories in their projects. See [Checkouts]. */
+    private val repos = File(dir, "repos")
     /** For what the Matrix library keeps. */
     internal val matrix = File(dir, "matrix")
     private val settingsFile = File(dir, "settings.json")
@@ -172,6 +174,28 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null, 
         docFiles().filter { it.name.removeSuffix(DOC) !in used }.forEach { it.delete() }
         // Only goes if it's empty.
         docFolders().forEach { if (it.delete()) it.parentFile.delete() }
+    }
+
+    /** Where something about a repository goes. Its name says neither which one nor whose chat. */
+    private fun repoFile(chatId: String, name: String) = File(repos, "${part("chat $chatId")}-${part("repository $name")}")
+    private fun part(of: String) = (if (hidesNames) lock?.names(digest(of))?.lastOrNull() else null) ?: digest(of).take(40)
+
+    /** Keeps a chat's copy of a repository, or with no chat, a download that any of them can use. */
+    internal fun saveRepo(chatId: String, name: String, bytes: ByteArray) = save(repoFile(chatId, name), bytes)
+
+    @Synchronized
+    internal fun loadRepo(chatId: String, name: String): ByteArray? = repoFile(chatId, name).takeIf { it.isFile }?.let { it.setLastModified(System.currentTimeMillis()); bytes(it) }
+
+    @Synchronized
+    internal fun dropRepos(chatId: String) { val start = part("chat $chatId") + "-"; repos.listFiles().orEmpty().filter { it.name.startsWith(start) }.forEach { it.delete() } }
+
+    /** Deletes copies for chats that aren't in [chats] and weren't used since [copies], and downloads not used since [downloads]. */
+    @Synchronized
+    internal fun pruneRepos(chats: Set<String>, copies: Long, downloads: Long) {
+        val all = repos.listFiles().orEmpty().ifEmpty { return }
+        val known = chats.mapTo(HashSet()) { part("chat $it") }
+        val shared = part("chat ")
+        all.forEach { file -> file.name.substringBefore('-').let { if (it !in known && file.lastModified() < (if (it == shared) downloads else copies)) file.delete() } }
     }
 
     /** Encrypts what was saved before Swarm did that. Can be cut short at any point, and carries on the next time. */
