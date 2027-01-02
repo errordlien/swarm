@@ -62,9 +62,11 @@ class Tool(
     val changes: Boolean = false,
     /** Where others can read what this call sends, if that's so. Asked about once, when there's something from the web in the chat. */
     val publishes: suspend (JsonObject) -> String? = { null },
+    /** From a tool server that says it only looks. See [worksWhilePlanning]. */
+    val reads: Boolean = false,
     val run: suspend (JsonObject) -> ToolResult,
 ) {
-    internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, changes, publishes, run)
+    internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, changes, publishes, reads, run)
 
     fun forModel(): JsonObject = buildJsonObject {
         put("type", "function")

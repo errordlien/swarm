@@ -720,14 +720,14 @@ class SwarmController(
      * [goSolo] does that start a separate chat. Returns false, leaving what was
      * typed alone, when it can't be sent yet.
      */
-    fun begin(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null): Boolean {
+    fun begin(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null, plan: Boolean = false): Boolean {
         val s = state.value
         val host = s.host
         if (host != null && s.model != null && (text.isNotBlank() || attachments.isNotEmpty())) {
             if (host.id == MAIN_CHANNEL.id && s.project(host.id) == null) saveProject(MAIN_CHANNEL)
-            return send(text, attachments, research, review, skill, host)
+            return send(text, attachments, research, review, skill, plan, host)
         }
-        return send(text, attachments, research, review, skill)
+        return send(text, attachments, research, review, skill, plan)
     }
 
     /**
@@ -735,10 +735,10 @@ class SwarmController(
      * being written there, that ends where it is, and this goes out as a
      * correction to it.
      */
-    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null): Boolean =
-        send(text, attachments, research, review, skill, state.value.run { project?.takeIf { meeting && open == null } })
+    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null, plan: Boolean = false): Boolean =
+        send(text, attachments, research, review, skill, plan, state.value.run { project?.takeIf { meeting && open == null } })
 
-    private fun send(text: String, attachments: List<Attachment>, research: Boolean, review: Boolean, skill: String?, new: Project?): Boolean = synchronized(starting) {
+    private fun send(text: String, attachments: List<Attachment>, research: Boolean, review: Boolean, skill: String?, plan: Boolean, new: Project?): Boolean = synchronized(starting) {
         var s = state.value
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
@@ -750,7 +750,7 @@ class SwarmController(
             title = if (new?.isChannel == true) new.name else if (new != null) COORDINATOR else titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, runsOn = s.draftRunsOn, runsOnAt = if (s.draftRunsOn == null) 0 else now(), projectId = new?.id ?: s.project?.id, projectAt = now(),
         )
         // What was waiting for this chat goes ahead of it, so it's all answered together.
-        val said = Message(if (cut != null) refiningId() else newId(), parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, skill = skill, createdAt = 0)
+        val said = Message(if (cut != null) refiningId() else newId(), parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, plan = plan, skill = skill, createdAt = 0)
         val sent = deliver(chat, if (s.home == null && s.onTeam(chat)) s.mailFor(chat.id) else emptyList(), model, said, quiet = false, cut = cut)
         // Only now that the chat is busy again, or whatever waits for it to be free would get in first.
         cut?.job?.cancel()
@@ -789,7 +789,7 @@ class SwarmController(
         val chat = s.open ?: return false
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         if (text.isBlank() && message.attachments.isEmpty()) return false
-        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, skill = message.skill, createdAt = now())), model, turn)
+        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, plan = message.plan, skill = message.skill, createdAt = now())), model, turn)
     }
 
     /** Asks for another version of a reply, from whichever model is picked now. */
@@ -1167,7 +1167,9 @@ class SwarmController(
         }.takeLast(MAX_RECENT_MESSAGES)
         // What was only just said is always in, however long.
         if (some.size < news) return history.takeLast(news)
-        return some.dropWhile { it.role != Role.USER }.ifEmpty { history.takeLast(1) }
+        val last = some.dropWhile { it.role != Role.USER }.ifEmpty { history.takeLast(1) }
+        // However much its threads had to say since, a plan the person asked for still has to be approved.
+        return if (history.planning() && !last.planning()) history.drop(history.indexOfLast { it.role == Role.USER && !it.fromTeam }) else last
     }
 
     /** A model on another device, borrowed for work done here, and what stands for its provider. Null if it isn't on one, or the work has to be handed over whole. */
@@ -2609,7 +2611,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home, coding = hi.coding))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -2667,7 +2669,7 @@ class SwarmController(
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home, coding = hi.coding) }
                 sendStops()
                 if (hi.home) nudge()
                 sync(id)
