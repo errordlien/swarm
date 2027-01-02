@@ -75,7 +75,7 @@ button.press.to-menu { display: none; }
   .drawer #scrim { display: block; position: fixed; inset: 0; background: rgb(0 0 0 / .5); z-index: 4; }
   button.press.to-menu { display: inline-grid; }
   #tabs { display: flex; background: var(--side); border-top: 1px solid var(--line); padding: .35rem .5rem calc(.35rem + env(safe-area-inset-bottom)); }
-  #tabs button { flex: 1; min-width: 0; background: none; color: var(--quiet); font-size: .78rem; padding: .3rem 0; display: flex; flex-direction: column; align-items: center; gap: .15rem; border-radius: 14px; }
+  #tabs button { flex: 1; min-width: 0; background: none; color: var(--quiet); font-size: min(.78rem, 13px); padding: .3rem 0; display: flex; flex-direction: column; align-items: center; gap: .15rem; border-radius: 14px; }
   #tabs button > span { padding: .2rem 1rem; border-radius: 99px; }
   #tabs button[aria-current] { color: var(--text); }
   #tabs button[aria-current] > span { background: var(--soft); color: var(--accent); }
@@ -297,8 +297,11 @@ pre code { font: inherit; }
 .tag .press { color: inherit; }
 .under.row { margin: 0; min-height: 0; } .under.row::before { content: none; }
 .model, .session { display: inline-flex; align-items: center; gap: .35rem; background: none; min-width: 0; padding: .5rem .5rem .5rem .75rem; }
-.model { color: var(--quiet); } .session { gap: .5rem; }
+.model { color: var(--quiet); font-size: min(1rem, 15px); } .session { gap: .5rem; }
 .model span, .session > span:not(.project-icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model .middle, .middle { display: flex; justify-content: flex-start; min-width: 0; overflow: hidden; }
+.middle > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: pre; min-width: 1.5em; }
+.model .middle > span:last-child, .middle > span:last-child { white-space: pre; flex: none; overflow: visible; }
 .starters { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; padding-top: .9rem; }
 .starters:empty { display: none; }
 .starter { display: inline-flex; align-items: center; gap: .5rem; background: none; border: 1px solid var(--line); border-radius: 14px; padding: .55rem .85rem; font-size: .93rem; }
@@ -381,6 +384,7 @@ label.switch b { font-weight: 500; }
 /* Settings */
 .settings { display: grid; grid-template-columns: 220px minmax(0, 40rem); gap: 1.5rem; align-items: start; }
 .settings-nav { position: sticky; top: 4.4rem; display: flex; flex-direction: column; gap: .1rem; margin-top: 4.4rem; }
+.group { font-size: .84rem; font-weight: 500; color: var(--quiet); margin: .6rem 0 0; padding: 0 .75rem; }
 .settings-nav button { justify-content: flex-start; gap: .75rem; text-align: left; background: none; border: 0; border-radius: 12px; padding: .6rem .75rem; font-weight: 500; color: var(--text); display: flex; align-items: center; }
 .settings-nav .icon { color: var(--quiet); }
 .settings-nav [aria-current] { background: var(--picked); }

@@ -152,8 +152,10 @@ private fun lastSaid(channel: Project, state: SwarmState): String? = state.coord
 @Composable
 internal fun PageHead(title: String, onMenu: (() -> Unit)?, end: @Composable () -> Unit = {}) = Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = if (onMenu == null) 28.dp else 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
     if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
-    Text(title, Modifier.weight(1f).padding(start = if (onMenu == null) 0.dp else 8.dp), style = MaterialTheme.typography.headlineSmall)
-    end()
+    Capped {
+        Text(title, Modifier.weight(1f).padding(start = if (onMenu == null) 0.dp else 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall)
+        end()
+    }
 }
 
 /** Makes a channel, from what Main suggested if there's an [idea], or changes [shown]. */

@@ -148,7 +148,7 @@ class ScreensTest {
         override fun write(text: String) = Unit
     }
 
-    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, signedIn: Boolean = true, before: (SwarmController) -> Unit = {}, on: DesktopPlatform = DesktopPlatform(), content: (@Composable () -> Unit)? = null) {
+    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, signedIn: Boolean = true, before: (SwarmController) -> Unit = {}, on: DesktopPlatform = DesktopPlatform(), text: Float = 1f, content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
         // With content of its own, a test may have a controller that saves there too.
         if (signedIn && content == null) ChatStore(folder.root).run { loadSettings().let { if (it.hive == null) saveSettings(it.copy(hive = HiveCopy("@ada:example.org", sealed = true))) } }
@@ -160,7 +160,7 @@ class ScreensTest {
         // updates arrive on background threads, and Compose sometimes catches it and throws.
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { ui ->
             runBlocking(ui) {
-                val scene = ImageComposeScene(width * 2, height * 2, Density(2f), ui) { 
+                val scene = ImageComposeScene(width * 2, height * 2, Density(2f, text), ui) { 
                     SwarmTheme(dark, desktopFonts) {
                         if (content != null) Surface { content() } else if (settings) Surface { SettingsScreen(swarm.state.collectAsState().value, swarm, on, page, {}) {} } else SwarmApp(swarm, on)
                     }
@@ -325,6 +325,29 @@ class ScreensTest {
         draw("add-tools-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ServerPicker(state, swarm, DesktopPlatform()) {} } }
         draw("add-server-phone", 400, 860, dark = true, open = null) { Box(Modifier.fillMaxSize()) { ServerDialog(null, null, state, swarm, DesktopPlatform()) {} } }
         draw("chat-phone", 400, 860, dark = true, open = chat.id)
+    }
+
+    /** Phones are often set to much larger text than the usual, and nothing may be squeezed off the screen by it. */
+    @Test fun `draws with large text`() {
+        val store = ChatStore(folder.root)
+        val provider = Provider(name = "Home PC", baseUrl = "http://localhost:11434/v1")
+        val model = ModelRef(provider.id, "qwen3-coder:30b-instruct-q4_K_M")
+        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model)), projects = listOf(MAIN_CHANNEL, Project("channel-home", "Home energy and repairs", "Keep the house running.", icon = "home", color = "teal"))))
+        store.saveChat(Conversation("c", "Why the garage door sensor drops off Zigbee", 1, 1, listOf(
+            Message("a", null, Role.USER, "Why does the garage door sensor keep dropping off?", createdAt = 1),
+            Message("b", "a", Role.ASSISTANT, "Its battery is probably low, or it's too far from a router.", model = model, createdAt = 2),
+        ), "b", model))
+        val scope = CoroutineScope(Dispatchers.Default)
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, scope)
+        val state = runBlocking { swarm.state.first { it.loaded } }
+        draw("large-chat", 360, 760, dark = false, open = "c", text = 1.8f)
+        draw("large-new-chat", 360, 760, dark = true, open = null, text = 1.8f)
+        draw("large-settings", 360, 760, dark = false, open = null, settings = true, text = 1.8f)
+        SettingsPage.entries.forEach { draw("large-settings-${it.name.lowercase()}", 360, 760, dark = false, open = null, settings = true, page = it, text = 1.8f) }
+        draw("large-pick-model", 360, 760, dark = false, open = null, text = 1.8f) { Box(Modifier.fillMaxSize()) { ModelPicker(state, swarm, model, {}) {} } }
+        draw("large-channels", 360, 760, dark = true, open = null, text = 1.8f) { ChannelList(state, swarm, {}) {} }
+        draw("large-activity", 360, 760, dark = false, open = null, text = 1.8f) { ActivityScreen(state, swarm, DesktopPlatform(), {}) {} }
+        scope.cancel()
     }
 
     @Test fun `draws parts that need something going on`() {

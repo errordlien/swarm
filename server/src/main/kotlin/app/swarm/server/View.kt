@@ -1,5 +1,7 @@
 package app.swarm.server
 
+import app.swarm.core.SettingsFor
+import app.swarm.core.SettingsPart
 import app.swarm.core.CallState
 import app.swarm.core.ChatException
 import app.swarm.core.MAX_FOUND
@@ -100,6 +102,8 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
     // Whether it can open by itself after a restart at all, and after the machine was off.
     put("canBeAlone", tpm != null)
     put("tpm", tpm == true)
+    // Settings is named, grouped and ordered as in the apps.
+    putAll("parts", SettingsPart.entries.filter { it.on != SettingsFor.APPS }.map { buildJsonObject { put("id", it.key); put("title", it.title); put("group", it.group.title) } })
     put("alone", r.alone)
     put("keptHere", r.keptHere)
     putOpeners(r)

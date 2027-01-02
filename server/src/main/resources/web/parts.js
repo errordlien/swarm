@@ -43,6 +43,13 @@ function mark(size, busy) {
     }), svg('path', { d: cell(0, 0, 13.5), class: 'middle' }))
 }
 
+/**
+ * [text] on one line, cut in the middle if it has to be. A local model's name ends
+ * in what tells it from its neighbours, like its size, so the end stays.
+ */
+const shortened = (text, tail = 6) => text.length <= tail * 3 ? h('span', {}, text)
+  : h('span.middle', { title: text }, h('span', {}, text.slice(0, -tail)), h('span', {}, text.slice(-tail)))
+
 /** A button that's only a picture. */
 const press = (name, label, onclick, props = {}) => h('button.press', { type: 'button', title: label, 'aria-label': label, onclick, ...props }, icon(name, props.size || 18))
 

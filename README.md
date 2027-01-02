@@ -1,13 +1,13 @@
 # Swarm
 
-A chat app for Android and Windows that works with any OpenAI-compatible model,
-at home or in the cloud. Later, your devices will pair up and share the work of
-running models.
+Your own AI, for Android, Windows and the browser, with any OpenAI-compatible
+model at home or in the cloud. A server of yours does the work, and your phones
+and PCs are its screens and its way to their files, software and models.
 
 **Early days.** Swarm can chat, stream, edit, retry, keep every version, search,
 read and make documents, take pictures and text files, use tools, group chats into projects with their own
 instructions and files, link your devices and keep the same chats on each.
-Pooling isn't built yet.
+How it's put together is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Installing
 
@@ -846,13 +846,14 @@ New versions of libraries are tested and merged by themselves: see
 | `core/` | Models, chats, settings. Plain Kotlin, used by both apps |
 | `ui/` | The screens, compiled into both apps |
 | `app/` | Android |
-| `server/` | An always-on assistant for a home server. Part of the `desktop/` build. [More](server/README.md) |
+| `server/` | The server that does the work, and its browser page. Part of the `desktop/` build. [More](server/README.md) |
 | `desktop/` | Windows, a separate Gradle build that needs no Android SDK |
 
 ```sh
 ./gradlew assembleDebug                    # Android
 ./gradlew -p desktop :core:test :app:run   # tests, then the desktop app
 ./gradlew -p desktop :app:packageMsi       # Windows installer, on Windows
+./gradlew -p desktop :server:installDist && (cd server/tests/page && npm ci && npm test)  # the browser page
 ```
 
 ## Licence
