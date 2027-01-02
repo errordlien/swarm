@@ -131,6 +131,8 @@ internal data class RepoCopy(
     /** The branch it's pushed to, or nothing before the first time. */
     val branch: String = "",
     val changes: Map<String, RepoChange> = emptyMap(),
+    /** The commit of another branch that comes in with the next push. [base] is that one too. */
+    val brings: String? = null,
 ) {
     val waiting: Map<String, RepoChange> get() = changes.filterValues { it.waits }
 }
@@ -356,6 +358,7 @@ internal class Checkout(
     /** Commits what's changed to this copy's branch on GitHub, and says what it did. */
     suspend fun push(message: String, typed: String?): String = with { copy, zip ->
         val waiting = copy.waiting
+        copy.brings?.let { return@with pushMerge(copy, zip, message, it) }
         if (waiting.isEmpty()) return@with "There's nothing to push: no files changed since ${if (copy.branch.isEmpty()) "the copy was made" else "the last push to ${copy.branch}"}."
         val branch = branch(copy, typed)
         if (isMainBranch(branch, gitHub.main(repository, token))) throw ChatException("\"$branch\" is a main branch. Put the changes on a branch of their own, for a pull request.")
@@ -398,6 +401,59 @@ internal class Checkout(
             blobId(packed.withoutReturns()) -> change.copy(lf = true)
             else -> throw ChatException("GitHub changes \"$path\" when it packs a copy, so pushing it from here could damage it. Use edit_github_file for that one, and put it back as it was here.")
         }
+    }
+
+    /** Commits what the two branches come to together, as what follows both. */
+    private suspend fun pushMerge(copy: RepoCopy, zip: RepoZip, message: String, other: String): String {
+        val waiting = copy.waiting
+        waiting.filter { (_, change) -> change.bytes?.decodeToString()?.lines()?.let { lines -> lines.any { it.startsWith(OURS) } && lines.any { it.startsWith(THEIRS) } } == true }.keys.ifEmpty { null }
+            ?.let { throw ChatException("These still have both versions of some lines in them, marked $OURS and $THEIRS: ${it.joinToString()}. Settle those first.") }
+        if (gitHub.tip(repository, copy.branch, token) != copy.head) throw ChatException("Someone else pushed to ${copy.branch} meanwhile. Nothing was pushed. Use $START_OVER with that branch, then $UPDATE_BRANCH again.")
+        val theirs = gitHub.tree(repository, other, token)
+        val files = withContext(Dispatchers.Default) { waiting.mapValues { (path, change) -> asStored(path, change, zip, theirs) } }
+        val commit = gitHub.commit(repository, copy.head, message, files.filter { (path, file) -> file.content != null || path in theirs }.mapValues { (_, file) -> file.bytes?.let { (if (file.lf) it.withoutReturns() else it) to file.mode } }, token, other)
+        gitHub.move(repository, copy.branch, commit, new = false, token)
+        keep(copy.copy(head = commit, brings = null, changes = copy.changes + files.mapValues { (_, c) -> c.copy(waits = false, pushed = true) }))
+        return "Pushed to ${copy.branch}, with what was new on the other branch: https://github.com/$repository/commit/$commit"
+    }
+
+    /** Brings what's new on [typed], or else the main branch, into this copy's branch. What both changed is put together line by line. */
+    suspend fun bringIn(typed: String?): String = with { copy, zip ->
+        if (copy.branch.isEmpty()) throw ChatException("This copy isn't on a branch of its own yet. Use $START_OVER to have it follow the main branch, or to get the pull request's branch.")
+        if (copy.brings != null) throw ChatException("That's under way already. Settle what clashes, then push.")
+        if (copy.waiting.isNotEmpty()) throw ChatException("These aren't pushed yet: ${copy.waiting.keys.take(20).joinToString()}. Push them first.")
+        val from = typed?.trim()?.ifEmpty { null }?.let(::branchNamed) ?: gitHub.main(repository, token)
+        val other = gitHub.tip(repository, from, token) ?: throw ChatException("There's no branch \"$from\" in $repository.")
+        if (gitHub.tip(repository, copy.branch, token) != copy.head) throw ChatException("Someone else pushed to ${copy.branch}. Use $START_OVER with that branch first.")
+        val parted = gitHub.parted(repository, other, copy.head, token)
+        if (parted == other) return@with "${copy.branch} already has everything that's on $from."
+        val was = gitHub.tree(repository, parted, token)
+        val ours = gitHub.tree(repository, copy.head, token)
+        val theirs = gitHub.tree(repository, other, token)
+        val old = zip(parted)
+        val new = zip(other)
+        val clashes = mutableListOf<String>()
+        val files = HashMap<String, Pair<ByteArray, String>?>()
+        withContext(Dispatchers.Default) {
+            for (path in (was.keys + ours.keys).filter { was[it]?.run { id to mode } != ours[it]?.run { id to mode } }) {
+                val mine = bytes(copy, zip, path)
+                if (mine == null && path in ours) throw ChatException("GitHub leaves \"$path\" out of copies, so this can't be done from here.")
+                val mode = mode(copy, zip, path) ?: PLAIN
+                val there = theirs[path]
+                if (there?.id == was[path]?.id || there?.id == ours[path]?.id) { files[path] = mine?.let { it to mode }; continue }
+                val after = new.read(path)
+                val text = if (mine == null || after == null || mode == LINK || 0.toByte() in mine || 0.toByte() in after) null
+                else merged(old.read(path)?.decodeToString().orEmpty(), mine.decodeToString(), after.decodeToString(), copy.branch, from)
+                when {
+                    text == null && mine == null -> clashes += "$path: you deleted it, and it changed on $from. It's here as it is there"
+                    text == null -> { files[path] = mine!! to mode; clashes += "$path: " + (if (after == null) "it was deleted on $from, and you changed it" else "both changed it, and it isn't text") + ". Yours is here" }
+                    else -> { files[path] = text.first.encodeToByteArray() to mode; if (text.second > 0) clashes += "$path: ${text.second} ${if (text.second == 1) "place" else "places"} marked $OURS and $THEIRS" }
+                }
+            }
+        }
+        keep(RepoCopy(other, copy.head, copy.branch).with(new, files).copy(brings = other))
+        "Your copy has what's new on $from now, not pushed yet. " + if (clashes.isEmpty()) "Nothing clashed. Test it, then push."
+        else "These need you, as both branches changed them:\n${clashes.joinToString("\n") { "- $it" }}\nRead each, put in what both wanted, take the marks out, test it, then push."
     }
 
     /** Opens a pull request for what was pushed. */
@@ -576,6 +632,7 @@ exit ${'$'}CODE"""
 internal const val RUN_IN_REPOSITORY = "run_in_repository"
 internal const val PUSH_CHANGES = "push_changes"
 internal const val OPEN_PULL_REQUEST = "open_pull_request"
+internal const val UPDATE_BRANCH = "bring_in_branch"
 private const val START_OVER = "start_over"
 
 /** What a reply can do with the repositories of its project, beside what it can do with any folder. */
@@ -642,6 +699,9 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
         val some = listOfNotNull(remove, changes, run, again)
         if (token == null) return some
         return some + tool(
+            UPDATE_BRANCH, "Bring in the main branch", "Merges what's new on the main branch, or another one, into your pushed branch, in your copy. Use it when a pull request has conflicts. Push afterwards.",
+            schema(where, Triple("from?", "string", "Another branch than the main one")),
+        ) { args -> ToolResult(of(args).bringIn(args.text("from"))) } + tool(
             PUSH_CHANGES, "Push to GitHub", "Commits everything you changed in your copy of a repository and pushes it to its own branch on GitHub, never the main one.",
             schema(where, Triple("message", "string", "The commit message: what this changes, and why if that isn't plain"), Triple("branch?", "string", "For the first push: a name for the new branch, like fix-login")),
             publishes = { args -> orNull(args)?.let { copy -> GitHubCare.open(copy.repository) { gitHub.look(it, token) } } },
