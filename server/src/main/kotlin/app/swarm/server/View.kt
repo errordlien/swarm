@@ -125,7 +125,7 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
     }
     putAll("questions", a.questions.value.map { q ->
         buildJsonObject {
-            put("key", q.key); put("message", q.message.id); put("title", visible(q.what.title)); put("task", q.task); put("once", q.what.once)
+            put("key", q.key); put("message", q.message.id); put("title", visible(q.what.title)); put("task", q.task); put("once", q.what.once); q.what.form?.let { put("form", formView(it)) }
             putAll("arguments", q.arguments.map { texts(listOf(it.first, it.second)) })
         }
     })

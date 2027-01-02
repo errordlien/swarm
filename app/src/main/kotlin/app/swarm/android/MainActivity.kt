@@ -16,9 +16,11 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -38,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,11 +69,14 @@ import app.swarm.ui.SwarmTheme
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.security.SecureRandom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity(), Platform {
@@ -267,9 +273,28 @@ class MainActivity : ComponentActivity(), Platform {
     override val showsPages = true
 
     // The page is boxed in by its own wrapper, and nothing of the app's is offered to it.
+    @Composable
+    override fun Page(html: String, modifier: Modifier) = Web(html, modifier, null)
+
+    // Questions come as requests to a made-up address, which the page is given and what it holds is not.
+    @Composable
+    override fun LivePage(html: (String) -> String, answer: suspend (String) -> String, modifier: Modifier) {
+        val at = remember { "https://swarm.invalid/" + Base64.encodeToString(ByteArray(24).also(SecureRandom()::nextBytes), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) }
+        val page = remember { html(at) }
+        val now by rememberUpdatedState(answer)
+        Web(page, modifier) { url -> if (url.toString().startsWith("$at?q=")) url.getQueryParameter("q")?.let { q -> Answering { now(q) } } else null }
+    }
+
+    /** An answer that's waited for only once it's read, which the web view does off to the side. */
+    private class Answering(private val answer: suspend () -> String) : InputStream() {
+        private val said by lazy { runBlocking { answer() }.encodeToByteArray().inputStream() }
+        override fun read() = said.read()
+        override fun read(b: ByteArray, off: Int, len: Int) = said.read(b, off, len)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Composable
-    override fun Page(html: String, modifier: Modifier) {
+    private fun Web(html: String, modifier: Modifier, answer: ((Uri) -> InputStream?)?) {
         var crashed by remember(html) { mutableStateOf(false) }
         if (crashed) {
             Column(modifier.padding(24.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
@@ -290,6 +315,11 @@ class MainActivity : ComponentActivity(), Platform {
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                if (request.url.host != "swarm.invalid") return null
+                                val said = answer?.invoke(request.url)
+                                return WebResourceResponse("application/json", "utf-8", if (said == null) 404 else 200, if (said == null) "Not Found" else "OK", mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store"), said ?: ByteArray(0).inputStream())
+                            }
                             // Saying it's handled keeps Swarm itself from closing.
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                 crashed = true
@@ -306,6 +336,7 @@ class MainActivity : ComponentActivity(), Platform {
     }
 
     override suspend fun openPage(html: String) = Unit
+    override suspend fun openLivePage(html: (String) -> String, answer: suspend (String) -> String) = Unit
 
     // Android refuses very long clips.
     override fun copy(text: String): Boolean = runCatching { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Swarm", text)) }.isSuccess

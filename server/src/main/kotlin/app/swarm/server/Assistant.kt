@@ -379,7 +379,7 @@ class Assistant(
 
     private fun ask(s: SwarmState, tasks: Map<String, Message>, person: Person) {
         val chat = s.chats[person.chatId]
-        fun of(message: Message, task: String?) = message.steps.flatMapIndexed { s, step -> step.calls.mapIndexedNotNull { c, call -> if (call.asking) Question("${message.id}/$s/$c", message, s, c, call, task, now()) else null } }
+        fun of(message: Message, task: String?) = message.steps.flatMapIndexed { s, step -> step.calls.mapIndexedNotNull { c, call -> if (call.asking) Question("${message.id}/$s/$c" + if (call.form != null) "/form" else "", message, s, c, call, task, now()) else null } }
         val open = chat?.messages.orEmpty().filter { it.state == MessageState.STREAMING }.flatMap { of(it, null) } +
             tasks.flatMap { (id, message) -> of(message, person.tasks.firstOrNull { it.id == id }?.title ?: "A deleted task") } +
             s.chats.values.filter { it.isWatch && it.busy }.flatMap { c -> of(c.messages.first { it.state == MessageState.STREAMING }, s.watch(c)?.title ?: c.title) }
@@ -401,9 +401,9 @@ class Assistant(
 
     private suspend fun put(q: Question) {
         val start = if (q.task != null) "For your task \"${visible(q.task)}\", I'd like to use this:" else "I'd like to use this:"
-        val how = if (q.long) "It's too long to show here. Say \"settings\" to read it on your page and answer there. Until then I'll wait." else
+        val how = if (q.what.form != null) "${visible(q.what.form!!.from)} needs something from you before it carries on. Say \"settings\" to fill it in on your page, or do it in the app. No, or 👎, turns it down." else if (q.long) "It's too long to show here. Say \"settings\" to read it on your page and answer there. Until then I'll wait." else
             if (q.what.once) "Reply yes or no. 👍 and 👎 work too." else "Reply yes or no, or \"always\" to stop asking about this ${if (q.task != null) "for this task" else "in our chat"}. 👍 and 👎 work too."
-        val list = if (q.long) emptyList() else q.arguments.map { (name, value) -> "$name: ${value.replace("\n", "\n    ")}" }
+        val list = if (q.what.form != null) listOf(q.what.form!!.message) else if (q.long) emptyList() else q.arguments.map { (name, value) -> "$name: ${value.replace("\n", "\n    ")}" }
         val body = listOf(start, visible(q.what.title), list.joinToString("\n"), how).filter { it.isNotEmpty() }.joinToString("\n\n")
         val html = "<p>${escape(start)}</p><p><strong>${escape(visible(q.what.title))}</strong></p>" + (if (list.isEmpty()) "" else "<pre><code>${escape(list.joinToString("\n"))}</code></pre>") + "<p>${escape(how)}</p>"
         asking.withLock { post(body, html, quiet = q.message.id != roomReply && swarm.reachesPhone)?.let { asked[it] = q.key } }
@@ -416,12 +416,13 @@ class Assistant(
         val q = questions.value.firstOrNull { it.key == key }
         when {
             q == null -> say("That's already been settled.")
+            q.what.form != null && answer != Answer.NO -> say("That one has questions to fill in. Do it on your page or in the app. Say \"settings\" for a link.")
             q.long && answer != Answer.NO -> say("Read that one on your page first, then answer it there. Say \"settings\" for a link.")
             else -> answer(q, answer)
         }
     }
 
-    fun answer(q: Question, answer: Answer) = swarm.answer(q.message, q.step, q.call, answer)
+    fun answer(q: Question, answer: Answer, filled: Map<String, List<String>>? = null) = swarm.answer(q.message, q.step, q.call, answer, filled)
 
     // Tasks
 

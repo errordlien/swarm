@@ -306,7 +306,7 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
             Entry(
                 Icons.Outlined.Extension, server.name,
                 if (server.tools.isEmpty()) "Open this to connect it on this device" else toolsLine(server),
-                server.url.takeIf { server.preset == null || server.preset == "home-assistant" }, { changing = server.id },
+                server.program?.toString() ?: server.url.takeIf { server.preset == null || server.preset == "home-assistant" }, { changing = server.id },
             ) { Switch(server.on, { swarm.switchServer(server.id, it) }) }
         }
     }

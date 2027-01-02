@@ -102,6 +102,18 @@ class DesktopPlatform(override val updates: Updater? = null) : Platform {
         }
     }
 
+    @Composable
+    override fun LivePage(html: (String) -> String, answer: suspend (String) -> String, modifier: Modifier) = Unit
+
+    private val live by lazy { LivePages() }
+    override suspend fun openLivePage(html: (String) -> String, answer: suspend (String) -> String) = withContext(Dispatchers.IO) {
+        try {
+            Desktop.getDesktop().browse(java.net.URI(live.add(html(""), answer)))
+        } catch (e: Exception) {
+            throw ChatException("Couldn't open your browser.", e)
+        }
+    }
+
     // Windows refuses while another app is holding the clipboard.
     override fun copy(text: String): Boolean = runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }.isSuccess
 

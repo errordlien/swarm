@@ -5,8 +5,10 @@ import app.swarm.core.ArtifactKind
 import app.swarm.core.Attachment
 import app.swarm.core.Block
 import app.swarm.core.CallState
+import app.swarm.core.ChatException
 import app.swarm.core.CheckItem
 import app.swarm.core.CheckState
+import app.swarm.core.Form
 import app.swarm.core.Conversation
 import app.swarm.core.DiffRow
 import app.swarm.core.EditState
@@ -16,6 +18,7 @@ import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Project
 import app.swarm.core.Role
+import app.swarm.core.Screen
 import app.swarm.core.Step
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadIdea
@@ -77,6 +80,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -159,6 +163,28 @@ internal fun callDetails(call: ToolCall): JsonObject = buildJsonObject {
     call.result?.let { put("result", visible(it)) }
 }
 
+/** What a tool server asks for. Its words were cleaned as they came in. */
+internal fun formView(form: Form): JsonObject = buildJsonObject {
+    put("from", form.from); put("message", form.message); form.url?.let { put("url", it) }
+    putAll("fields", form.fields.map { f ->
+        buildJsonObject {
+            put("name", f.name); put("title", f.title); put("about", f.about); put("kind", f.kind.name); put("needed", f.needed)
+            putAll("options", f.options.map { texts(listOf(it.value, it.title)) }); put("start", texts(f.start))
+        }
+    })
+}
+
+/** What someone filled in for [call], or null. Throws a [ChatException] if it doesn't fit what was asked. */
+internal fun filledIn(call: ToolCall, answer: JsonObject): Map<String, List<String>>? {
+    val form = call.form ?: return null
+    return filled(answer["filled"] as? JsonObject ?: return if (answer.text("answer") == "no") null else throw ChatException("This needs to be filled in. Reload the page.")).also { form.content(it) }
+}
+
+internal fun filled(sent: JsonObject?): Map<String, List<String>> = sent.orEmpty().mapValues { (_, of) -> (of as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } }
+
+/** A tool server's own screen that's kept as the file [id]. */
+internal suspend fun screen(a: Assistant, id: String?): Screen = id?.takeIf { Regex("[0-9a-f]{64}").matches(it) }?.let { a.swarm.file(it) }?.let(Screen::read) ?: throw ChatException("This screen isn't here yet. Open Swarm on the device it was made on.")
+
 /** The arguments a comparison shows instead. */
 private val CHANGED = setOf("Content", "Old text", "New text")
 
@@ -172,6 +198,7 @@ private fun callView(call: ToolCall) = buildJsonObject {
     if (items == null) (call.plan() ?: toolArguments(call.arguments).firstOrNull()?.second)?.replace(Regex("\\s+"), " ")?.take(200)?.let { put("hint", it) }
     call.why?.let { put("why", visible(it)) }
     if (call.asking) { put("asking", true); put("once", call.once); call.always?.let { put("always", visible(it)) }; put("details", callDetails(call)) }
+    call.form?.takeIf { call.asking }?.let { put("form", formView(it)) }
     call.browser?.let { put("browser", it) }
     if (call.files.isNotEmpty()) putAll("files", call.files.map(::fileView))
     call.thread()?.let { put("thread", it) }

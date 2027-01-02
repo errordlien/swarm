@@ -24,15 +24,21 @@ import app.swarm.core.BrowserViewState
 import app.swarm.core.CallState
 import app.swarm.core.ChatStore
 import app.swarm.core.CheckEmoji
+import app.swarm.core.CheckResult
 import app.swarm.core.Conversation
 import app.swarm.core.Device
 import app.swarm.core.DeviceCard
 import app.swarm.core.DeviceCheck
+import app.swarm.core.Draft
 import app.swarm.core.EditKind
 import app.swarm.core.EditState
+import app.swarm.core.FieldKind
 import app.swarm.core.FileEdit
 import app.swarm.core.FolderKind
 import app.swarm.core.FolderPlaces
+import app.swarm.core.Form
+import app.swarm.core.FormField
+import app.swarm.core.FormOption
 import app.swarm.core.Guide
 import app.swarm.core.HeldFolder
 import app.swarm.core.HiveCopy
@@ -48,23 +54,22 @@ import app.swarm.core.PcBrowser
 import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
-import app.swarm.core.PullState
-import app.swarm.core.PullCheck
-import app.swarm.core.Pull
-import app.swarm.core.CheckResult
 import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
+import app.swarm.core.Pull
+import app.swarm.core.PullCheck
+import app.swarm.core.PullState
 import app.swarm.core.Repeat
 import app.swarm.core.Role
+import app.swarm.core.Screen
 import app.swarm.core.SecretStore
 import app.swarm.core.ServerTool
 import app.swarm.core.Settings
 import app.swarm.core.Skill
+import app.swarm.core.StandingRule
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
-import app.swarm.core.Draft
-import app.swarm.core.StandingRule
 import app.swarm.core.Todo
 import app.swarm.core.ToolCall
 import app.swarm.core.ToolRules
@@ -79,18 +84,16 @@ import app.swarm.core.builtInSkills
 import app.swarm.core.coordinatorId
 import app.swarm.core.document
 import app.swarm.ui.ActivityScreen
-import app.swarm.ui.Platform
-import app.swarm.ui.Waking
 import app.swarm.ui.ArtifactPanel
 import app.swarm.ui.BrowserPage
 import app.swarm.ui.ChannelDialog
 import app.swarm.ui.ChannelList
 import app.swarm.ui.CloudFolderDialog
+import app.swarm.ui.CodePanel
 import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.DocEditor
 import app.swarm.ui.DocPopup
-import app.swarm.ui.CodePanel
 import app.swarm.ui.Edits
 import app.swarm.ui.GuideEditor
 import app.swarm.ui.HoneyButton
@@ -104,6 +107,8 @@ import app.swarm.ui.NetworkFolderDialog
 import app.swarm.ui.NewProject
 import app.swarm.ui.NoteDialog
 import app.swarm.ui.OpenArtifact
+import app.swarm.ui.Platform
+import app.swarm.ui.ProgramDialog
 import app.swarm.ui.ProjectList
 import app.swarm.ui.ProjectScreen
 import app.swarm.ui.RepositoryDialog
@@ -121,6 +126,7 @@ import app.swarm.ui.ToolPermissions
 import app.swarm.ui.ToolView
 import app.swarm.ui.Uploaded
 import app.swarm.ui.UploadedText
+import app.swarm.ui.Waking
 import app.swarm.ui.WatchDialog
 import app.swarm.ui.WatchList
 import com.sun.net.httpserver.HttpServer
@@ -258,7 +264,7 @@ class ScreensTest {
         window("browser-stepped-in-phone", 400, 860, false, typing.messages.last(), true)
         window("browser-hand-over-phone", 400, 860, true, over.messages.last(), false)
         window("browser-watching", 1180, 800, true, typing.messages.last(), false)
-        fun asks(name: String, chat: Conversation, dark: Boolean) = draw(name, 400, 860, dark, null) { ToolView(chat.messages.last().steps.last().calls.single(), DesktopPlatform(), {}) {} }
+        fun asks(name: String, chat: Conversation, dark: Boolean) = draw(name, 400, 860, dark, null) { ToolView(chat.messages.last().steps.last().calls.single(), DesktopPlatform(), {}) { _, _ -> } }
         asks("browser-typing", typing, false)
         asks("browser-over-to-you", over, true)
         draw("browser-settings", 1180, 1500, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)
@@ -727,13 +733,35 @@ class ScreensTest {
         draw("files-phone", 400, 860, dark = false, open = "files")
     }
 
+    @Test fun `draws a form and a screen from a tool server`() {
+        val store = ChatStore(folder.root)
+        val form = Form(
+            "Jobs", "Which depot should this go to?",
+            listOf(
+                FormField("depot", "Depot", "", FieldKind.ONE, listOf(FormOption("bne", "Brisbane"), FormOption("gc", "Gold Coast")), needed = true),
+                FormField("days", "Days", "How long it stays there", FieldKind.WHOLE, needed = true),
+                FormField("extras", "Extras", "", FieldKind.MANY, listOf(FormOption("l", "Ladder"), FormOption("t", "Trailer"))),
+                FormField("rush", "Rush job", "", FieldKind.YES_NO),
+            ),
+        )
+        val board = Attachment("2".repeat(64), "Job board.screen", Screen.MIME, 1_000, AttachmentKind.FILE)
+        val shown = ToolCall("1", "jobs_show", "Jobs: Job board", "{}", CallState.DONE, result = "3 jobs", files = listOf(board))
+        val asks = ToolCall("2", "jobs_send", "Jobs: Send a job", "{}", CallState.WAITING, asking = true, form = form)
+        store.saveChat(Conversation("jobs", "Jobs", 1, 1, listOf(Message("a", null, Role.USER, "Send job 7", createdAt = 1), Message("b", "a", Role.ASSISTANT, "", steps = listOf(Step(calls = listOf(shown))), createdAt = 2)), "b"))
+        draw("screen-card", 1180, 700, dark = true, open = "jobs")
+        draw("form", 400, 860, dark = false, null) { ToolView(asks, DesktopPlatform()) { _, _ -> } }
+        draw("form-page", 400, 400, dark = true, null) { ToolView(asks.copy(form = Form("Jobs", "Sign in first.", url = "https://jobs.example/sign-in")), DesktopPlatform()) { _, _ -> } }
+        var swarm: SwarmController? = null
+        draw("program", 700, 860, dark = true, open = null, before = { swarm = it }) { ProgramDialog(null, swarm!!.state.value, swarm!!, DesktopPlatform()) {} }
+    }
+
     @Test fun `draws a plan and a checklist`() {
         val list = ToolCall("1", "update_checklist", "Update the checklist", """{"items":[{"text":"Read how quotes are added up","state":"done"},{"text":"Add GST to the total","state":"doing"},{"text":"Run the tests","state":"todo"}]}""", CallState.DONE, result = "ok")
         val plan = ToolCall("2", "propose_plan", "Approve this plan", """{"plan":"## Add GST to quotes\n\n1. Change `total` in `src/Quote.kt`\n2. Add a **test** for it\n\nI'm unsure whether old quotes should change too."}""", CallState.WAITING, asking = true, once = true)
         ChatStore(folder.root).saveChat(Conversation("plan", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", plan = true, createdAt = 1), Message("b", "a", Role.ASSISTANT, "I'm on it.", steps = listOf(Step(calls = listOf(list))), createdAt = 2)), "b"))
         draw("checklist-wide", 1180, 800, dark = true, open = "plan")
         draw("checklist-phone", 400, 800, dark = false, open = "plan")
-        draw("plan-phone", 400, 500, dark = false, open = null) { ToolView(plan, DesktopPlatform()) {} }
+        draw("plan-phone", 400, 500, dark = false, open = null) { ToolView(plan, DesktopPlatform()) { _, _ -> } }
     }
 
     @Test fun `draws what a reply changed, to undo`() {

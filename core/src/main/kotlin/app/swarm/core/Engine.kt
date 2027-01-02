@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -135,7 +137,7 @@ internal class Engine(
     /** Replies for which [near] went wrong, so it's asked again whether that's still there. */
     private val doubted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
-    private val mcp = McpClient(web)
+    private val mcp = McpClient(web, if (computer != null) Programs() else null)
     private val gitHub = GitHub(web)
     val checkouts = Checkouts(store, gitHub)
     val undoing = UndoLog(store)
@@ -146,7 +148,8 @@ internal class Engine(
     /** Services that had no tools and were asked again, by server and address: when that was, and why it didn't work. */
     private val silent = ConcurrentHashMap<Pair<String, String>, Pair<Long, String?>>()
     /** Questions on screen, by [place]. */
-    private val questions = ConcurrentHashMap<String, CompletableDeferred<Answer>>()
+    private val questions = ConcurrentHashMap<String, CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>>()
+    private val forms = ConcurrentHashMap.newKeySet<String>()
     /** Pages searches came back with, by chat. */
     private val found = ConcurrentHashMap<String, FoundPages>()
     private val documents = Documents(store, pdf)
@@ -164,7 +167,7 @@ internal class Engine(
 
     private suspend fun openWith(server: ToolServer, key: String?): List<ServerTool> = builtIns[server.url]?.open(key, server) ?: mcp.open(server, key).also { sessions[server.id to server.url] = it }.tools
 
-    fun forget(serverId: String) { opened.keys.removeAll { it.first == serverId }; sessions.keys.removeAll { it.first == serverId } }
+    fun forget(serverId: String) { opened.keys.removeAll { it.first == serverId }; sessions.keys.removeAll { it.first == serverId }; mcp.forget(serverId) }
 
     /** Keys that came from the password manager, by server and the address there, so its log doesn't get an entry for each call. */
     private val opened = ConcurrentHashMap<Pair<String, String>, Pair<String, Long>>()
@@ -173,16 +176,24 @@ internal class Engine(
     fun forgetKeys() { opened.keys.toList().forEach { (server, _) -> forget(server) } }
 
     private suspend fun real(server: ToolServer, key: String?): String? {
-        if (key == null || !key.startsWith("pass://")) return key
+        // Each of a program's variables can be in there.
+        if (server.program != null) return key?.lines()?.map { line -> line.substringAfter('=', "").trim().takeIf { it.startsWith("pass://") }?.let { "${line.substringBefore('=')}=${secret(server, it)}" } ?: line }?.joinToString("\n")
+        return if (key == null || !key.startsWith("pass://")) key else secret(server, key)
+    }
+
+    private suspend fun secret(server: ToolServer, key: String): String {
         val vault = vault?.takeIf { it.on } ?: throw ChatException("The key for ${server.name} is in a password manager that isn't connected on this device. Connect it in Settings, or enter the key itself.")
         opened[server.id to key]?.let { (value, until) -> if (System.currentTimeMillis() < until) return value }
         return vault.real(key, "connect to ${server.name}")!!.also { opened[server.id to key] = it to System.currentTimeMillis() + KEY_MS }
     }
 
     /** Answers a tool's question: which reply, which of its steps, which call. */
-    fun answer(messageId: String, step: Int, call: Int, answer: Answer) {
-        questions[place(messageId, step, call)]?.complete(answer)
+    fun answer(messageId: String, step: Int, call: Int, answer: Answer, filled: Map<String, List<String>>? = null) {
+        questions[place(messageId, step, call)]?.complete(answer to filled)
     }
+
+    /** Whether that call waits for a form, rather than a yes. */
+    fun fills(messageId: String, step: Int, call: Int) = place(messageId, step, call) in forms
 
     private fun place(messageId: String, step: Int, call: Int) = "$messageId/$step/$call"
 
@@ -576,9 +587,9 @@ internal class Engine(
         val covered = (doubt?.covers ?: listOf(tool.covers(arguments))).map { listOf(work.chatId, work.folder.orEmpty(), tool.shares ?: tool.name, if (tool.shares != null) "" else tool.title, it) }
         if (doubt != null && (doubt.once || covered.any { it !in allowed }) && !(work.alone != null && !doubt.once && work.leave.allows(tool, arguments))) {
             val key = place(messageId, step, at)
-            val question = CompletableDeferred<Answer>().also { questions[key] = it }
+            val question = CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>().also { questions[key] = it }
             set { it.copy(state = CallState.WAITING, asking = true, why = listOfNotNull(doubt.why, SAW_WEB.takeIf { web && work.alone == null && tool.shares != "browser" }).joinToString(" ").ifEmpty { null }, always = doubt.always, once = doubt.once) }
-            val answer = try { question.await() } finally { questions.remove(key) }
+            val (answer) = try { question.await() } finally { questions.remove(key) }
             if (answer == Answer.ALWAYS && !doubt.once) allowed += covered
             if (answer == Answer.NO) {
                 set { it.copy(state = CallState.REFUSED, asking = false, result = if (tool.name == PROPOSE_PLAN) KEEP_PLANNING else "The person said no to this. Don't look for a way around it. Carry on without it, or ask what they'd like instead.") }
@@ -587,7 +598,8 @@ internal class Engine(
         }
         set { it.copy(state = CallState.RUNNING, asking = false) }
         val result = try {
-            tool.run(arguments)
+            val turn = Mutex()
+            withContext(Asking { form -> turn.withLock { fill(form, place(messageId, step, at), set) } }) { tool.run(arguments) }
         } catch (e: Exception) {
             if (stopped(e)) throw e
             ToolResult((e as? ChatException)?.message ?: "It went wrong: ${e.message ?: e::class.simpleName}", failed = true)
@@ -605,6 +617,20 @@ internal class Engine(
         made.forEach(files::add)
         set { it.copy(files = made) }
         return done(result)
+    }
+
+    /** Has the person fill in [form], and returns what they put, or null if they said no. */
+    private suspend fun fill(form: Form, key: String, set: ((ToolCall) -> ToolCall) -> Unit): Map<String, List<String>>? {
+        while (true) {
+            val question = CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>().also { forms += key; questions[key] = it }
+            set { it.copy(state = CallState.WAITING, asking = true, form = form, why = null, always = null, once = true) }
+            val (answer, filled) = try { question.await() } finally { questions.remove(key); forms -= key; set { it.copy(state = CallState.RUNNING, asking = false, form = null) } }
+            if (answer == Answer.NO) return null
+            // A plain yes, like from an older Swarm, stands for the form as it came.
+            val all = filled ?: form.start
+            if (runCatching { form.content(all) }.isSuccess) return all
+            if (filled == null) return null
+        }
     }
 
     /** Why to ask about this call, or null to go ahead. */
@@ -755,7 +781,7 @@ internal class Engine(
         tools += offered
         // Last, so what's here itself keeps its name.
         val (lent, away) = work.lent?.invoke(connected.mapTo(HashSet()) { it.id }) ?: (emptyList<Tool>() to emptyList())
-        lent.forEach { tool -> tools += tool.named(free(tool.name, names)) }
+        lent.forEach { tool -> tools += tool.named(free(tool.name, names)).sending(files) }
         if (vault != null && lent.any { it.name == "run_command" || it.name == USE_SSH } && tools.none { it.name == Vault.FIND }) tools += vault.findTool()
         val planning = work.history.planning()
         // First, so they're never among those left out. A checklist is only for where there's work to do.
@@ -852,7 +878,7 @@ internal class Engine(
             // OpenAI turns down a schema with no "properties" at all.
             val known = doubtAbout(server, key, offered)
             val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, reads = offered.reads, key = "${server.id}/${offered.name}", publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() + (if (server.url in builtIns && !offered.reads) " $args" else "") }) { callServer(server, key, offered, it, files) }
+            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, reads = offered.reads, key = "${server.id}/${offered.name}", publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() + (if (server.url in builtIns && !offered.reads) " $args" else "") }) { callServer(server, key, offered, it, files) }.let { if (server.url in builtIns) it else it.sending(files) }
         }
     }
 
@@ -870,10 +896,25 @@ internal class Engine(
         }
         if (servers) {
             val names = tools.mapTo(HashSet()) { it.first.name }
-            // The internet looks the same from anywhere, so only what's here or on the network here.
-            services(settings().servers.filter { s -> s.url.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true }).first.forEach { server -> tools += offeredBy(server, names, alone = false, NO_FILES).map { it to server.id } }
+            services(settings().servers.filter(::lends)).first.forEach { server -> tools += offeredBy(server, names, alone = false, NO_FILES).map { it to server.id } }
         }
         return tools
+    }
+
+    /** Whether the person's own prompts and files can't be at [server], as Swarm does its work itself. */
+    fun comesWithSwarm(server: ToolServer) = server.url in builtIns
+
+    /** Something the person asks of a tool server, or a [Screen] does and the person agreed to. */
+    suspend fun service(ask: ServiceAsk): ServiceSaid {
+        val server = settings().servers.firstOrNull { it.id == ask.server && it.on } ?: throw ChatException("That service isn't connected any more, or it's turned off.")
+        if (ask.method !in ServiceAsk.METHODS || comesWithSwarm(server)) throw ChatException("${server.name} can't be asked that.")
+        val tool = if (ask.method != ServiceAsk.CALL) null else server.tools.firstOrNull { it.name == ask.params.text("name") && !it.onlyModels } ?: throw ChatException("${server.name} has no such tool.")
+        if (tool != null) {
+            val may = server.permission(tool.name)
+            if (may == Permission.OFF) throw ChatException("The person has turned this tool off.")
+            if (may != Permission.ALLOW && !ask.agreed) return ServiceSaid(agree = visible(tool.title ?: tool.name).take(100))
+        }
+        return ServiceSaid(signedIn(server, key(server.id)) { key -> inSession(server, key) { session, fresh -> mcp.request(server, key, session, ask.method, ask.params, tool, fresh) } })
     }
 
     /** [text] without the secrets that were used here. */
@@ -915,13 +956,18 @@ internal class Engine(
     private suspend fun callServer(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject, files: ChatFiles): ToolResult {
         // They may have changed their mind since the reply began.
         if (settings().servers.firstOrNull { it.id == server.id }?.permission(tool.name) == Permission.OFF) return ToolResult("The person has turned this tool off. Carry on without it.", failed = true)
-        if (!key.isNullOrBlank()) return callWith(server, real(server, key), tool, arguments, files)
+        return signedIn(server, key) { callWith(server, it, tool, arguments, files) }
+    }
+
+    /** Does [work] with the key or sign-in for [server], renewed if it has to be. */
+    private suspend fun <T> signedIn(server: ToolServer, key: String?, work: suspend (String?) -> T): T {
+        if (!key.isNullOrBlank()) return work(real(server, key))
         val access = signIn.access(server)
         return try {
-            callWith(server, access, tool, arguments, files)
+            work(access)
         } catch (e: SignInNeeded) {
             val fresh = signIn.renew(server, access) ?: throw ChatException("${server.name} needs you to sign in again. Open it in Settings on ${visible(device())}.", e)
-            callWith(server, fresh, tool, arguments, files)
+            work(fresh)
         }
     }
 
@@ -929,7 +975,7 @@ internal class Engine(
     internal suspend fun perform(serverId: String, tool: String, arguments: JsonObject, files: ChatFiles): ToolResult {
         val server = settings().servers.firstOrNull { it.id == serverId && it.on } ?: throw ChatException("The service for this isn't connected on ${visible(device())} any more.")
         val offered = (builtIns[server.url]?.offer(server.offered, server) ?: server.offered).firstOrNull { it.name == tool } ?: throw ChatException("${visible(server.name)} doesn't offer this any more, or it's turned off.")
-        return callServer(server, key(server.id), offered, arguments, files)
+        return callServer(server, key(server.id), offered, if (server.url in builtIns) arguments else sent(arguments, files), files)
     }
 
     /** What's new on GitHub for [trigger] since [from], oldest first, and where to go on from next time. */
@@ -937,10 +983,14 @@ internal class Engine(
 
     private suspend fun callWith(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject, files: ChatFiles): ToolResult {
         builtIns[server.url]?.let { return it.call(key, tool.name, arguments, server, files) }
+        return inSession(server, key) { session, fresh -> mcp.call(server, key, session, tool, arguments, fresh) }
+    }
+
+    /** [work] gives null if the session is over, and then gets a new one. */
+    private suspend fun <T : Any> inSession(server: ToolServer, key: String?, work: suspend (McpSession, fresh: Boolean) -> T?): T {
         val place = server.id to server.url
-        sessions[place]?.let { known -> mcp.call(server, key, known, tool, arguments, fresh = false)?.let { return it } }
-        val session = mcp.open(server, key).also { sessions[place] = it }
-        return mcp.call(server, key, session, tool, arguments, fresh = true)!!
+        sessions[place]?.let { known -> work(known, false)?.let { return it } }
+        return work(mcp.open(server, key).also { sessions[place] = it }, true)!!
     }
 
     private fun payload(work: Work, tools: List<Tool>, asSystem: Boolean, history: List<Message>, looks: Map<Int, List<Look>>, sees: Boolean, docs: String?, skills: String?, services: String?, recap: Recap?, squeeze: Squeeze): List<JsonObject> = buildList {
@@ -1133,7 +1183,7 @@ internal class Engine(
         private const val REDRAW_MS = 60L
         private const val SAVE_EVERY = 50
         /** Services people are likely to ask about before they've connected them. */
-        private val COMMON = setOf("microsoft-graph", GITHUB, "home-assistant")
+        private val COMMON = setOf("microsoft-graph", "gmail", "google-calendar", "slack", GITHUB, "home-assistant")
         /** How long a reply waits for a service that had no tools, and how long until the next try. */
         private const val WAKE_MS = 5_000L
         private const val ASK_AGAIN_MS = 5 * 60_000L
@@ -1144,3 +1194,6 @@ internal class Engine(
 
 /** For tools used where there's no chat to have files in. */
 private val NO_FILES = ChatFiles(emptyList()) { null }
+
+/** Whether only this device can reach [server], so that it's lent to the one that does the work. The internet looks the same from anywhere. */
+internal fun lends(server: ToolServer): Boolean = server.program != null || server.url.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true

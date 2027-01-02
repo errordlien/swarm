@@ -160,7 +160,7 @@ data class News(
 
     /** A call of a tool, by where it is in a reply. */
     @Serializable
-    data class Ask(val messageId: String, val step: Int, val call: Int, /** What it would do, in full. Empty if that's too long to judge from a notification. */ val about: List<String> = emptyList())
+    data class Ask(val messageId: String, val step: Int, val call: Int, /** What it would do, in full. Empty if that's too long to judge from a notification. */ val about: List<String> = emptyList(), /** There's a form to fill in, so a yes isn't enough. */ val form: Boolean = false)
 
     companion object {
         /** In a browser, rather than an app. */
@@ -171,8 +171,8 @@ data class News(
 /** What a tool is about to do, for the person to judge. */
 val ToolCall.shown: List<Pair<String, String>> get() = listOfNotNull(why?.let { "Why I'm asking" to visible(it) }, about?.let { "About" to visible(it) }) + toolArguments(arguments)
 
-/** Short enough to take in from a notification, or nothing: nobody should say yes to what they can't see all of. */
-internal fun ToolCall.brief(): List<String> = (listOf(visible(title)) + shown.map { (name, value) -> "$name: $value" }).takeIf { all -> all.sumOf { it.length } <= 400 && all.sumOf { it.count { c -> c == '\n' } + 1 } <= 8 }.orEmpty()
+/** Short enough to take in from a notification, or nothing: nobody should say yes to what they can't see all of, or to a form. */
+internal fun ToolCall.brief(): List<String> = if (form != null) emptyList() else (listOf(visible(title)) + shown.map { (name, value) -> "$name: $value" }).takeIf { all -> all.sumOf { it.length } <= 400 && all.sumOf { it.count { c -> c == '\n' } + 1 } <= 8 }.orEmpty()
 
 // For the AI in a project's or channel's chat
 

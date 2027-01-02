@@ -40,16 +40,18 @@ import app.swarm.core.Attachment
 import app.swarm.core.AttachmentKind
 import app.swarm.core.ChatException
 import app.swarm.core.SwarmController
+import app.swarm.core.isScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Kinds that only show something when opened. Anything else could be a program, so it's only for saving. */
-private val OPENS = setOf("pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "gif", "webp", "csv", "txt", "md")
+private val OPENS = setOf("pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "gif", "webp", "csv", "txt", "md", "mp3", "wav", "ogg", "m4a", "flac")
 
 /** Something a tool made: a picture as it is, anything else as a card. [arrived] changes when a missing file may have come. */
 @Composable
 fun MadeFile(file: Attachment, swarm: SwarmController, platform: Platform, arrived: Int) {
+    if (file.isScreen) return ScreenCard(file, swarm, platform)
     val scope = rememberCoroutineScope()
     var problem by remember(file.id) { mutableStateOf<String?>(null) }
     val ending = file.name.substringAfterLast('.', "").lowercase()

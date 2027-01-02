@@ -189,3 +189,6 @@ internal class Watches(
 
 /** The calls in a reply that wait for the person to say yes: which step, which call. */
 fun Message.asking(): List<Pair<Int, Int>> = if (state != MessageState.STREAMING) emptyList() else steps.flatMapIndexed { s, step -> step.calls.mapIndexedNotNull { c, call -> if (call.asking) s to c else null } }
+
+/** Whether that call waits for a form, rather than a yes. */
+internal fun Message.fills(at: Pair<Int, Int>) = steps[at.first].calls[at.second].form != null

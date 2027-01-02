@@ -335,6 +335,8 @@ class SwarmController(
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val browsing = Browsing(scope, Browsers())
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools, { here })
+    /** Whether tool servers can be programs on this device. */
+    val runsPrograms: Boolean get() = computer != null
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads, { busy -> mutable.update { it.copy(hosting = busy) } }) { links.lends(it) }
@@ -720,12 +722,12 @@ class SwarmController(
         else change(id) { it.copy(folder = folder, model = model ?: it.model, runsOn = explicit, runsOnAt = if (explicit == it.runsOn) it.runsOnAt else maxOf(now(), it.runsOnAt + 1)) }
     }
 
-    /** Answers a tool's question: which reply, which of its steps, which call. */
-    fun answer(message: Message, step: Int, call: Int, answer: Answer) {
-        val device = handedTo(message) ?: return engine.answer(message.id, step, call, answer)
+    /** Answers a tool's question: which reply, which of its steps, which call, and for a [Form], what's [filled] in. */
+    fun answer(message: Message, step: Int, call: Int, answer: Answer, filled: Map<String, List<String>>? = null) {
+        val device = handedTo(message) ?: return engine.answer(message.id, step, call, answer, filled)
         scope.launch {
             try {
-                links.ask(device, Ask.Reply(message.id, step, call, answer))
+                links.ask(device, Ask.Reply(message.id, step, call, answer, filled))
             } catch (e: ChatException) {
                 alert("Your answer didn't get through. ${e.message}")
             }
@@ -2044,6 +2046,7 @@ class SwarmController(
         val question = state.value.news.firstOrNull { it.id == news }?.question ?: return "That was settled already."
         // Only what was shown in full can be allowed this way, and never for good.
         if (answer != Answer.NO && (answer != Answer.ONCE || question.about.isEmpty())) return "Open Swarm to read all of that first."
+        if (answer != Answer.NO && engine.fills(question.messageId, question.step, question.call)) return "Open Swarm to fill that in."
         val message = state.value.chats.values.firstNotNullOfOrNull { c -> c.messages.firstOrNull { it.id == question.messageId } }
         if (message != null) answer(message, question.step, question.call, answer) else engine.answer(question.messageId, question.step, question.call, answer)
         return null
@@ -2106,9 +2109,9 @@ class SwarmController(
                 // The server says so itself, and then it isn't said twice. Nor is what the person hears some other way.
                 if (state.value.home?.tells == true) { saw(); continue }
                 val project = state.value.project(chat.projectId)
-                val asked = old?.messages.orEmpty().flatMapTo(HashSet()) { m -> m.asking().map { m.id to it } }
+                val asked = old?.messages.orEmpty().flatMapTo(HashSet()) { m -> m.asking().map { Triple(m.id, it, m.fills(it)) } }
                 chat.messages.filter { it.state == MessageState.STREAMING && !elsewhere(it.id) }.forEach { m ->
-                    m.asking().firstOrNull { m.id to it !in asked }?.let { (step, call) ->
+                    m.asking().firstOrNull { Triple(m.id, it, m.fills(it)) !in asked }?.let { (step, call) ->
                         ask(m, step, call, id, state.value.watch(chat)?.title ?: chat.title)
                     }
                 }
@@ -2132,7 +2135,7 @@ class SwarmController(
                 }
                 saw()
             }
-            settled { news, q -> news.chatId.isNotEmpty() && chats[news.chatId]?.messages?.firstOrNull { it.id == q.messageId }?.asking()?.contains(q.step to q.call) != true }
+            settled { news, q -> news.chatId.isNotEmpty() && chats[news.chatId]?.messages?.firstOrNull { it.id == q.messageId }?.let { m -> (q.step to q.call) in m.asking() && m.fills(q.step to q.call) == q.form } != true }
             before = chats
         }
     }
@@ -2141,7 +2144,7 @@ class SwarmController(
     fun ask(message: Message, step: Int, call: Int, chatId: String, title: String) {
         val what = message.steps[step].calls[call]
         val about = what.brief()
-        tell(News.Kind.QUESTION, chatId, title, "Needs your OK: ${visible(what.title)}" + if (about.isEmpty() && chatId.isEmpty()) ". It's too long to show here, so answer on your Swarm page." else "", News.Ask(message.id, step, call, about))
+        tell(News.Kind.QUESTION, chatId, title, if (what.form != null) "${visible(what.title)} has something for you to fill in. Do it in ${if (chatId.isEmpty()) "your Swarm page" else "the chat"}." else "Needs your OK: ${visible(what.title)}" + if (about.isEmpty() && chatId.isEmpty()) ". It's too long to show here, so answer on your Swarm page." else "", News.Ask(message.id, step, call, about, what.form != null))
     }
 
     /** Where the person probably still is, if they were only just waiting for [reply]: then there's no need to call them anywhere else. */
@@ -2634,7 +2637,7 @@ class SwarmController(
                     if (ask is Ask.Compare) sync.serve(link().id, ask, wire, { trusts(from) }, shared)
                     if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
                 }
-                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.News || ask is Ask.Phone || ask is Ask.Settle || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || ask is Ask.Repositories || ask is Ask.Panel || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
+                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.News || ask is Ask.Phone || ask is Ask.Settle || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || ask is Ask.Repositories || ask is Ask.Panel || ask is Ask.Service || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
                     val shared = { device(from)?.chats == true }
                     if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
                     when (ask) {
@@ -2658,6 +2661,7 @@ class SwarmController(
                         }
                         is Ask.Panel -> wire.send(try { Told.Panel(beside(ask.chatId, ask.ask)) } catch (e: ChatException) { Told.No(e.message!!) })
                         is Ask.Repositories -> wire.send(try { Told.Repositories(engine.repositories()) } catch (e: ChatException) { Told.Repositories(emptyList(), e.message) })
+                        is Ask.Service -> host.lender.said(wire) { service(ask.ask) }
                         is Ask.Live -> { takeOver(ask); live.tell(link().id, ask, wire, shared) }
                         is Ask.News -> {
                             val now = with(Live) { state.value.told(ask.since) }
@@ -2674,7 +2678,7 @@ class SwarmController(
                             wire.send(Told.Ok)
                         }
                         is Ask.Settle -> wire.send(settleHere(ask.news, ask.answer)?.let { Told.No(it) } ?: Told.Ok)
-                        is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) }
+                        is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer, ask.filled); wire.send(Told.Ok) }
                         is Ask.Hold -> { mine(ask.messageId)?.let { browsing.hold(it, ask.on) }; wire.send(Told.Ok) }
                         else -> Unit
                     }
@@ -2705,7 +2709,7 @@ class SwarmController(
             val had = keys.containsKey(id + SIGN_IN) && !ask.fresh && try { signIn.access(server) != null } catch (_: ChatException) { false }
             val old = if (had) tokens else signIn.replace(id, tokens)
             // For one app, a service may end the sign-in that stays along with the other.
-            if (old != null && old.clientId != (if (had) keys[id + SIGN_IN]?.let { Json.decodeFromString<Tokens>(it).clientId } else tokens.clientId)) scope.launch { signIn.revoke(old) }
+            if (old != null && old.clientId != (if (had) keys[id + SIGN_IN]?.let { Json.decodeFromString<Tokens>(it).clientId } else tokens.clientId)) scope.launch { revoke(old, id) }
             if (!had) { engine.forget(id); scope.launch { try { refreshTools(server) } catch (_: ChatException) { } } }
             id
         }
@@ -3676,17 +3680,18 @@ class SwarmController(
      * one, while the address stays the same. If it wants the person to sign in,
      * or [again] says they want to, [open] shows them the page.
      */
-    suspend fun saveServer(server: ToolServer, key: String?, again: Boolean = false, open: ((String) -> Boolean)? = null) {
+    suspend fun saveServer(server: ToolServer, key: String?, again: Boolean = false, secret: String? = null, open: ((String) -> Boolean)? = null) {
         val before = state.value.settings.servers.firstOrNull { it.id == server.id }
         val use = (key?.trim() ?: keys[server.id]?.takeIf { before?.url == server.url })?.ifEmpty { null }
         val moved = before?.url != server.url || before.client != server.client
+        val hidden = if (server.client == null) null else secret?.trim()?.ifEmpty { null } ?: appSecret(server)
         var tokens: Tokens? = null
         // The server that does the work has the sign-in, so it's the one to ask.
         val there = state.value.run { home != null && use == null && !moved && server.public && !keys.containsKey(server.id + SIGN_IN) && signedInTo(server.id) }
         suspend fun signedIn(needed: SignInNeeded): List<ServerTool> {
             mutable.update { it.copy(signingIn = it.signingIn + 1) }
             val new = try {
-                signIn.start(server, needed, open ?: throw needed)
+                signIn.start(server, needed, hidden, open ?: throw needed)
             } finally {
                 mutable.update { it.copy(signingIn = it.signingIn - 1) }
             }
@@ -3716,15 +3721,18 @@ class SwarmController(
                     val saved = server.copy(tools = tools).let { if (rules != null) it.ruled(rules) else it }.careful(now)
                     if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
                 }
-                if (!gone) { if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use }
+                if (!gone) {
+                    if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use
+                    if (hidden == null) keys.remove(server.id + APP_SECRET) else keys[server.id + APP_SECRET] = hidden
+                }
             }
             if (gone) {
-                tokens?.let { signIn.revoke(it) }
+                tokens?.let { revoke(it, server.id) }
                 return@withContext
             }
             if (tokens != null || use != null || moved) signIn.replace(server.id, tokens)?.let { old ->
                 // For one app, a service may end the new sign-in along with the old.
-                if (old.clientId != tokens?.clientId) scope.launch { signIn.revoke(old) }
+                if (old.clientId != tokens?.clientId) scope.launch { revoke(old, server.id) }
             }
             mutable.update { it.copy(withKey = keys.keys.toSet()) }
             saveKeys()
@@ -3766,7 +3774,18 @@ class SwarmController(
     }
 
     /** [saveServer], in the background. */
-    fun connect(server: ToolServer, key: String?, again: Boolean = false, open: (String) -> Boolean) = Connecting { saveServer(server, key, again, open) }
+    fun connect(server: ToolServer, key: String?, again: Boolean = false, secret: String? = null, open: (String) -> Boolean) = Connecting { saveServer(server, key, again, secret, open) }
+
+    /** The secret that goes with the app someone registered, if it's on this device: for this service, or another that uses the same app. */
+    private fun appSecret(server: ToolServer): String? = server.client?.let { app ->
+        state.value.settings.servers.filter { it.client == app && (it.id == server.id || sameFamily(it, server)) }.firstNotNullOfOrNull { keys[it.id + APP_SECRET] }
+    }
+    fun hasAppSecret(server: ToolServer): Boolean = appSecret(server) != null
+
+    /** Google ends every sign-in there is through an app along with one of them. */
+    private suspend fun revoke(tokens: Tokens, but: String) {
+        if (state.value.settings.servers.none { it.id != but && it.client?.id == tokens.clientId }) signIn.revoke(tokens)
+    }
 
     // Settings in the person's Matrix account
 
@@ -3881,7 +3900,7 @@ class SwarmController(
         }
 
         override fun renameServer(id: String, to: String) {
-            for (kind in listOf("", SIGN_IN)) keys.remove(id + kind)?.let { keys[to + kind] = it }
+            for (kind in listOf("", SIGN_IN, APP_SECRET)) keys.remove(id + kind)?.let { keys[to + kind] = it }
             engine.forget(id)
             mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == id) it.copy(id = to) else it })) }
         }
@@ -3924,9 +3943,10 @@ class SwarmController(
 
     fun removeServer(id: String) {
         engine.forget(id)
-        scope.launch { signIn.replace(id, null)?.let { signIn.revoke(it) } }
+        scope.launch { signIn.replace(id, null)?.let { revoke(it, id) } }
         account.whole {
             keys.remove(id)
+            keys.remove(id + APP_SECRET)
             mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.filter { it.id != id }), withKey = keys.keys.toSet()) }
         }
         scope.launch { saveKeys() }
@@ -3976,6 +3996,36 @@ class SwarmController(
         val home = state.value.home ?: return engine.repositories()
         val told = try { links.ask(home.id, Ask.Repositories) } catch (e: UnreachableException) { throw e } catch (e: ChatException) { throw ChatException("${visible(home.name)} needs the newest Swarm to list your repositories. Until then, type them as owner/name.", e) }
         return (told as? Told.Repositories ?: throw UnreachableException()).let { if (it.problem != null) throw ChatException(it.problem) else it.all }
+    }
+
+    /** Asks a tool server something for the person, wherever it can be reached. Throws a [ChatException] if that doesn't work. */
+    suspend fun service(ask: ServiceAsk): ServiceSaid {
+        val s = state.value
+        val here = s.settings.servers.firstOrNull { it.id == ask.server }
+        val home = s.home
+        if (here != null && (home == null || !here.public)) return engine.service(ask)
+        val gone = ChatException("That service isn't connected any more, or the device it's on is away.")
+        if (home != null) return links.borrower.service(home.id, ask) ?: throw gone
+        return s.settings.devices.filter { it.lends && s.reached[it.id] == true }.firstNotNullOfOrNull { links.borrower.service(it.id, ask) } ?: throw gone
+    }
+
+    /** What services have ready for a message: prompts, and files. Those that don't answer are left out. */
+    suspend fun offers(): List<ServiceOffer> = coroutineScope {
+        state.value.settings.servers.filter { it.on && !engine.comesWithSwarm(it) }.flatMap { server ->
+            listOf<Pair<String, (JsonObject) -> List<ServiceOffer>>>(ServiceAsk.PROMPTS to { ServiceOffer.prompts(server, it) }, ServiceAsk.FILES to { ServiceOffer.files(server, it) }).map { (method, read) ->
+                async {
+                    try { withTimeoutOrNull(OFFERS_MS) { service(ServiceAsk(server.id, method)).result?.let(read) }.orEmpty() } catch (_: ChatException) { emptyList() }
+                }
+            }
+        }.awaitAll().flatten()
+    }
+
+    /** What [offer] comes to: words for the message box, or files to attach. */
+    suspend fun take(offer: ServiceOffer, filled: Map<String, List<String>> = emptyMap()): Pair<String, List<Attachment>> {
+        val got = service(ServiceOffer.asked(offer, filled)).result ?: throw ChatException("${offer.from} sent nothing back.")
+        if (offer.kind == ServiceOffer.Kind.PROMPT) return ServiceOffer.words(got).ifEmpty { throw ChatException("There are no words in that prompt.") } to emptyList()
+        val all = McpContent.files(offer, got).map { attach(it.name, it.mime, it.bytes) }
+        return "" to all.ifEmpty { throw ChatException("${offer.from} sent nothing back.") }
     }
 
     /** Whether this device could run code in Docker. */
@@ -4226,6 +4276,8 @@ class SwarmController(
     companion object {
         private val KEYS = MapSerializer(String.serializer(), String.serializer())
         const val MAX_TOOLS = Engine.MAX_TOOLS
+        /** How long a service may take to say what it has ready. */
+        private const val OFFERS_MS = 20_000L
         /** About 15,000 tokens, which fits most local models. */
         private const val MAX_RECENT = 60_000
         /** Tokens of skills that go to a device that can't make room for them itself. */
@@ -4245,6 +4297,7 @@ class SwarmController(
         private const val VAULT_KEY = "#vault"
         /** After a tool server's id: what signing in to it gave. */
         const val SIGN_IN = "#sign-in"
+        private const val APP_SECRET = "#app-secret"
         private const val STRANGER = "That device doesn't know this one. Link them again."
         const val COORDINATOR = "Coordinator"
         const val MOST_THREADS = 20
@@ -4290,6 +4343,19 @@ class SwarmController(
                 at(1, "PNG\r\n") -> "image/png"
                 at(0, "GIF8") -> "image/gif"
                 at(0, "RIFF") && at(8, "WEBP") -> "image/webp"
+                else -> null
+            }
+        }
+
+        /** What kind of sound [b] is, by how it starts. */
+        fun soundType(b: ByteArray): String? {
+            fun at(i: Int, s: String) = b.size >= i + s.length && s.indices.all { b[i + it] == s[it].code.toByte() }
+            return when {
+                at(0, "ID3") || (b.size > 3 && b[0] == 0xFF.toByte() && b[1].toInt() and 0xE6 == 0xE2) -> "audio/mpeg"
+                at(0, "RIFF") && at(8, "WAVE") -> "audio/wav"
+                at(0, "OggS") -> "audio/ogg"
+                at(0, "fLaC") -> "audio/flac"
+                at(4, "ftypM4A") -> "audio/mp4"
                 else -> null
             }
         }

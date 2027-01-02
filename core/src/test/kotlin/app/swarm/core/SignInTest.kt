@@ -172,6 +172,26 @@ class SignInTest {
         assertTrue("client ID" in fails { error("no page") })
     }
 
+    @Test fun `keeps the secret of someone's own app`() = runBlocking {
+        registers = false
+        swarm.state.first { it.loaded }
+        fun yes(page: String): Boolean { redirect = page.toHttpUrl().queryParameter("redirect_uri")!!; return agree(page.toHttpUrl().newBuilder().setQueryParameter("scope", "read write").build().toString()) }
+        val own = server.copy(client = OwnClient("c1"))
+        swarm.saveServer(own, null, secret = " hush ", open = ::yes)
+        assertEquals("hush", forms.last().queryParameter("client_secret"))
+        assertTrue(swarm.hasAppSecret(own) && "hush" in secrets.text!!)
+        assertFalse(folder.root.walk().filter { it.isFile }.any { "hush" in it.readText() })
+        good = "gone"
+        assertEquals("seen with t2", look())
+        assertEquals("refreshing needs it too", "hush", forms.last().queryParameter("client_secret"))
+        swarm.saveServer(own, null, again = true, open = ::yes)
+        assertEquals("authorization_code" to "hush", forms.last().run { queryParameter("grant_type") to queryParameter("client_secret") })
+        // It's not for another app, or a service somewhere else with the same one.
+        assertFalse(swarm.hasAppSecret(own.copy(client = OwnClient("c2"))) || swarm.hasAppSecret(own.copy(id = "other")))
+        swarm.removeServer("s")
+        kotlinx.coroutines.withTimeout(5_000) { while ("hush" in secrets.text!!) kotlinx.coroutines.delay(20) }
+    }
+
     @Test fun `only trusts addresses that fit`() {
         val at = "https://a.com/x/mcp".toHttpUrl()
         for (fits in listOf("https://a.com", "https://a.com/", "https://a.com/x", "https://a.com/x/mcp/")) assertTrue(fits, SignIn.covers(fits, at))

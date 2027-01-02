@@ -13,9 +13,9 @@ import kotlinx.serialization.json.doubleOrNull
 
 /** The files in a chat, which tools know by name. Of two with the same name, the newest counts. */
 internal class ChatFiles(files: List<Attachment>, private val read: (String) -> ByteArray?) {
-    private val all = files.toMutableList()
+    private val all = files.filterTo(mutableListOf()) { !it.isScreen }
 
-    fun add(file: Attachment) { synchronized(all) { all += file } }
+    fun add(file: Attachment) { if (!file.isScreen) synchronized(all) { all += file } }
 
     fun find(name: String): Attachment? = synchronized(all) {
         val wanted = name.trim().substringAfterLast('/')

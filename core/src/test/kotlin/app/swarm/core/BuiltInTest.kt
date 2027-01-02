@@ -228,16 +228,57 @@ class BuiltInTest {
             thread { OkHttpClient().newCall(Request.Builder().url(back).build()).execute().close() }
             true
         }
-        assertEquals("a1", signIn.start(server, SignInNeeded(null), answer(null)).access)
+        assertEquals("a1", signIn.start(server, SignInNeeded(null), null, answer(null)).access)
         assertEquals("select_account", page!!.queryParameter("prompt"))
         assertEquals("http://localhost", page!!.queryParameter("redirect_uri")!!.substringBeforeLast(':'))
         assertEquals("https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/Calendars.Read https://graph.microsoft.com/Files.Read offline_access", page!!.queryParameter("scope"))
         assertTrue(asked.all { it.url.host == "login.microsoftonline.com" })
-        signIn.start(server, SignInNeeded(null), answer("https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"))
-        assertTrue("didn't come from" in fails { signIn.start(server, SignInNeeded(null), answer("https://evil.example/v2.0")) })
+        signIn.start(server, SignInNeeded(null), null, answer("https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"))
+        assertTrue("didn't come from" in fails { signIn.start(server, SignInNeeded(null), null, answer("https://evil.example/v2.0")) })
         // Nobody's own app, and none of Swarm's.
-        if (sharedApp(server.copy(client = null)) == null) fails { signIn.start(server.copy(client = null), SignInNeeded(null), answer(null)) }
+        if (sharedApp(server.copy(client = null)) == null) fails { signIn.start(server.copy(client = null), SignInNeeded(null), null, answer(null)) }
         assertNull(sharedApp(server.copy(url = "https://evil.example/v1.0")))
+    }
+
+    @Test fun `signs in to Google and Slack with the person's own app`() = runBlocking {
+        val forms = CopyOnWriteArrayList<HttpUrl>()
+        var reply = """{"access_token":"a1","refresh_token":"r1","expires_in":3599}"""
+        val fake = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val at = request.url
+            val body = when {
+                request.method == "POST" -> reply.also { forms += "http://x/?${Buffer().also { b -> request.body!!.writeTo(b) }.readUtf8()}".toHttpUrl() }
+                at.host == "gmailmcp.googleapis.com" -> """{"authorization_servers":["https://accounts.google.com/"],"resource":"https://gmailmcp.googleapis.com/mcp/v1","scopes_supported":["https://mail.google.com/"]}"""
+                at.toString() == "https://accounts.google.com/.well-known/openid-configuration" -> """{"issuer":"https://accounts.google.com","authorization_endpoint":"https://accounts.google.com/o/oauth2/v2/auth","token_endpoint":"https://oauth2.googleapis.com/token","code_challenge_methods_supported":["plain","S256"],"authorization_response_iss_parameter_supported":true}"""
+                at.toString() == "https://mcp.slack.com/.well-known/oauth-protected-resource/mcp" -> """{"authorization_servers":["https://mcp.slack.com"],"resource":"https://mcp.slack.com"}"""
+                at.toString() == "https://mcp.slack.com/.well-known/oauth-authorization-server" -> """{"issuer":"https://mcp.slack.com","authorization_endpoint":"https://slack.com/oauth/v2_user/authorize","token_endpoint":"https://slack.com/api/oauth.v2.user.access","code_challenge_methods_supported":["S256"]}"""
+                else -> null
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("x").code(if (body == null) 404 else 200).body(body.orEmpty().toResponseBody()).build()
+        }.build()
+        fun of(id: String) = serverPresets.first { it.id == id }.let { ToolServer(name = it.name, url = it.url!!, preset = id, client = OwnClient("app1")) }
+        var page: HttpUrl? = null
+        fun yes(iss: String?): (String) -> Boolean = { url ->
+            page = url.toHttpUrl()
+            val back = page!!.queryParameter("redirect_uri")!!.toHttpUrl().newBuilder().addQueryParameter("code", "c").addQueryParameter("state", page!!.queryParameter("state")).apply { if (iss != null) addQueryParameter("iss", iss) }.build()
+            thread { OkHttpClient().newCall(Request.Builder().url(back).build()).execute().close() }
+            true
+        }
+        val signIn = SignIn(fake, { null }, { _, _ -> })
+        assertEquals("r1", signIn.start(of("gmail"), SignInNeeded(null), "hush", yes("https://accounts.google.com")).refresh)
+        // Without these Google signs the person out after an hour.
+        assertEquals(listOf("offline", "select_account consent", "http://localhost:47814"), listOf("access_type", "prompt", "redirect_uri").map { page!!.queryParameter(it) })
+        assertEquals("https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.modify", page!!.queryParameter("scope"))
+        assertEquals("hush", forms.single().queryParameter("client_secret"))
+
+        assertEquals("a1", signIn.start(of("slack"), SignInNeeded(null), "hush", yes(null)).access)
+        assertTrue("chat:write" in page!!.queryParameter("scope")!! && page!!.queryParameter("redirect_uri")!!.startsWith("http://localhost:"))
+        reply = """{"ok":false,"error":"bad_client_secret"}"""
+        assertTrue("bad_client_secret" in fails { signIn.start(of("slack"), SignInNeeded(null), "no", yes(null)) })
+        // One app does for both of Google's, and for nobody else's.
+        assertEquals(OwnClient("app1"), familyApp(serverPresets.first { it.id == "google-calendar" }, listOf(of("gmail"))))
+        assertNull(familyApp(serverPresets.first { it.id == "slack" }, listOf(of("gmail"))))
+        assertFalse(sameFamily(of("gmail"), of("google-calendar").copy(url = "https://evil.example/mcp")))
     }
 
     @Test fun `names from before stay clear`() {

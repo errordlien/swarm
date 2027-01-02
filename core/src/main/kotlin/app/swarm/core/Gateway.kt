@@ -83,7 +83,7 @@ internal class Lender(
     }
 
     /** Says it's still there every few seconds. That also finds out when nobody is listening any more, which ends the work. */
-    private suspend fun alive(wire: Wire, turn: Mutex = Mutex(), work: suspend CoroutineScope.() -> Unit) = coroutineScope {
+    suspend fun alive(wire: Wire, turn: Mutex = Mutex(), work: suspend CoroutineScope.() -> Unit) = coroutineScope {
         val saying = launch { while (true) { delay(BEAT_MS); turn.withLock { wire.send(Told.Ok) } } }
         // Not halfway through saying it, or what comes next couldn't be made out.
         suspend fun hush() = turn.withLock { saying.cancel() }
@@ -141,6 +141,18 @@ internal class Lender(
     private suspend fun tool(device: String, place: FarPlace, name: String, secrets: Map<String, String> = emptyMap()) =
         tools(device, place, secrets).firstOrNull { it.first.name == name }?.first ?: throw ChatException("That tool isn't there any more, or this device doesn't allow it.")
 
+    /** For a [Screen] of a tool server that's lent from here. */
+    suspend fun service(ask: ServiceAsk, wire: Wire) = working {
+        if (settings().servers.none { it.id == ask.server && lends(it) }) return@working wire.send(Told.No(Borrower.NOT_HERE))
+        said(wire) { engine.service(ask) }
+    }
+
+    suspend fun said(wire: Wire, work: suspend () -> ServiceSaid) {
+        var said: ServiceSaid? = null
+        alive(wire) { said = work() }
+        wire.send(Told.Service(said!!))
+    }
+
     suspend fun look(device: String, ask: Ask.Look, wire: Wire) {
         var look = FarLook()
         alive(wire) {
@@ -154,8 +166,14 @@ internal class Lender(
     suspend fun use(device: String, ask: Ask.Use, wire: Wire) = working {
         val tool = tool(device, ask.place, ask.tool, ask.secrets)
         var result: ToolResult? = null
-        alive(wire) {
-            result = try { tool.run(ask.arguments) } catch (e: ChatException) { ToolResult(e.message!!, failed = true) }
+        val turn = Mutex()
+        alive(wire, turn) {
+            val asking = Asking { form ->
+                if (!ask.forms) return@Asking null
+                turn.withLock { wire.send(Told.Wonders(form)) }
+                (wire.ask(MOST_FILLED) as? Ask.Filled)?.filled
+            }
+            result = try { withContext(asking) { tool.run(ask.arguments) } } catch (e: ChatException) { ToolResult(e.message!!, failed = true) }
         }
         val done = result!!
         wire.send(Told.Used(engine.hide(done.text), done.failed, done.files.map { FarFile(it.name, it.mime) } + done.looks.map { FarFile(it.name, it.mime, look = true) }))
@@ -163,7 +181,10 @@ internal class Lender(
         done.looks.forEach { wire.send(it.bytes) }
     }
 
-    companion object { const val BEAT_MS = 3_000L }
+    companion object {
+        const val BEAT_MS = 3_000L
+        private const val MOST_FILLED = 1024 * 1024
+    }
 }
 
 /** The borrowing side: [call] asks a device something, and hangs up when it returns. */
@@ -187,6 +208,13 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         }
     } catch (e: UnreachableException) {
         throw ChatException("Can't reach ${nameOf(device)}. Open Swarm there, then try again.", e)
+    }
+
+    /** Null if [device] doesn't have that service. */
+    suspend fun service(device: String, ask: ServiceAsk): ServiceSaid? {
+        var said: ServiceSaid? = null
+        try { talk(device, Ask.Service(ask)) { wire -> said = (wire.next(device) as? Told.Service ?: throw odd()).said } } catch (e: ChatException) { if (e.message != NOT_HERE) throw e }
+        return said
     }
 
     fun model(device: String, providerId: String, model: String, effort: String = "") = object : FarModel {
@@ -254,9 +282,15 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         val title = visible(far.title).take(120)
         suspend fun use(arguments: JsonObject): ToolResult {
             var result: ToolResult? = null
+            val asking = currentCoroutineContext()[Asking]
             val handed = if (vault == null) emptyMap() else secretsIn(arguments, vault)
-            talk(device, Ask.Use(place, far.name, if (vault == null) arguments else arguments.without("secrets"), handed)) { wire ->
-                val used = wire.next(device) as? Told.Used ?: throw odd()
+            talk(device, Ask.Use(place, far.name, if (vault == null) arguments else arguments.without("secrets"), handed, forms = asking != null)) { wire ->
+                var told = wire.next(device)
+                while (told is Told.Wonders) {
+                    wire.send(Ask.Filled(asking?.ask?.invoke(told.form)))
+                    told = wire.next(device)
+                }
+                val used = told as? Told.Used ?: throw odd()
                 if (used.files.size > MOST_FILES) throw odd()
                 val came = used.files.map { it to wire.read(SwarmController.MAX_FILE.toInt()) }
                 result = ToolResult(used.text, used.failed, came.filter { !it.first.look }.map { (f, bytes) -> MadeFile(f.name, f.mime, bytes) }, looks = came.filter { it.first.look }.map { (f, bytes) -> Look(f.name, f.mime, bytes) })
@@ -287,10 +321,11 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         }, run = ::use)
     }
 
-    private companion object {
+    companion object {
+        internal const val NOT_HERE = "That service isn't connected on this device."
         /** Several times as long as a device goes without saying something. */
-        const val SILENT_MS = 30_000L
-        const val MOST_TOOLS = 128
-        const val MOST_FILES = 40
+        private const val SILENT_MS = 30_000L
+        private const val MOST_TOOLS = 128
+        private const val MOST_FILES = 40
     }
 }

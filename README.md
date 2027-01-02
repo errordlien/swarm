@@ -81,8 +81,14 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   list (Microsoft Learn, Microsoft 365 Admin, Work IQ, GitHub, Home Assistant, HCP
   Terraform, Cloudflare, AWS, GitLab, Atlassian, Notion, Linear, Sentry,
   Hugging Face or Stripe), or type any other server's address. If it needs an account, you sign
-  in on its own page in your browser. Servers that run as a local program don't
-  work yet.
+  in on its own page in your browser. On a PC, a server can also be a program you start with a command, such as
+  `npx`, `uvx` or `docker`: paste the command or its JSON from the server's instructions. It runs as you, stays on that
+  PC, and your other devices' chats can use it while Swarm is open there.
+  Tools can send back pictures and sound, and can ask you to fill in a form or visit a page before they carry on.
+  A server can also come with screens of its own, which open in the chat (on Windows, in your browser). They can't see
+  your chats or keys, and ask before they use a tool. Prompts and files a server has ready are under **+**,
+  **From a service**. Models can hand files from the chat to any tool that takes files, so what one service
+  made can go to another.
   Open a server in Settings to see every tool it has, and set each one to
   **Allow** (runs without asking), **Ask** (shows you each use first) or **Off**
   (models never see it). You can also set all of them at once, or only those the
@@ -100,6 +106,9 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   Swarm shows who it goes to or what it's about, as Microsoft has it. A
   workplace's admin may have to approve it, and always for reading Teams channels.
   At work it can also read shared mailboxes: name each one in its settings.
+- **Gmail, Google Calendar and Slack** go through Google's and Slack's own
+  servers. Both only let in an app you've made there, so adding one shows the
+  steps, and takes its client ID and secret. Gmail and Google Calendar share one.
 - **Sign in once.** With [your server doing the work](#your-server-does-the-work),
   a sign-in made in any app moves to the server and is deleted from the app, so
   every chat can use it. Tool servers on one of your own devices stay there, and

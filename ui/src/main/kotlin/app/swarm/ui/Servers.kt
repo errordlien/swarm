@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -31,6 +32,7 @@ import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ToolServer
 import app.swarm.core.approvalPage
+import app.swarm.core.familyApp
 import app.swarm.core.isExposed
 import app.swarm.core.mailboxes
 import app.swarm.core.microsoftParts
@@ -43,10 +45,19 @@ import kotlinx.coroutines.launch
 internal fun ServerPicker(state: SwarmState, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
     var picked by remember { mutableStateOf<ServerPreset?>(null) }
     var custom by remember { mutableStateOf(false) }
+    var program by remember { mutableStateOf(false) }
+    if (program) return ProgramDialog(null, state, swarm, platform, onClose)
     if (custom || picked != null) return ServerDialog(null, picked, state, swarm, platform, onClose)
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Popup("Add tools", onClose) {
-        Panel { OpenRow("Your own server", "Any MCP server with a web address.", { custom = true }, start = { Tile(Icons.Outlined.Add, 34.dp) }) }
+        Panel {
+            OpenRow("Your own server", "Any MCP server with a web address.", { custom = true }, start = { Tile(Icons.Outlined.Add, 34.dp) })
+            if (swarm.runsPrograms) {
+                Line()
+                OpenRow("A program on this PC", "An MCP server you start with a command, like npx, uvx or docker.", { program = true }, start = { Tile(Icons.Outlined.Terminal, 34.dp) })
+            }
+        }
+        if (!swarm.runsPrograms) Text("Servers that run as a program are added in Swarm on a PC. Chats here can use them while it's open there.", style = MaterialTheme.typography.bodySmall, color = quiet)
         Text("Services Swarm knows", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelLarge, color = quiet)
         val have = state.settings.servers.mapNotNull { it.preset }.toSet()
         Panel {
@@ -61,6 +72,7 @@ internal fun ServerPicker(state: SwarmState, swarm: SwarmController, platform: P
 /** Adds a server, from [picked] or typed in, or changes [existing]. */
 @Composable
 internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: SwarmState, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
+    if (existing?.program != null) return ProgramDialog(existing, state, swarm, platform, onClose)
     val scope = rememberCoroutineScope()
     val preset = picked ?: serverPresets.firstOrNull { it.id == existing?.preset }
     val hasKey = existing != null && existing.id in state.withKey
@@ -68,8 +80,9 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     var name by remember { mutableStateOf(existing?.name ?: preset?.name?.let { base -> generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { n -> state.settings.servers.none { it.name == n } } }.orEmpty()) }
     var address by remember { mutableStateOf(existing?.url ?: preset?.url.orEmpty()) }
     var key by remember { mutableStateOf("") }
-    var clientId by remember { mutableStateOf(existing?.client?.id.orEmpty()) }
+    var clientId by remember { mutableStateOf((if (existing != null) existing.client else familyApp(preset, state.settings.servers))?.id.orEmpty()) }
     var tenant by remember { mutableStateOf(existing?.client?.tenant.orEmpty()) }
+    var secret by remember { mutableStateOf("") }
     // The same one each try, as it may have been saved with a mailbox that needs fixing.
     val fresh = remember { ToolServer(name = "", url = "", preset = preset?.id) }
     var shared by remember { mutableStateOf(existing?.mailboxes.orEmpty().joinToString("\n")) }
@@ -87,15 +100,17 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     val url = normaliseServerUrl(address)
     val same = url == existing?.url
     val takesKey = preset == null || preset.access == ServerAccess.KEY
-    val missing = (preset?.access == ServerAccess.OWN_APP && ownApp && (clientId.isBlank() || (tenant.isBlank() && !preset.many))) || (preset?.access == ServerAccess.KEY && key.isBlank() && !(hasKey && same))
+    val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
+    // A secret typed for one Google service does for the next.
+    val hasSecret = url != null && swarm.hasAppSecret((existing ?: fresh).copy(url = url, client = client))
+    val missing = (preset?.secret == true && secret.isBlank() && !hasSecret && !signedIn) || (preset?.access == ServerAccess.OWN_APP && ownApp && (clientId.isBlank() || (tenant.isBlank() && !preset.many))) || (preset?.access == ServerAccess.KEY && key.isBlank() && !(hasKey && same))
     val body = MaterialTheme.typography.bodyMedium
     fun connect(again: Boolean) {
         problem = null
         val boxes = try { if (preset?.mailboxes == true) mailboxes(shared) else emptyList() } catch (e: ChatException) { problem = e.message; return }
         val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
-        val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
         val server = (existing ?: fresh).copy(name = named, url = url!!, client = client, mailboxes = boxes, parts = if (preset?.parts == true) parts else emptySet())
-        val now = swarm.connect(server, key.ifBlank { null }, again) { page -> browser = true; platform.openUrl(page) }
+        val now = swarm.connect(server, key.ifBlank { null }, again, secret.ifBlank { null }) { page -> browser = true; platform.openUrl(page) }
         connecting = now
         scope.launch {
             val failed = now.result()
@@ -117,7 +132,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         if (browser) "Waiting…" else if (connecting != null) "Checking…" else if (existing != null) "Check and save" else if (preset?.access == ServerAccess.SIGN_IN || preset?.access == ServerAccess.OWN_APP) "Sign in" else "Add",
         connecting == null && url != null && !missing, { connect(false) }, "Cancel",
         // A stray tap shouldn't undo a sign-in that's half done, or a token that's been pasted.
-        stray = !browser && key.isEmpty() && shared == existing?.mailboxes.orEmpty().joinToString("\n") && clientId == existing?.client?.id.orEmpty() && (existing == null || parts == existing.parts),
+        stray = !browser && key.isEmpty() && secret.isEmpty() && shared == existing?.mailboxes.orEmpty().joinToString("\n") && clientId == existing?.client?.id.orEmpty() && (existing == null || parts == existing.parts),
     ) {
         if (preset != null) {
             Text(preset.about, style = body)
@@ -170,7 +185,13 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         }
         if (ownApp) {
             OutlinedTextField(clientId, { clientId = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Client ID") }, singleLine = true)
-            if (preset?.access == ServerAccess.OWN_APP) OutlinedTextField(tenant, { tenant = it.trim() }, Modifier.fillMaxWidth(), label = { Text(if (preset.many) "Tenant ID (if it's for one organisation)" else "Tenant ID") }, singleLine = true)
+            if (preset?.secret == true || (preset?.access != ServerAccess.OWN_APP && clientId.isNotBlank())) OutlinedTextField(
+                secret, { secret = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text(if (hasSecret) "Client secret (saved, type to replace)" else if (preset?.secret == true) "Client secret" else "Client secret (if it has one)") },
+                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            )
+            if (preset?.secret == true) Text("The secret stays on this device and the server that does the work.", style = body)
+            else if (preset?.access == ServerAccess.OWN_APP) OutlinedTextField(tenant, { tenant = it.trim() }, Modifier.fillMaxWidth(), label = { Text(if (preset.many) "Tenant ID (if it's for one organisation)" else "Tenant ID") }, singleLine = true)
             else Text("Register an app with the service, as a desktop or public app that comes back to http://localhost, and put its client ID here.", style = body)
         }
         if (!ownApp && preset?.app != null && !browser) TextButton({ ownApp = true }) { Text("Use my organisation's own app") }

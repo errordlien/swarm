@@ -1,5 +1,9 @@
 package app.swarm.server
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.Json
+import app.swarm.core.ChatException
+import app.swarm.core.Answer
 import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Repeat
 import app.swarm.core.Watch
@@ -66,6 +70,7 @@ class AssistantTest {
                 return when {
                     request.url.encodedPath == "/v1/models" -> MockResponse(body = """{"data":[{"id":"m1"}]}""")
                     request.url.encodedPath == "/v1/chat/completions" -> { asked += body; answers.poll() ?: MockResponse(code = 500) }
+                    "tools/call" in body && "Ask first" in body && "inputResponses" !in body -> reply(body, """{"resultType":"input_required","requestState":"s1","inputRequests":{"q":{"method":"elicitation/create","params":{"message":"Which folder?","requestedSchema":{"type":"object","properties":{"folder":{"type":"string","title":"Folder"},"copies":{"type":"integer"}},"required":["folder"]}}}}}""")
                     "tools/call" in body -> { used += body; reply(body, """{"content":[{"type":"text","text":"Sent."}]}""") }
                     "tools/list" in body -> reply(body, """{"tools":[{"name":"send_mail","title":"Send mail","inputSchema":{"type":"object","properties":{"to":{"type":"string"}}}}]}""")
                     "\"initialize\"" in body -> reply(body, """{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"x","version":"1"}}""")
@@ -250,6 +255,39 @@ class AssistantTest {
         tick()
         withTimeout(5_000) { a.person.first { it.tasks.single().runs.firstOrNull()?.outcome == Run.Outcome.NOTHING } }
         quiet()
+    }
+
+    @Test fun `a form from a tool server is filled in on the page, not with a yes in Matrix`() = runBlocking {
+        answers += calls("Mail_send_mail", """{"to":"Ask first"}"""); answers += says("Done")
+        say("Send it")
+        heard()
+        say("yes")
+        val asks = heard()
+        assertTrue(asks.second, "Which folder?" in asks.second && "fill it in on your page" in asks.second)
+        say("yes", replyTo = asks.first)
+        assertTrue("questions to fill in" in heard().second)
+        assertTrue(used.isEmpty())
+        val q = a.questions.value.single()
+        fun sent(text: String) = filledIn(q.what, Json.parseToJsonElement(text) as JsonObject)
+        listOf("""{"answer":"yes"}""", """{"answer":"yes","filled":{"copies":["2"]}}""", """{"answer":"yes","filled":{"folder":["In"],"copies":["two"]}}""").forEach { assertTrue(it, runCatching { sent(it) }.exceptionOrNull() is ChatException) }
+        assertNull(sent("""{"answer":"no"}"""))
+        a.answer(q, Answer.ONCE, sent("""{"answer":"yes","filled":{"folder":["Inbox"],"copies":["2"]}}"""))
+        assertEquals("Done", heard().second)
+        assertTrue(used.single(), """"content":{"folder":"Inbox","copies":2}""" in used.single())
+    }
+
+    @Test fun `a form isn't answered with a yes in a notification`() = runBlocking<Unit> {
+        assertNull(a.save(Task(id = "t1", title = "Report", instructions = "Mail Bob", plan = Plan("2026-12-30T10:00", Repeat.DAILY))))
+        answers += calls("Mail_send_mail", """{"to":"Ask first"}"""); answers += says("Mailed")
+        suspend fun asks(form: Boolean) = withTimeout(5_000) { a.swarm.state.first { s -> s.news.any { it.question?.form == form } } }.news.single { it.question != null }
+        assertNull(a.runNow("t1"))
+        assertNull(a.swarm.settle(asks(form = false).id, yes = true))
+        val news = asks(form = true)
+        assertTrue(news.text, news.question!!.about.isEmpty() && "fill in" in news.text)
+        assertNotNull(a.swarm.settle(news.id, yes = true))
+        assertTrue(used.isEmpty())
+        assertNull(a.swarm.settle(news.id, yes = false))
+        withTimeout(5_000) { a.swarm.state.first { s -> s.news.none { it.question != null } } }
     }
 
     @Test fun `what tasks say and ask is news for the apps too, and a pause holds them`() = runBlocking {
