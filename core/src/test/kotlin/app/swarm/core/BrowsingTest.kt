@@ -136,6 +136,22 @@ class BrowsingTest {
         assertEquals(listOf("www.npmjs.com"), why("https://www.npmjs.com/", true)!!.covers)
     }
 
+    @Test fun `with nobody there, it only goes where the person said`() = runBlocking {
+        val pc = Node("pc", browser("pc"))
+        suspend fun go(vararg sites: String) = pc.swarm.work("Check the shop", "", "task", Alone({ null }, {}), sites.toList()) { m ->
+            // What's on this computer asks, wherever it is.
+            m.asking().forEach { (step, call) -> pc.swarm.answer(m, step, call, Answer.ONCE) }
+        }
+        script += { _ -> OPEN to args("url" to "http://other.test/") }
+        script += { _ -> OPEN to args("url" to "http://shop.test/") }
+        val calls = go("shop.test").steps.map { it.calls.single() }
+        assertEquals(listOf(CallState.FAILED, CallState.DONE), calls.map { it.state })
+        assertTrue(calls[0].result!!, "isn't one of the sites" in calls[0].result!!)
+        assertTrue(calls[1].result!!, "button \"Save\"" in calls[1].result!!)
+        go()
+        assertFalse(heard.last().list("tools").any { OPEN in "$it" })
+    }
+
     /** One login, saved for [site]. */
     private class Passwords(val site: String) : PasswordManager {
         private val item = VaultItem("0123456789", "The shop", "For Swarm", true, "ada", listOf(site))

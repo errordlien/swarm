@@ -238,7 +238,9 @@ ends the reply.
 - Parts of a page that come from another site, like some payment boxes and
   sign-in frames, aren't shown to the model. It hands those over to you.
 - Some sites turn away browsers that are run by a program. Google's sign-in may be one.
-- Watches and the assistant on a server don't use it, as nobody would be there to step in.
+- Watches and scheduled tasks only use it on the sites you list for them, and see nothing of
+  any other. Proton Pass doesn't fill in sign-ins there, and buttons that send, buy or delete
+  still wait for your OK.
 - It isn't used to look things up, as it may be signed in to your accounts. Once there's
   something in the chat that you didn't write, Swarm asks before it opens a site you
   didn't name, or types there.
@@ -331,7 +333,8 @@ Still asks:
 - Addresses on your home network, and ones the model made up that could carry
   something from the chat to whoever runs the site.
 - Everything but reading public websites in watches and scheduled tasks, as
-  nobody is there to notice.
+  nobody is there to notice. A watch can go ahead where you allowed it beforehand: see
+  [Standing rules](#standing-rules).
 
 Once a chat has something from the web in it, it also asks, and says that's why:
 
@@ -494,6 +497,35 @@ it's always on, and reports in your Matrix chat too. On Windows, closing the win
 the clock while it has something to run; it doesn't start with Windows. On Android
 it runs in the background, at a time Android picks, so it can be late. Anything that
 needs your OK waits for you, up to 12 hours.
+
+A watch can also start when something happens instead of by the clock: a new issue, pull
+request or release on GitHub, looked for every five minutes, or a call to a web address that
+your server makes for it. Anyone with that address can start the watch, up to 12 times an
+hour, and what they send is treated as written by a stranger. Pausing or deleting the watch closes it.
+
+- **Morning brief** goes through your mail, calendar and projects, and says what needs you.
+- **Check-in** goes through what came in to the services you pick, drafts answers and brings up
+  conversations that went quiet. Picking a service lets the watch read there without asking, and only read.
+
+### Standing rules
+
+Say something once, like "always archive newsletters", and Swarm shows it as a card to turn on.
+It then holds for everything in that channel or project, or everywhere if you said it in Main.
+The words guide the AI. What may go ahead without asking is checked by Swarm itself: only the
+tools on the card, only with the values on it, and only so many times a day. All but
+tidying up, like archiving or labelling, has to name exactly who or what. Nothing a watch reads
+can add to a rule or turn one on. They're under **Activity > Rules**.
+
+### Questions, drafts and to-dos
+
+- When the AI needs a decision it shows a question with choices to tap. You can also just type.
+- Mails and messages it prepares come as a draft. You can change it, and it's sent once you press **Send**.
+- **To-do** is one list for you and the AI, with what it suggests, what's saved for later and
+  what's done. It's in each project and, all together, under **Activity**.
+
+A project's **Overview** sorts its threads by what waits for you, what's ready to look at and what's
+being worked on, and suggests what to start or set up next. The AIs that run your projects can read
+and message each other's. You can keep a project out of that in its settings.
 
 ### Pausing everything
 

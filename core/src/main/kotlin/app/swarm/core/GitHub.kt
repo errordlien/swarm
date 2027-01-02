@@ -78,6 +78,25 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         (json(url("repos/$repository"), token) as? JsonObject)?.let { GitHubCare.Repository(it.text("default_branch"), it.obj("permissions")?.text("push") == "true", it.text("private") == "true") }?.also { known[repository to token.orEmpty()] = it }
     } catch (_: ChatException) { null }
 
+    /** What's new for [trigger] since [from], oldest first, and where to go on from next time. The first look only finds out where that is. */
+    suspend fun news(trigger: Trigger, from: String?, token: String?): Pair<List<String>, String> {
+        val repo = trigger.repo
+        val found = when (trigger.kind) {
+            // Issues come with pull requests among them, so more are looked through.
+            Trigger.Kind.ISSUE -> json(url("repos/$repo/issues", "state" to "all", "sort" to "created", "direction" to "desc", "per_page" to "50"), token)
+            Trigger.Kind.PULL -> json(url("repos/$repo/pulls", "state" to "all", "sort" to "created", "direction" to "desc", "per_page" to "30"), token)
+            Trigger.Kind.RELEASE -> json(url("repos/$repo/releases", "per_page" to "20"), token)
+            Trigger.Kind.WEB -> return emptyList<String>() to ""
+        }.let { it as? JsonArray ?: throw nonsense }.mapNotNull { it as? JsonObject }.filter { trigger.kind != Trigger.Kind.ISSUE || it["pull_request"] !is JsonObject }
+        val timed = found.mapNotNull { item -> (item.text("published_at") ?: item.text("created_at"))?.let { it to item } }.sortedBy { it.first }
+        val next = maxOf(from.orEmpty(), timed.lastOrNull()?.first ?: "0")
+        if (from == null) return emptyList<String>() to next
+        return timed.filter { it.first > from }.map { (at, item) ->
+            val what = when (trigger.kind) { Trigger.Kind.ISSUE -> "New issue #${item.text("number")}"; Trigger.Kind.PULL -> "New pull request #${item.text("number")}"; else -> "New release ${item.text("tag_name")}" }
+            "$what in $repo, by ${(item.obj("user") ?: item.obj("author"))?.text("login") ?: "someone"}, $at\n${item.text("html_url").orEmpty()}\n${item.text("title") ?: item.text("name").orEmpty()}\n\n${shorten(item.text("body").orEmpty(), 8_000)}".trim()
+        } to next
+    }
+
     // For [Checkout]s
 
     /** A file as Git keeps it. */

@@ -129,13 +129,14 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
         buildJsonObject {
             put("id", t.id); put("title", t.title); put("instructions", t.instructions); put("when", t.plan.words())
             put("start", t.plan.start); put("repeat", t.plan.repeat.name); put("every", t.plan.every); put("days", texts(t.plan.days.sorted().map { it.name.take(3) }))
-            put("paused", t.paused); put("running", t.running); put("over", t.over)
+            put("sites", texts(t.sites)); put("paused", t.paused); put("running", t.running); put("over", t.over)
             t.nextAt?.let { put("next", moment(it, a.zone)) }
             putAll("runs", t.runs.map { r -> buildJsonObject { put("at", moment(r.at, a.zone)); put("outcome", r.outcome.name); put("html", html(r.text)); put("tokens", r.tokens) } })
         }
     })
     fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("effort", r.effort); put("from", from) }
-    watches(s, a.swarm, System.currentTimeMillis())
+    watches(s, a.swarm, System.currentTimeMillis(), config.page)
+    desk(s)
     put("limit", p.limit)
     put("spent", a.spentToday())
 

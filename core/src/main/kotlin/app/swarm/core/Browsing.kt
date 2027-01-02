@@ -170,15 +170,23 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
 }
 
 /** What models can do with a browser. [pages] are addresses the chat was given, and [sees] says whether the model takes pictures. */
-internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace, pages: FoundPages, sees: Boolean, /** Whether the person named this site themselves. */ named: (String) -> Boolean = { true }): List<Tool> {
+internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace, pages: FoundPages, sees: Boolean, /** With nobody watching: the only sites it may be on. */ sites: List<String>? = null, /** Whether the person named this site themselves. */ named: (String) -> Boolean = { true }): List<Tool> {
     val asked = ConcurrentHashMap.newKeySet<HttpUrl>()
     fun address(args: JsonObject) = args.text("url")?.trim()?.let { if ("://" in it || it.isEmpty()) it else "https://$it" }?.toHttpUrlOrNull()
     fun isBack(args: JsonObject) = args.text("url")?.trim()?.lowercase() == "back"
     fun tab() = browsing.glance(chat)
     fun site() = tab()?.view?.url?.toHttpUrlOrNull()?.host ?: "this site"
     fun spot(args: JsonObject): Pair<BrowserTab, PageSpot>? = tab()?.let { tab -> try { tab to tab.spot(args.text("ref").orEmpty()) } catch (_: ChatException) { null } }
+    fun barred(host: String) = sites != null && !WatchExtra.covers(sites, host)
+    fun off(host: String) = "${visible(host)} isn't one of the sites the person lets you use by yourself: ${sites.orEmpty().joinToString()}. Don't look for a way around it. If you need it, say so in your answer."
+    /** What's on the open page is only for it to see on those sites, wherever a link or the site itself went. */
+    suspend fun kept(leaving: Boolean = false, run: suspend () -> ToolResult): ToolResult {
+        if (!leaving) tab()?.view?.url?.toHttpUrlOrNull()?.host?.takeIf(::barred)?.let { return ToolResult("The open page is on another site. ${off(it)} Open one of those.", failed = true) }
+        val result = run()
+        return tab()?.view?.url?.toHttpUrlOrNull()?.host?.takeIf(::barred)?.let { ToolResult("That led to another site. ${off(it)}", failed = true) } ?: result
+    }
     fun tool(name: String, title: String, description: String, schema: JsonObject, asks: Boolean, doubt: (suspend (JsonObject, Boolean) -> Doubt?)? = null, about: (JsonObject) -> String? = { null }, covers: (JsonObject) -> String = { site() }, run: suspend (JsonObject) -> ToolResult) = Tool(
-        name, title, description, schema, asks = asks, extra = true, doubt = doubt, about = about, run = run, covers = covers, shares = "browser",
+        name, title, description, schema, asks = asks, extra = true, doubt = doubt, about = about, run = { args -> if (sites == null || name == OPEN) run(args) else kept { run(args) } }, covers = covers, shares = "browser", looks = sites != null,
         browser = { browsing.place(chat) ?: place.id },
     )
     /** Yes to this covers clicking and typing on the same site. */
@@ -190,13 +198,14 @@ internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace,
             OPEN, "Open in the browser",
             "Opens a page in a real browser on ${place.name}, which the person can watch and take over. Use it when a site has to be used: clicking, filling in forms, or pages that need a sign-in. To look something up or read public pages, use $ASK_WEB instead: this browser may be signed in to sites. Returns the page as text, where things you can use have a number, like [3] button \"Save\".",
             schema(Triple("url", "string", "Full address, or \"back\" for the page before")), asks = true,
-            doubt = { args, outside -> if (isBack(args)) null else address(args)?.let { url -> Pages.doubt(url, pages, outside).also { if (it != null) asked += url } ?: if (outside && !named(url.host)) Doubt("You didn't name this site, and the browser may be signed in there.", covers = listOf(url.host), always = "Allow on ${visible(url.host)} in this chat") else null } },
+            doubt = { args, outside -> if (isBack(args)) null else address(args)?.let { url -> if (barred(url.host)) Doubt(instead = off(url.host)) else Pages.doubt(url, pages, outside).also { if (it != null) asked += url } ?: if (outside && !named(url.host)) Doubt("You didn't name this site, and the browser may be signed in there.", covers = listOf(url.host), always = "Allow on ${visible(url.host)} in this chat") else null } },
             // Where it goes, and not the page it's on, or a yes to clicking there would do for any address.
             covers = { args -> "open ${address(args)?.host ?: "nothing"}" },
         ) { args ->
-            if (isBack(args)) return@tool told { browsing.back(chat) }
+            if (isBack(args)) return@tool kept(leaving = true) { told { browsing.back(chat) } }
             val url = address(args)?.takeIf { it.username.isEmpty() && it.password.isEmpty() } ?: return@tool ToolResult("That isn't a full web address.", failed = true)
-            told { browsing.open(chat, url, url in asked) }
+            val opened = told { browsing.open(chat, url, url in asked) }
+            tab()?.view?.url?.toHttpUrlOrNull()?.host?.takeIf(::barred)?.let { ToolResult("That led to another site. ${off(it)}", failed = true) } ?: opened
         },
         tool(
             CLICK, "Click", "Clicks something on the open page and returns what changed.",

@@ -173,7 +173,7 @@ internal class Host(
         val linked = if (trusted(device)) ask.folders else ask.folders.map { f -> f.copy(on = f.on.filterKeys { it == device }) }
         val now = MutableStateFlow(ask.blank)
         val work = Work("$device/${ask.chatId}", ask.folder, ask.blank, provider, key(provider.id), ask.model, ask.history, ask.instructions, ask.notes, ask.files, team = ask.team, folders = folders.mounts(linked, device), repos = ask.repos.mapNotNull(::repositoryIn).take(Project.MOST_COPIES),
-            docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead, skills = ask.skills, browser = trusted(device), secrets = trusted(device), web = ask.web)
+            docs = ask.docs.map { h -> DocShelf(h.project, { h.docs }, { withContext(Dispatchers.IO) { store.readFile(it) } }, live = false) }, docsOnlyRead = ask.docsOnlyRead, skills = ask.skills, browser = trusted(device), secrets = trusted(device), web = ask.web, desk = ask.desk)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withTimeoutOrNull(LONGEST_MS) { engine.reply(work, checkpoint = {}) {
                 // Only the person who asked can stop it without anyone wondering why.

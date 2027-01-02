@@ -22,7 +22,7 @@ private val FORMATS = setOf("byte", "binary", "base64")
 internal fun Tool.sending(files: ChatFiles): Tool {
     val taught = taught(schema) as JsonObject
     if (SENDS !in taught.toString()) return this
-    return changed(taught) { run(sent(it, files) as JsonObject) }
+    return changed(taught) { run(sent(it, files)) }
 }
 
 /** [schema] with a note at each place that takes a file's content. */
@@ -43,7 +43,8 @@ private fun field(name: String, of: JsonElement): JsonElement {
     return if (!takes) of else JsonObject(of + ("description" to JsonPrimitive("$about To send a file from this chat, write only $SENDS and its name, like ${SENDS}report.pdf.".trim())))
 }
 
-private fun sent(value: JsonElement, files: ChatFiles): JsonElement {
+/** [arguments] with the files themselves where they're only named. */
+internal fun sent(arguments: JsonObject, files: ChatFiles): JsonObject {
     var left = MOST
     fun put(at: JsonElement): JsonElement = when (at) {
         is JsonObject -> JsonObject(at.mapValues { put(it.value) })
@@ -57,5 +58,5 @@ private fun sent(value: JsonElement, files: ChatFiles): JsonElement {
             JsonPrimitive(Base64.getEncoder().encodeToString(bytes))
         }
     }
-    return put(value)
+    return put(arguments) as JsonObject
 }

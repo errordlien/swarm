@@ -1,6 +1,9 @@
 package app.swarm.server
 
+import app.swarm.core.Doubt
 import app.swarm.core.Tool
+import app.swarm.core.WatchExtra
+import app.swarm.core.visible
 import app.swarm.core.ToolResult
 import app.swarm.core.PLAN_FIELDS
 import app.swarm.core.moment
@@ -13,7 +16,7 @@ import kotlinx.serialization.json.JsonObject
 internal fun taskTools(assistant: Assistant, now: () -> Long): List<Tool> {
     fun line(task: Task): String {
         val state = when { task.running -> "running now"; task.paused -> "paused"; task.nextAt == null -> "finished"; else -> "next ${moment(task.nextAt, assistant.zone)}" }
-        return "[${task.id}] ${task.title}: ${task.plan.words()} (${assistant.zone.id}), $state"
+        return "[${task.id}] ${task.title}: ${task.plan.words()} (${assistant.zone.id}), $state" + if (task.sites.isEmpty()) "" else ", may use the browser on ${task.sites.joinToString()}"
     }
     fun find(args: JsonObject) = args.word("id")?.trim('[', ']')?.let { id -> assistant.person.value.tasks.firstOrNull { it.id == id } }
     return listOf(
@@ -25,11 +28,16 @@ internal fun taskTools(assistant: Assistant, now: () -> Long): List<Tool> {
                 Triple("title", "string", "A few words"),
                 Triple("instructions", "string", "What to do each time, and what to tell them. For a reminder, what to remind them of."),
                 *PLAN_FIELDS,
+                Triple("sites?", "string", "Websites it may use the browser on, like example.com, one to a line"),
             ),
             asks = false, wary = true, about = { args -> runCatching { planIn(args) }.getOrNull()?.takeIf { it.problem() == null }?.words() },
+            // Where it may go with nobody watching is for the person to say.
+            doubt = { args, _ -> args.word("sites")?.let { Doubt("It could use the browser on ${visible(it).take(300)} with nobody watching, signed in wherever you are. Anything hard to undo still asks you.", once = true) } },
+            covers = { args -> args.word("sites").orEmpty() },
         ) { args ->
             val plan = try { planIn(args) } catch (e: IllegalArgumentException) { return@Tool ToolResult(e.message!!, failed = true) }
-            val task = Task(title = args.word("title").orEmpty(), instructions = args.word("instructions").orEmpty(), plan = plan)
+            val sites = WatchExtra.sitesIn(args.word("sites").orEmpty()) ?: return@Tool ToolResult("\"sites\" has to be websites like example.com.", failed = true)
+            val task = Task(title = args.word("title").orEmpty(), instructions = args.word("instructions").orEmpty(), plan = plan, sites = sites)
             assistant.save(task)?.let { return@Tool ToolResult(it, failed = true) }
             ToolResult("Scheduled. " + line(assistant.person.value.tasks.first { it.id == task.id }))
         },
