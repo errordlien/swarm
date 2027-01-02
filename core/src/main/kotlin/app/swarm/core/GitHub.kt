@@ -70,7 +70,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
 
     /** What [repository] is like for whoever's [token] this is, or null if that can't be seen. */
     suspend fun look(repository: String, token: String?): GitHubCare.Repository? = known[repository to token.orEmpty()] ?: try {
-        (json(url("repos/$repository"), token) as? JsonObject)?.let { GitHubCare.Repository(it.text("default_branch"), it.obj("permissions")?.text("push") == "true") }?.also { known[repository to token.orEmpty()] = it }
+        (json(url("repos/$repository"), token) as? JsonObject)?.let { GitHubCare.Repository(it.text("default_branch"), it.obj("permissions")?.text("push") == "true", it.text("private") == "true") }?.also { known[repository to token.orEmpty()] = it }
     } catch (_: ChatException) { null }
 
     /** [said] tells whether the person themselves wrote something in this chat. */
@@ -189,6 +189,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
                 Triple("content?", "string", "Only for a new file, instead of old_text and new_text: all of it"), Triple("message", "string", "What this changes, in one line"),
             ),
             extra = true, doubt = { args, _ -> of(args)?.let { GitHubCare.write(it, args.text("branch"), listOf(args.text("path").orEmpty())) { place -> look(place, token) } } },
+            publishes = { args -> of(args)?.let { GitHubCare.open(it) { place -> look(place, token) } } },
             covers = { args -> "${of(args)?.lowercase()} ${args.text("branch")?.trim()}" },
         ) { args ->
             val repository = repository(args)

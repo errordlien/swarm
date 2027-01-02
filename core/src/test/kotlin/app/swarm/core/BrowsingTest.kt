@@ -123,6 +123,19 @@ class BrowsingTest {
         pc.swarm.emptyBrowser(HERE)
     }
 
+    @Test fun `a site nobody named is asked about once something else is in the chat`() = runBlocking {
+        val tools = browserTools(Browsing(CoroutineScope(Dispatchers.Default), object : BrowserPlaces {
+            override suspend fun chosen() = null
+            override fun name(place: String) = place
+            override suspend fun line(place: String) = throw ChatException("none")
+            override fun atHome(place: String) = null
+        }), "c", BrowserPlace(HERE, "this PC"), FoundPages(), sees = false) { it == "github.com" }
+        suspend fun why(url: String, outside: Boolean) = tools.first { it.name == OPEN }.doubt!!(args("url" to url), outside)
+        assertNull(why("https://github.com/", true))
+        assertNull(why("https://www.npmjs.com/", false))
+        assertEquals(listOf("www.npmjs.com"), why("https://www.npmjs.com/", true)!!.covers)
+    }
+
     /** One login, saved for [site]. */
     private class Passwords(val site: String) : PasswordManager {
         private val item = VaultItem("0123456789", "The shop", "For Swarm", true, "ada", listOf(site))

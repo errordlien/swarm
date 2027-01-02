@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  * for what the browser says, and a request for each few things it's told. More
  * proxies let those through than a WebSocket.
  */
-internal class ServerLine(http: OkHttpClient, private val helper: Helper) : BrowserLine {
+internal class ServerLine(http: OkHttpClient, private val helper: Helper, private val path: String = "browser") : BrowserLine {
     // It may first have to start one, and after that it says something every ten seconds.
     private val http = http.newBuilder().readTimeout(45, TimeUnit.SECONDS).build()
     private val out = Channel<String>(Channel.UNLIMITED)
@@ -34,7 +34,7 @@ internal class ServerLine(http: OkHttpClient, private val helper: Helper) : Brow
                 this@ServerLine.http.fetch(request.build(), WHO) { if (!it.isSuccessful) throw BrowserGoneException("The browser on your Honeycomb closed. Try again.") }
             }
         }
-        val request = Request.Builder().url("${helper.address}/browser").post(ByteArray(0).toRequestBody())
+        val request = Request.Builder().url("${helper.address}/$path").post(ByteArray(0).toRequestBody())
         helper.sign(request)
         try {
             http.newBuilder().readTimeout(150, TimeUnit.SECONDS).build().fetch(request.build(), WHO) { response ->

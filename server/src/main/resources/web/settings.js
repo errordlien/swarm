@@ -268,7 +268,7 @@ function toolsPart() {
   const offers = lined([code && (office ? 'run code and work on documents' : 'run code'), search && 'search the web'].filter(Boolean))
   return [
     h('.card', {}, switchRow('Do routine work without asking', "Reading public websites, everyday work in your repositories, and pushing to a branch of its own. It still asks about the main branch, your home network, passwords and keys, and anything it can't be sure of.", state.routine, routine => send('settings', { routine })),
-      switchRow('Read web pages', state.routine ? 'Asks first if an address could carry something out of the chat, or is on your own network.' : 'Asks first for each site, unless a search found it.', state.webPages, webPages => send('settings', { webPages })),
+      switchRow('Read web pages', `A separate AI does this. It's told only the question, and has none of your chats, memories, files or sign-ins.${state.offers?.searchBrowser && state.serverTools ? ' Each question gets a new, empty browser on your Honeycomb.' : ''} Asks first if the question could give something private away.`, state.webPages, webPages => send('settings', { webPages })),
       offers && switchRow(`Use your Honeycomb to ${offers}`, [code && `Code, and the files it works on, are deleted ${office ? 'within two hours of the last use' : 'afterwards'}.`, code && internet && "It reaches the internet only to install packages, or when you allow it, and then only the sites you're shown.", search && 'Searches go through it to several search engines.'].filter(Boolean).join(' '), state.serverTools, on => send('server-tools', { on }))),
     browserChoice(),
     !search && h('p.quiet', {}, 'To search the web, turn on AI tools in your Honeycomb, or add Exa or Tavily below.'),

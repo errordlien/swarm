@@ -25,7 +25,7 @@ import kotlinx.serialization.json.putJsonObject
 
 internal fun JsonObjectBuilder.settings(s: SwarmState, swarm: SwarmController) {
     val set = s.settings
-    putJsonObject("offers") { put("code", s.offers.code); put("office", s.offers.office); put("search", s.offers.search); put("internet", s.offers.internet) }
+    putJsonObject("offers") { put("code", s.offers.code); put("office", s.offers.office); put("search", s.offers.search); put("internet", s.offers.internet); put("searchBrowser", s.offers.searchBrowser) }
     put("serverTools", set.serverTools)
     set.pictureModel()?.let { used ->
         set.near.firstOrNull { it.id == used.providerId }?.let { at -> putJsonObject("pictures") { put("provider", at.id); put("model", visible(used.model)); put("at", visible(at.name)); put("picked", set.imageModel != null) } }

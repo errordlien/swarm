@@ -82,6 +82,8 @@ internal suspend fun commandDoubt(folder: File, command: String): Doubt? = look(
     if (it.covers == null && it.instead == null && PUSH.containsMatchIn(command)) Doubt(it.why, once = true) else it
 }
 
+internal fun pushes(command: String) = PUSH.containsMatchIn(command)
+
 private val PUSH = Regex("\\bgit\\b[\\s\\S]*\\bpush\\b", RegexOption.IGNORE_CASE)
 
 private suspend fun look(folder: File, command: String): Doubt? {
