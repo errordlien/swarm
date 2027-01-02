@@ -104,6 +104,15 @@ fun SwarmState.usable(ref: ModelRef?, tied: String? = null): ModelRef? = when (t
     else -> ref?.let { only(it, tied!!.takeIf { t -> t != HERE }) }
 }
 
+/** What was picked, the way this device says it, or null if nothing was. */
+fun SwarmState.here(pick: ModelPick?): ModelRef? = pick?.model?.let { if (it.device == settings.me) it.copy(device = null) else it }
+
+/** What [project]'s watches run on unless one has its own: what was set for them, or else what its chat runs on. */
+fun SwarmState.watchDefault(project: Project): ModelRef? = here(project.picks[Project.WATCHES]) ?: coordinator(project.id)?.model ?: settings.model
+
+/** What [watch] runs on. It may not be there now, see [usable] and [obstacle]. */
+fun SwarmState.watchModel(project: Project, watch: Watch): ModelRef? = here(watch.pick) ?: watchDefault(project)
+
 /** What a chat runs on now. */
 fun SwarmState.modelOf(chat: Conversation): ModelRef? = usable(chat.model, chat.tied)
 

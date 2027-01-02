@@ -69,6 +69,8 @@ data class Watch(
     /** Only kept so that linked devices take it out too. */
     val gone: Boolean = false,
     val last: WatchRun? = null,
+    /** What it runs on. Nothing picked is what the channel or project has for its watches. */
+    val pick: ModelPick = ModelPick(),
 ) {
     val chatId: String get() = WATCH + id
     val clock: ZoneId get() = runCatching { ZoneId.of(zone) }.getOrDefault(ZoneId.systemDefault())
@@ -76,9 +78,10 @@ data class Watch(
 
     /** Two devices' copies as one: what the person set from the last change, how it went from the last run. */
     fun join(other: Watch): Watch {
-        val set = maxOf(this, other, compareBy({ it.at }, { it.copy(last = null).toString() }))
+        val set = maxOf(this, other, compareBy({ it.at }, { it.copy(last = null, pick = ModelPick()).toString() }))
         val run = listOfNotNull(last, other.last).maxWithOrNull(compareBy({ it.at }, { it.endedAt }, { it.toString() }))
-        return set.copy(last = run)
+        // By itself, as an older Swarm that changes the rest knows nothing of it.
+        return set.copy(last = run, pick = pick.join(other.pick))
     }
 
     /** The next time it's to run after [now], or one that has come and not been done yet. Null if there's none. */

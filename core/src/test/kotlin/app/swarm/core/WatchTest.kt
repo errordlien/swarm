@@ -286,6 +286,41 @@ class WatchTest {
         assertFalse(QuietHours(1, 5).covers(at("2026-12-31T05:00"), zone))
     }
 
+    private fun usedModel() = (parse(asked.last()) as JsonObject).text("model")
+
+    @Test fun `it runs on its own model, or its channel's for watches, or the chat's`() = runBlocking {
+        val of = provider.value.id
+        swarm.saveWatch(MAIN_CHANNEL.id, every(), runNow = true)
+        ran()
+        assertEquals("m1", usedModel())
+        swarm.setWatchDefault(MAIN_CHANNEL.id, ModelRef(of, "m2"))
+        until { it.channels.first().picks[Project.WATCHES]?.model != null }
+        // Another device has to be able to tell where it is, and this one sees it as its own.
+        assertEquals(swarm.state.value.settings.me, main().picks.getValue(Project.WATCHES).model!!.device)
+        assertEquals(ModelRef(of, "m2"), swarm.state.value.watchDefault(main()))
+        swarm.runWatch("w1"); ran(2)
+        assertEquals("m2", usedModel())
+        swarm.saveWatch(MAIN_CHANNEL.id, watch(), model = ModelRef(of, "m3"))
+        swarm.runWatch("w1"); ran(3)
+        assertEquals("m3", usedModel())
+        // Changing something else leaves it, and so does an older Swarm, which doesn't send it along.
+        swarm.saveWatch(MAIN_CHANNEL.id, watch().copy(title = "Cost"))
+        assertEquals(ModelRef(of, "m3"), swarm.state.value.watchModel(main(), watch()))
+        assertEquals("m3", watch().join(watch().copy(pick = ModelPick(), at = watch().at + 1)).pick.model?.model)
+        assertEquals("m2", main().join(main().copy(picks = emptyMap())).picks.getValue(Project.WATCHES).model?.model)
+        swarm.setWatchModel("w1", null)
+        until { it.channels.first().watching.single().pick.model == null }
+        swarm.runWatch("w1"); ran(4)
+        assertEquals("m2", usedModel())
+        // One that's gone isn't swapped for another.
+        swarm.setWatchModel("w1", ModelRef("gone", "m4"))
+        until { it.channels.first().watching.single().pick.model != null }
+        swarm.runWatch("w1")
+        until { it.channels.first().watching.single().last?.outcome == WatchRun.Outcome.FAILED }
+        assertTrue("m4" in watch().last!!.text)
+        assertEquals(4, asked.size)
+    }
+
     @Test fun `two devices' copies join the same either way`() {
         val a = every(on = "pc").copy(at = 5, last = WatchRun(10, WatchRun.Outcome.DONE, "x"))
         val b = a.copy(title = "New name", at = 6, last = WatchRun(3))

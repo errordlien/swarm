@@ -60,6 +60,16 @@ data class ModelRef(
     val device: String? = null,
 )
 
+/**
+ * A model the person set for something that every device of theirs shares, or
+ * null for what it otherwise follows. Its device always goes by its id, so it
+ * means the same everywhere. Use [SwarmState.here] to run or show it.
+ */
+@Serializable
+data class ModelPick(val model: ModelRef? = null, /** When that last changed. */ val at: Long = 0) {
+    fun join(other: ModelPick): ModelPick = maxOf(this, other, compareBy({ it.at }, { it.toString() }))
+}
+
 /** This device, where null would mean that none was chosen. */
 const val HERE = "here"
 
@@ -287,6 +297,8 @@ data class Project(
     val docs: List<ProjectDoc> = emptyList(),
     /** Instruction files of its own, and what's different here about the general ones. Use [SwarmState.guides]. */
     val guides: List<Guide> = emptyList(),
+    /** The models set for it, by what they're for, like [WATCHES]. */
+    val picks: Map<String, ModelPick> = emptyMap(),
 ) {
     val watching: List<Watch> get() = if (deleted) emptyList() else watches.filter { !it.gone }
     /** Changes one watch, if it's still here. */
@@ -349,11 +361,14 @@ data class Project(
         val filesAt = (filesAt.keys + other.filesAt.keys).sorted().associateWith { maxOf(filesAt[it] ?: 0, other.filesAt[it] ?: 0) }
         val folders = (folders + other.folders).groupBy { it.id }.toSortedMap().values.map { copies -> copies.maxWith(compareBy({ it.at }, { it.toString() })) }
         val watches = (watches + other.watches).groupBy { it.id }.toSortedMap().values.map { it.reduce(Watch::join) }
-        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs), guides = joinGuides(guides, other.guides))
+        return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs), guides = joinGuides(guides, other.guides),
+            picks = (picks.keys + other.picks.keys).sorted().associateWith { (picks[it] ?: ModelPick()).join(other.picks[it] ?: ModelPick()) })
     }
 
     companion object {
         const val MAX_GROUP = 40
+        /** In [picks]: what its watches run on, unless one has its own. */
+        const val WATCHES = "watches"
     }
 }
 

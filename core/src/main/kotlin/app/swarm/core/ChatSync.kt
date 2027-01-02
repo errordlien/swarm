@@ -158,7 +158,7 @@ internal class ChatSync(
         fun Project.checked(s: Settings): Project {
             if (barred == null || links.none { it.id in s.held }) return this
             val before = s.projects.firstOrNull { it.id == id }?.watches.orEmpty().associateBy { it.id }
-            fun Watch.asked() = copy(last = null, at = 0, wanted = 0)
+            fun Watch.asked() = copy(last = null, at = 0, wanted = 0, pick = pick.copy(at = 0))
             return copy(watches = watches.map { w -> if (w.on != barred || w.paused || w.gone || before[w.id]?.asked() == w.asked()) w else w.copy(paused = true, at = maxOf(w.at, w.at + 1)) })
         }
         state.update { s ->
