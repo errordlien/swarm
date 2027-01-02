@@ -319,7 +319,7 @@ class SwarmController(
     }
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val browsing = Browsing(scope, Browsers())
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools, { here })
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads, { busy -> mutable.update { it.copy(hosting = busy) } }) { links.lends(it) }
@@ -3170,7 +3170,7 @@ class SwarmController(
             tokens = new
             return try { engine.open(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
         }
-        val tools = if (again || (!moved && use == null && if (there) before!!.mailboxes.isEmpty() && server.mailboxes.isNotEmpty() else signIn.lacks(server))) signedIn(SignInNeeded(null)) else if (there) before!!.tools else {
+        val tools = if (again || (!moved && use == null && if (there) (before!!.mailboxes.isEmpty() && server.mailboxes.isNotEmpty()) || (server.microsoft - before.microsoft).isNotEmpty() else signIn.lacks(server))) signedIn(SignInNeeded(null)) else if (there) before!!.tools.filter { it.name !in Microsoft365.tools(before.microsoft - server.microsoft).map { t -> t.name } } else {
             // If renewing doesn't work, signing in from scratch may.
             val access = if (use != null || moved) null else try { signIn.access(server) } catch (_: ChatException) { null }
             try {
@@ -3190,7 +3190,7 @@ class SwarmController(
                     // What tools may do is set by [permit], maybe while this was on screen.
                     val now = servers.firstOrNull { it.id == server.id }
                     val rules = if (now == null || now.url == server.url) now?.rules else (now.rules ?: ToolRules(now.permission(""))).elsewhere()
-                    val saved = server.copy(tools = tools).let { if (rules != null) it.ruled(rules) else it }
+                    val saved = server.copy(tools = tools).let { if (rules != null) it.ruled(rules) else it }.careful(now)
                     if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
                 }
                 if (!gone) { if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use }

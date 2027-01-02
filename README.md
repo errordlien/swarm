@@ -93,8 +93,12 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   [When Swarm asks](#when-swarm-asks).
 - **Microsoft 365 and Terraform's registry** are in the same list, but Swarm
   talks to them itself. Microsoft 365 reads Outlook mail, the calendar and
-  OneDrive, for work and personal accounts, and can't send or change anything.
-  Add it twice to use both. A workplace's admin may have to approve it once.
+  OneDrive, for work and personal accounts. Add it twice to use both. You choose
+  what else it may do: write mail, change the calendar, change OneDrive files,
+  and at work Teams chats, Teams channels and SharePoint. Microsoft is only asked
+  for what you turn on. Before it sends, invites, changes or deletes something,
+  Swarm shows who it goes to or what it's about, as Microsoft has it. A
+  workplace's admin may have to approve it, and always for reading Teams channels.
   At work it can also read shared mailboxes: name each one in its settings.
 - **Sign in once.** With [your server doing the work](#your-server-does-the-work),
   a sign-in made in any app moves to the server and is deleted from the app, so
