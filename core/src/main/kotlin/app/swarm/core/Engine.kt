@@ -208,7 +208,7 @@ internal class Engine(
             var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
             val research = history.lastOrNull { it.role == Role.USER }?.research == true
-            val own = (if (work.reading == null) more(work.chatId) else emptyList()).mapTo((WATCH_TOOLS + MEMORY_TOOLS + USE_SKILL + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC).toHashSet()) { it.name }
+            val own = (if (work.reading == null) more(work.chatId) else emptyList()).mapTo((WATCH_TOOLS + MEMORY_TOOLS + USE_SKILL + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC + CHECKLIST + PROPOSE_PLAN).toHashSet()) { it.name }
             // What comes with Swarm isn't something the person set up, so don't fuss about it.
             val wanted = research || all.any { !it.extra && it.name !in own }
             val noTools = if (work.team?.alone == false) NO_TEAM else NO_TOOLS
@@ -292,7 +292,7 @@ internal class Engine(
                         synchronized(lock) { steps[step] = steps[step].copy(calls = steps[step].calls.mapIndexed { i, c -> if (i == at) edit(c) else c }) }
                         show(MessageState.STREAMING)
                     }
-                    use(work, blank.id, step, at, calls[at], tools, files, outside, web, ::set)?.let { looks[step] = looks[step].orEmpty() + it }
+                    use(work, blank.id, step, at, calls[at], tools, files, outside, web, synchronized(lock) { steps.toList() }, ::set)?.let { looks[step] = looks[step].orEmpty() + it }
                     checkpoint()
                 }
                 // The server may be gone, and then this device's own tools take over.
@@ -528,7 +528,7 @@ internal class Engine(
     // Tools
 
     /** Runs one call, asking first if it should, and records how it went through [set]. Returns pictures for the model. */
-    private suspend fun use(work: Work, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, files: ChatFiles, outside: Boolean, web: Boolean, set: ((ToolCall) -> ToolCall) -> Unit): List<Look>? {
+    private suspend fun use(work: Work, messageId: String, step: Int, at: Int, call: ToolCall, tools: List<Tool>, files: ChatFiles, outside: Boolean, web: Boolean, steps: List<Step>, set: ((ToolCall) -> ToolCall) -> Unit): List<Look>? {
         fun done(result: ToolResult): List<Look>? {
             set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(vault?.veil?.hide(result.text) ?: result.text)) }
             return result.looks.ifEmpty { null }
@@ -537,6 +537,8 @@ internal class Engine(
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
         cutIn(arguments)?.let { return done(ToolResult("Nothing was done. This has \"$it\" in it, where Swarm shortened something you read, so the part in between would be lost. Get the missing part first, or change only the lines that need it instead of sending the whole text.", failed = true)) }
         if (Veil.MARK in call.arguments) return done(ToolResult("Nothing was done. This has \"${Veil.MARK}\" in it, where Swarm hid a secret you weren't shown. Change only the lines that need it, and leave those alone.", failed = true))
+        val waits = work.history.planning(steps)
+        if (waits && !named.worksWhilePlanning()) return done(ToolResult(NOT_PLANNED_YET, failed = true))
         val tool = try { named.ready?.invoke(arguments, outside, web) ?: named } catch (e: ChatException) { return done(ToolResult(e.message!!, failed = true)) }
         tool.about(arguments)?.let { about -> set { it.copy(about = about) } }
         tool.browser()?.let { place -> set { it.copy(browser = place) } }
@@ -551,7 +553,7 @@ internal class Engine(
             val answer = try { question.await() } finally { questions.remove(key) }
             if (answer == Answer.ALWAYS && !doubt.once) allowed += covered
             if (answer == Answer.NO) {
-                set { it.copy(state = CallState.REFUSED, asking = false, result = "The person said no to this. Don't look for a way around it. Carry on without it, or ask what they'd like instead.") }
+                set { it.copy(state = CallState.REFUSED, asking = false, result = if (tool.name == PROPOSE_PLAN) KEEP_PLANNING else "The person said no to this. Don't look for a way around it. Carry on without it, or ask what they'd like instead.") }
                 return null
             }
         }
@@ -712,13 +714,17 @@ internal class Engine(
         if (work.docs.isNotEmpty()) tools += projectTools(work.docs, !work.docsOnlyRead)
         tools += more(work.chatId)
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
-        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS + USE_SKILL).toHashSet()) { it.name }
+        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS + USE_SKILL + CHECKLIST + PROPOSE_PLAN).toHashSet()) { it.name }
         val (connected, without) = services(settings.servers - searchers.toSet())
         tools += connected.flatMap { offeredBy(it, names, work.alone != null, files) }
         // Last, so what's here itself keeps its name.
         val (lent, away) = work.lent?.invoke(connected.mapTo(HashSet()) { it.id }) ?: (emptyList<Tool>() to emptyList())
         lent.forEach { tool -> tools += tool.named(free(tool.name, names)) }
         if (vault != null && lent.any { it.name == "run_command" || it.name == USE_SSH } && tools.none { it.name == Vault.FIND }) tools += vault.findTool()
+        val planning = work.history.planning()
+        // First, so they're never among those left out. A checklist is only for where there's work to do.
+        if (planning) tools.add(0, planTool())
+        if (spots != null || planning || work.team?.alone == false || work.history.lastOrNull { it.role == Role.USER }?.research == true || (work.alone == null && tools.any { it.name == ServerTools.CODE || it.changes })) tools.add(0, checklistTool())
         val about = aboutServices(settings.servers, without, away, (tools.size - MAX_TOOLS).coerceAtLeast(0))
         return Kit(tools.take(MAX_TOOLS), listOfNotNull(copies?.about(tools.any { it.name == RUN_IN_REPOSITORY }), about).joinToString("\n\n"))
     }
@@ -807,7 +813,7 @@ internal class Engine(
             // OpenAI turns down a schema with no "properties" at all.
             val known = doubtAbout(server, key, offered)
             val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() + (if (server.url in builtIns && !offered.reads) " $args" else "") }) { callServer(server, key, offered, it, files) }
+            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, reads = offered.reads, publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() + (if (server.url in builtIns && !offered.reads) " $args" else "") }) { callServer(server, key, offered, it, files) }
         }
     }
 
@@ -903,6 +909,7 @@ internal class Engine(
             skills,
             REVIEW.takeIf { history.lastOrNull { it.role == Role.USER }?.review == true },
             RESEARCH.takeIf { tools.isNotEmpty() && history.lastOrNull { it.role == Role.USER }?.research == true },
+            (if (tools.any { it.name == PROPOSE_PLAN }) PLANNING else PLANNING_ALONE).takeIf { history.planning() },
             LocalDate.now(zone()).let { "Today is $it, a ${it.dayOfWeek.name.lowercase().replaceFirstChar(Char::uppercase)}." }.takeIf { tools.any { "event" in it.name || it.name == ServerTools.SEARCH || it.name == ASK_WEB || it.name == OPEN } },
             FROM_READER.takeIf { tools.any { it.name == ASK_WEB } },
             LAST_ROUND.takeIf { work.reading != null && tools.isEmpty() },

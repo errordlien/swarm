@@ -410,3 +410,13 @@ dialog form.browser-bar { flex-direction: row; align-items: center; gap: .2rem; 
 dialog form.browser-asks { margin: .6rem 1rem 0; padding: .9rem; border-radius: 14px; background: var(--card); border: 1px solid var(--accent); gap: .5rem; }
 @media (max-width: 52.5rem) { .settings-body { max-width: none; } }
 .short .one { display: block; }
+
+.checkstrip { min-width: 0; flex: 1 1 100%; width: 100%; }
+.checkline { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 36px; padding: 0 .6rem; border: 0; background: none; color: inherit; text-align: left; font-size: .9rem; }
+.checkline .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkline svg:first-child, .checks .done svg, .checks .doing svg { color: var(--accent); }
+.checks { list-style: none; margin: 0; padding: 0 .6rem .4rem; display: grid; gap: .4rem; font-size: .9rem; max-height: 14rem; overflow: auto; }
+.checks li { display: flex; gap: .5rem; align-items: flex-start; }
+.checks li svg { flex: none; margin-top: .1rem; }
+.checks .done { color: var(--quiet); }
+.rich.plan { max-height: 35rem; overflow: auto; }

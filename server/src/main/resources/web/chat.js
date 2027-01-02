@@ -26,6 +26,7 @@ const goChannel = id => go(`lead/${id}`, () => here('open/channel', { id }))
 // Tools
 
 const TOOL_ICONS = [
+  [/^update_checklist$/, 'checklist'], [/^propose_plan$/, 'map'],
   [/^run_command$|^run_in_repository$/, 'terminal'], [/^run_code$|pull_request|^push_changes$|^repository_changes$/, 'code'], [/^read_web_page$|^browser_|web/, 'language'],
   [/^(edit_file|edit_github_file|write_file|save_to_folder|update_project_doc|create_project_doc|edit_document|edit_spreadsheet|edit_pdf)$/, 'edit_note'],
   [/^search|search$/, 'search'], [/^(make|edit)_image$/, 'image'], [/_thread$/, 'hub'], [/_channel$/, 'forum'], [/^(remember|forget|recall)$/, 'bookmark'],
@@ -45,7 +46,13 @@ const textBlock = (label, text) => {
   return h('.detail', {}, h('span.quiet', {}, lines > 12 ? `${label} (${lines} lines, scroll to see them all)` : label), h('pre', { tabIndex: 0 }, text))
 }
 
+const CHECKS = { DONE: ['check_circle', 'Done'], DOING: ['play_circle', 'Working on it'], TODO: ['radio_button_unchecked', 'To do'] }
+const howFar = items => `${items.filter(i => i.state === 'DONE').length} of ${items.length} done`
+const checkItems = items => h('ul.checks', {}, items.map(i => h('li', { class: i.state.toLowerCase() }, icon(CHECKS[i.state][0], 18, CHECKS[i.state][1]), h('span', {}, i.text))))
+
 function callDetails(c, d) {
+  if (c.checklist) return [checkItems(c.checklist)]
+  if (c.plan) return [rich(h('.rich.plan', { tabIndex: 0 }), c.plan), c.state === 'FAILED' && d.result && textBlock('Result', d.result)]
   return [d.arguments.map(([name, value]) => textBlock(name, value)),
     d.about && textBlock(['remember', 'forget'].includes(c.name) ? 'The note now' : c.name.endsWith('_thread') ? 'Thread' : 'Where', d.about),
     d.change && diff(d.change), !c.asking && d.result && textBlock('Result', d.result)]
@@ -63,6 +70,7 @@ function toolView(c, at) {
     const hands = c.name === HAND_OVER
     inside.append(...tidy([c.why && h('p', {}, c.why), !hands && callDetails(c, c.details), h('.row', {}, hands
       ? [watch && h('button.main', { onclick: watch }, 'Open the browser'), h('button', { onclick: answer('yes') }, "I'm done"), h('button.text', { onclick: answer('no') }, 'Skip this')]
+      : c.plan ? [h('button.main', { onclick: answer('yes') }, 'Approve and start'), h('button', { onclick: answer('no') }, 'Keep planning')]
       : [h('button.main', { onclick: answer('yes') }, c.once ? 'Allow' : 'Allow once'), !c.once && h('button', { onclick: answer('always') }, c.always || ALWAYS[c.name] || 'Always allow in this chat'), h('button.text', { onclick: answer('no') }, "Don't allow")])]))
     return h('.tool-use.asking', { role: 'group', 'aria-label': c.title }, h('.line', {}, head, h('span.grow', {}), status), inside)
   }
@@ -156,7 +164,7 @@ function messageView(id, m, with_) {
     if (m.from === 'task') return { e: h('p.quiet.aside', {}, m.said) }
     if (m.from === 'watch') return { e: h('.report', {}, h('.row', {}, icon('visibility', 17), h('b.grow', {}, m.title), h('span.quiet', {}, ago(m.at))), rich(h('.rich', {}), m.text), (m.files || []).map(madeFile)) }
     if (m.from !== 'me') return { e: teamMessage(m.from === 'main' ? 'From Main' : state.chats[chat].kind === 'lead' ? 'From a thread' : 'From the coordinator', m.said, id) }
-    const about = [m.research ? 'Research' : m.review && 'Code review', m.skill && skillName(m.skill)].filter(Boolean)
+    const about = [m.plan && 'Plan first', m.research ? 'Research' : m.review && 'Code review', m.skill && skillName(m.skill)].filter(Boolean)
     return { e: h('.message.mine', {}, m.files && fileChips(m.files), m.said && h('p.bubble', {}, m.said),
       h('.tools', {}, about.map(a => h('span.label', {}, a)), versions(id, busy), h('span.hover', {}, copyButton(() => m.said), press('edit', 'Edit', () => editMessage(id, m.said), { disabled: busy })))) }
   }
@@ -306,11 +314,12 @@ function composer(place, hint, typed, sent) {
   const ends = h('.row.flat', {})
   const file = h('input', { type: 'file', multiple: true, hidden: true, onchange() { const all = [...this.files]; this.value = ''; add(all) } })
   const change = how => { Object.assign(draftOf(place()), how); update(); box.focus() }
-  const more = press('add', 'Add files, a folder, research, a code review or a skill', () => menu(more, [
+  const more = press('add', 'Add files, a folder, research, a code review, a plan or a skill', () => menu(more, [
     ['attach_file', 'Attach files', () => file.click(), 'Pictures, documents, text and code'],
     state.place.lends.length > 0 && ['folder_open', 'Work in a folder', pickFolder, `On ${state.place.lends.map(d => d.name).join(', ')}`, busy()],
     ['travel_explore', 'Research', () => change({ research: true, review: false, skill: null }), state.place.searches ? 'Search widely and write a report with sources' : 'Needs web search. See Tools in Settings.', !state.place.searches],
     ['rate_review', 'Review code', () => change({ research: false, review: true, skill: null }), 'A pull request, a folder\'s changes or code you paste'],
+    ['map', 'Plan first', () => change({ plan: true }), 'See and approve a plan before anything is changed'],
     ['school', 'Use a skill', () => pickSkill(skill => change({ skill, research: false, review: false })), 'Instructions for a kind of job, like changing code'],
   ], { above: true }), { class: 'round', size: 20 })
   const e = h('form.composer', { onsubmit(event) { event.preventDefault(); say_() },
@@ -318,6 +327,8 @@ function composer(place, hint, typed, sent) {
     ondrop(e) { this.classList.remove('over'); if (e.dataTransfer.files.length) { e.preventDefault(); add([...e.dataTransfer.files]) } } },
   files, about, problem, box, h('.row.flat.under', {}, more, file, h('span.grow', {}), model, ends))
 
+  /** Until the plan is approved, what's said next is still about it. */
+  const plans = d => d.plan ?? !!(state.open?.id === state.place.open && state.open?.planning)
   const busy = () => !!state.chats[state.place.open]?.busy
   const ready = d => (d.text.trim() || d.files.length > 0) && !d.files.some(f => f.sending)
   function pickFolder() {
@@ -346,7 +357,7 @@ function composer(place, hint, typed, sent) {
     if (going || !ready(d)) return
     going = true
     wrong()
-    const body = { text: d.text, files: d.files.map(({ id, name, mime, size, kind }) => ({ id, name, mime, size, kind })), research: !!d.research && state.place.searches, review: !!d.review, skill: d.skill || undefined }
+    const body = { text: d.text, files: d.files.map(({ id, name, mime, size, kind }) => ({ id, name, mime, size, kind })), research: !!d.research && state.place.searches, review: !!d.review, plan: plans(d), skill: d.skill || undefined }
     drafts.delete(at)
     update()
     try { await here('say', body); sent?.() } catch (e) {
@@ -381,17 +392,27 @@ function composer(place, hint, typed, sent) {
     const research = d.research && P.searches
     about.replaceChildren(...tidy([
       chat?.kind === 'lead' && teamStrip(P.open, chat),
+      state.open?.id === P.open && state.open?.checklist && checkStrip(P.open, state.open.checklist),
       P.folder && tag('folder_open', `Working in ${P.folder}${P.folderOn ? ` on ${P.folderOn}` : ''}`, 'Stop working in this folder', act('folder', {}, here), talking),
       P.obstacle && !talking && h('.row.flat', {}, h('span.grow.bad.small', {}, P.obstacle), h('button.text', { type: 'button', onclick: openModels }, 'Change')),
       project?.folders && h('p.small', { class: away.length ? 'bad' : 'quiet' }, [`Project folders: ${project.folders.map(f => f.name).join(', ')}`, ...away].join('\n')),
       (research || d.review) && tag(research ? 'travel_explore' : 'rate_review', research ? 'Research' : 'Code review', 'An ordinary answer instead', () => change({ research: false, review: false })),
+      plans(d) && tag('map', 'Plan first', 'Go ahead without a plan', () => change({ plan: false })),
       d.skill && skillName(d.skill) && tag('school', skillName(d.skill), "Don't use this skill", () => change({ skill: null })),
     ]))
-    box.placeholder = research ? 'What should be researched?' : d.review ? "Paste a pull request's link or code, or say what to review" : talking ? 'Add something, or change course' : !chat || chat.empty ? hint : 'Reply'
+    box.placeholder = research ? 'What should be researched?' : d.review ? "Paste a pull request's link or code, or say what to review" : talking ? 'Add something, or change course' : plans(d) ? 'What should be planned?' : !chat || chat.empty ? hint : 'Reply'
     model.replaceChildren(h('span', {}, (P.picked || 'Pick a model') + (P.lender ? ` on ${P.lender}` : '')), icon('keyboard_arrow_down', 18))
     buttons()
   }
   return { e, update, change }
+}
+
+/** Above the message box: what it's on now, and all its steps when pressed. */
+function checkStrip(id, items) {
+  const where = `checks/${id}`, on = opened.has(where), now = items.find(i => i.state === 'DOING') || items.find(i => i.state === 'TODO')
+  const line = h('button.checkline', { type: 'button', 'aria-expanded': String(on), title: on ? 'Hide the steps' : 'Show the steps', onclick() { on ? opened.delete(where) : opened.add(where); this.parentNode.replaceWith(checkStrip(id, items)) } },
+    icon('checklist', 18), h('span.grow', {}, on ? '' : now?.text), h('span.small', {}, howFar(items)), icon(on ? 'keyboard_arrow_down' : 'keyboard_arrow_up', 18))
+  return h('.checkstrip', {}, line, on && checkItems(items))
 }
 
 /** Above the message box in a coordinator's chat: how its threads are going, and what's held up. */
@@ -471,7 +492,7 @@ function chatPage() {
   new ResizeObserver(() => { if (follow && state?.place?.open) down() }).observe(list)
 
   const starter = (name, text, onclick) => h('button.starter', { onclick }, icon(name, 18), text)
-  const unused = () => { const d = draftOf(state.place.open || ''); return !d.text && !d.files.length && !d.research && !d.review && !d.skill }
+  const unused = () => { const d = draftOf(state.place.open || ''); return !d.text && !d.files.length && !d.research && !d.review && !d.plan && !d.skill }
   function messages() {
     const O = state.open, chat = state.chats[O.id], lead = chat.kind === 'lead'
     const last = O.path.at(-1)
