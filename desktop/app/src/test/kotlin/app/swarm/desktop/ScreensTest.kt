@@ -141,7 +141,8 @@ class ScreensTest {
 
     private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, signedIn: Boolean = true, before: (SwarmController) -> Unit = {}, on: DesktopPlatform = DesktopPlatform(), content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
-        if (signedIn) ChatStore(folder.root).run { loadSettings().let { if (it.hive == null) saveSettings(it.copy(hive = HiveCopy("@ada:example.org", sealed = true))) } }
+        // With content of its own, a test may have a controller that saves there too.
+        if (signedIn && content == null) ChatStore(folder.root).run { loadSettings().let { if (it.hive == null) saveSettings(it.copy(hive = HiveCopy("@ada:example.org", sealed = true))) } }
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope, pcBrowser = PcBrowser(File(folder.root, "browser"), File("msedge.exe")), browses = true)
         runBlocking { swarm.state.first { it.loaded } }
         swarm.open(open)
