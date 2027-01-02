@@ -134,7 +134,7 @@ class Assistant(
 
     val doors = Doors(returnTo)
     val swarm = SwarmController(
-        ChatStore(folder, sealed::file), sealed.file("keys"), scope, now = now, usualName = "My server",
+        ChatStore(folder, sealed::file, hidesNames = true), sealed.file("keys"), scope, now = now, usualName = "My server",
         tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom, passwords = passwords, leads = true,
         helper = { helper }, owner = userId, browses = true, catchesUp = true,
     )

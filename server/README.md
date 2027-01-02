@@ -36,6 +36,8 @@ Until an app or a browser of theirs has signed in once, the key is made from `SW
 
 While an assistant is locked it says so in the chat if that lasts more than five minutes, holds on to what they write (up to 50 messages, still encrypted, in memory), and their tasks wait. Losing every signed-in app, the account's recovery key, the browsers and the code loses what it kept.
 
+Files are also stored under names that don't say which files they are, and what the browser on Honeycomb keeps is encrypted with a key that's in here with the rest. What can still be read on the disk is people's Matrix names, how many chats and files they have, how big those are and when they changed.
+
 All of this is symmetric encryption with 256-bit keys, which a quantum computer doesn't break. Nothing here protects from someone who has full control of the server while an assistant is unlocked, or who changes the page.
 
 The page asks for a Matrix sign-in, or takes a one-time link from the chat or from Honeycomb.

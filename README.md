@@ -112,9 +112,9 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   check sources against each other and write a report with links.
 - **Code** in Python, JavaScript, PowerShell or shell (with Terraform) runs in a sandbox on your Honeycomb,
   from your phone too. It can use files in the chat, and charts and files it
-  makes land in the chat. Code and those files go to that server unencrypted and
-  are deleted after the run, or two hours after the last one when it keeps a
-  folder for the chat. A switch in Settings turns this and search off.
+  makes land in the chat. Your server sees the code and those files, in memory. They're
+  gone after the run, or two hours after the last one when it keeps a folder for
+  the chat, which is encrypted. A switch in Settings turns this and search off.
   On Windows you can also turn on **Run code in Docker on this PC**, which needs
   Docker Desktop. That's the same sandbox, for when Honeycomb can't be reached or
   you don't have one, and your linked devices use it too while Swarm is open there.
@@ -197,6 +197,8 @@ that work at that moment are offered:
 - **Your Honeycomb**, once its admin turns the browser on under **AI tools**. Everyone gets
   a separate one that starts when it's needed. Swarm never picks this by itself:
   your sign-ins are kept there, where whoever runs the server could get at them.
+  What it keeps, like sign-ins, is encrypted there with a key that only your own
+  Swarm on that server has. Without one, it goes when Honeycomb restarts.
 
 **Watch** beside the last step in a chat shows the browser as it happens, on your
 phone or PC. **Step in** makes the model wait while you use it, and **Stop the AI**

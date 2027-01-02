@@ -229,7 +229,7 @@ class Resident(val userId: String, private val dir: File, private val config: Co
     private fun copy(from: Sealed, to: Sealed, fresh: File) {
         fresh.deleteRecursively()
         check(fresh.mkdirs()) { "Couldn't make ${fresh.path}." }
-        ChatStore.copy(dir, fresh, from::file, to::file)
+        ChatStore.copy(dir, fresh, from::file, to::file, hidesNames = true)
         dir.listFiles().orEmpty().filter { it.name != DOOR && !it.name.endsWith(".tmp") }.forEach { file ->
             val there = File(fresh, file.name)
             // The chats are there already, and have new keys.
