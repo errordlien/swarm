@@ -32,6 +32,3 @@ jobs:
         env:
           SWARM_PROTON_PASS: 1
         run: ./gradlew -p desktop :core:test --tests '*ProtonPassRealTest'
-      - name: What it said
-        if: always()
-        run: cat core/build/test-results/test/*ProtonPassRealTest.xml desktop/core/build/test-results/test/*ProtonPassRealTest.xml 2>/dev/null || true

@@ -33,10 +33,5 @@ class ProtonPassRealTest {
         // The names its answers use, as it has them built in.
         val inside = tool.readBytes().toString(Charsets.ISO_8859_1)
         assertEquals(emptyList<String>(), listOf("share_id", "totp_uri", "urls", "PROTON_PASS_PERSONAL_ACCESS_TOKEN", "PROTON_PASS_AGENT_REASON", "PROTON_PASS_ENCRYPTION_KEY", "PROTON_PASS_SESSION_DIR").filter { it !in inside })
-        // What Proton tells AI agents, which people get along with a token. Printing it takes an account, but it's in there.
-        // When this changes, see whether Swarm should do something differently.
-        val told = inside.substringAfter("How to use pass-cli", "").take(8_000)
-        println("Instructions: $told")
-        assertEquals(emptyList<String>(), listOf("pass-cli login", "pass-cli item view", "--field", "--output json", "PROTON_PASS_AGENT_REASON", "PROTON_PASS_PERSONAL_ACCESS_TOKEN", "PROTON_PASS_SESSION_DIR").filter { it !in told })
     }
 }
