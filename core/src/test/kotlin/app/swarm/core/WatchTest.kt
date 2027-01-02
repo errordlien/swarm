@@ -97,6 +97,43 @@ class WatchTest {
         server.close()
     }
 
+    @Test fun `a thread comes back when the person asked to be reminded`() = runBlocking {
+        val project = Project(name = "Garden")
+        swarm.saveProject(project)
+        swarm.openCoordinator(project.id)
+        script["Go"] = { uses("start_thread", "{\"title\":\"Beds\",\"task\":\"Measure\"}") }
+        swarm.send("Go")
+        until { s -> s.threads(project.id).size == 1 && !s.working && s.settings.awaited.isEmpty() }
+        val id = swarm.state.value.threads(project.id).single().id
+        fun thread() = swarm.state.value.chats.getValue(id)
+        fun stage() = swarm.state.value.stage(thread(), now())
+        // What the coordinator answers is news too, and can come any time.
+        fun told() = news.count { it.title == "Beds" }
+        swarm.archive(id, true)
+        val day = 24 * 3_600_000L
+        swarm.remind(id, now() + 10 * day)
+        assertEquals(Stage.ARCHIVE, stage())
+        assertEquals(thread().remindAt, swarm.nextWatch.first())
+        // An older Swarm leaves it out, which changes nothing.
+        assertEquals(thread().remindAt, ChatSync.join(thread(), thread().copy(remindAt = 0, remindSetAt = 0, changedAt = thread().changed + 1)).remindAt)
+        clock += 9 * day
+        swarm.runDue()
+        assertEquals(0, told())
+        clock += day + 60_000
+        swarm.runDue()
+        withTimeout(5_000) { while (told() == 0) delay(20) }
+        assertEquals(Stage.IDLE, stage())
+        // Only once.
+        swarm.runDue()
+        delay(100)
+        assertEquals(1, told())
+        // Saying something in it is coming back to it.
+        swarm.open(id)
+        swarm.send("Carry on")
+        until { !it.working }
+        assertTrue(!thread().reminds(now()))
+    }
+
     @Test fun `there's a main channel, and it isn't a project`() = runBlocking {
         assertEquals("Main", main().name)
         swarm.openChannel(main().id)

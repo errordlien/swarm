@@ -234,7 +234,13 @@ data class Conversation(
     /** A thread that runs on whatever its project has for threads. Its [model] then only says what that last was. */
     val follows: Boolean = false,
     val followsAt: Long = 0,
+    /** When the person wants to come back to this, or 0. See [reminds]. */
+    val remindAt: Long = 0,
+    val remindSetAt: Long = 0,
 ) {
+    /** Whether it's time to come back to this. Whatever happened in it since counts as that. */
+    fun reminds(now: Long) = remindAt in updatedAt + 1..now
+
     /** The one device this may run on, or [HERE], or null if any will do. */
     val tied: String? get() = runsOn ?: folder?.let { model?.device ?: HERE }
 
@@ -310,7 +316,17 @@ data class Project(
     val guides: List<Guide> = emptyList(),
     /** The models set for it, by what they're for, like [WATCHES]. */
     val picks: Map<String, ModelPick> = emptyMap(),
+    /** What it's for, in a line. */
+    val goal: String = "",
+    val goalAt: Long = 0,
+    /** Where its code is, one to a line. Use [repositories]. */
+    val repos: String = "",
+    val reposAt: Long = 0,
+    /** Whether its chats get what Swarm remembers about the person, and may add to that. */
+    val memory: Boolean = true,
+    val memoryAt: Long = 0,
 ) {
+    val repositories: List<String> get() = repos.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     val watching: List<Watch> get() = if (deleted) emptyList() else watches.filter { !it.gone }
     /** Changes one watch, if it's still here. */
     fun watch(id: String, edit: (Watch) -> Watch) = copy(watches = watches.map { if (it.id == id && !it.gone) edit(it) else it })
@@ -350,6 +366,12 @@ data class Project(
             colorAt = if (after.color != before?.color.orEmpty()) later(colorAt) else colorAt,
             group = if (after.group != before?.group) after.group.trim().take(MAX_GROUP) else group,
             groupAt = if (after.group != before?.group.orEmpty()) later(groupAt) else groupAt,
+            goal = if (after.goal != before?.goal.orEmpty()) after.goal.trim().take(MAX_GOAL) else goal,
+            goalAt = if (after.goal != before?.goal.orEmpty()) later(goalAt) else goalAt,
+            repos = if (after.repos != before?.repos.orEmpty()) after.repos.trim().take(MAX_REPOS) else repos,
+            reposAt = if (after.repos != before?.repos.orEmpty()) later(reposAt) else reposAt,
+            memory = if (after.memory != (before?.memory ?: true)) after.memory else memory,
+            memoryAt = if (after.memory != (before?.memory ?: true)) later(memoryAt) else memoryAt,
         )
     }
 
@@ -363,6 +385,9 @@ data class Project(
         val (iconAt, icon) = pick(iconAt to icon, other.iconAt to other.icon)
         val (colorAt, color) = pick(colorAt to color, other.colorAt to other.color)
         val (groupAt, group) = pick(groupAt to group, other.groupAt to other.group)
+        val (goalAt, goal) = pick(goalAt to goal, other.goalAt to other.goal)
+        val (reposAt, repos) = pick(reposAt to repos, other.reposAt to other.repos)
+        val (memoryAt, memory) = maxOf(memoryAt to memory, other.memoryAt to other.memory, compareBy({ it.first }, { it.second }))
         val files = (files + other.files).sortedWith(compareBy({ it.name }, { it.id }, { it.mime })).distinctBy { it.id }.filter { file ->
             val here = filesAt[file.id] ?: 0
             val there = other.filesAt[file.id] ?: 0
@@ -373,11 +398,14 @@ data class Project(
         val folders = (folders + other.folders).groupBy { it.id }.toSortedMap().values.map { copies -> copies.maxWith(compareBy({ it.at }, { it.toString() })) }
         val watches = (watches + other.watches).groupBy { it.id }.toSortedMap().values.map { it.reduce(Watch::join) }
         return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs), guides = joinGuides(guides, other.guides),
-            picks = (picks.keys + other.picks.keys).sorted().associateWith { (picks[it] ?: ModelPick()).join(other.picks[it] ?: ModelPick()) })
+            picks = (picks.keys + other.picks.keys).sorted().associateWith { (picks[it] ?: ModelPick()).join(other.picks[it] ?: ModelPick()) },
+            goal = goal, goalAt = goalAt, repos = repos, reposAt = reposAt, memory = memory, memoryAt = memoryAt)
     }
 
     companion object {
         const val MAX_GROUP = 40
+        const val MAX_GOAL = 200
+        const val MAX_REPOS = 4_000
         /** In [picks]: what its coordinator runs on, rather than what was last picked in that chat. */
         const val COORDINATOR = "coordinator"
         /** In [picks]: what its threads run on, unless one has its own. */
@@ -514,6 +542,8 @@ data class Settings(
     val learnSpentOn: String = "",
     /** What was said before this is left alone, as memory was off. [Long.MAX_VALUE] while it still is. */
     val learnFrom: Long = 0,
+    /** Up to when the person was told of threads to come back to, here. */
+    val remindedTo: Long = 0,
     /** Folders on this computer the person has picked here. A synced chat can name others, but the AI may not work there. */
     val pickedFolders: Set<String>? = null,
     /** How this device reaches the linked folders it holds, by [ProjectFolder.id]. */

@@ -468,7 +468,7 @@ private fun StageRow(stage: Stage, threads: List<Conversation>, open: Boolean, i
 private fun ThreadRow(thread: Conversation, selected: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, inset: Dp, onClick: () -> Unit) {
     val stage = state.stage(thread)
     ChatRow(
-        thread, selected, null, state.synced, emptyList(), swarm, platform, inset = inset, mark = { ThreadMark(state.threadState(thread)) },
+        thread, selected, thread.reminder(), state.synced, emptyList(), swarm, platform, inset = inset, reminds = true, mark = { ThreadMark(state.threadState(thread)) },
         file = if (stage == Stage.ACTIVE) null else (if (stage == Stage.ARCHIVE) "Move to Idle" else "Archive") to { swarm.archive(thread.id, stage == Stage.IDLE) }, onClick = onClick,
     )
 }
@@ -494,7 +494,8 @@ private fun PlaceRow(title: String, selected: Boolean, onClick: () -> Unit, insi
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, within: Project? = null, inset: Dp = 0.dp, mark: (@Composable () -> Unit)? = null, file: Pair<String, () -> Unit>? = null, onClick: () -> Unit) {
+internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, synced: Boolean, projects: List<Project>, swarm: SwarmController, platform: Platform, within: Project? = null, inset: Dp = 0.dp, mark: (@Composable () -> Unit)? = null, file: Pair<String, () -> Unit>? = null, reminds: Boolean = false, onClick: () -> Unit) {
+    var reminding by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -520,11 +521,14 @@ internal fun ChatRow(chat: Conversation, selected: Boolean, snippet: String?, sy
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Rename") }, { menu = false; renaming = true })
                 if (file != null) DropdownMenuItem({ Text(file.first) }, { menu = false; file.second() })
+                if (reminds) DropdownMenuItem({ Text("Remind me") }, { menu = false; reminding = true })
+                if (reminds && chat.remindAt > 0) DropdownMenuItem({ Text("Clear the reminder") }, { menu = false; swarm.remind(chat.id, null) })
                 if (projects.isNotEmpty()) DropdownMenuItem({ Text("Move to a project") }, { menu = false; moving = true })
                 DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = true })
             }
         }
     }
+    if (reminding) RemindDialog(chat, swarm) { reminding = false }
     if (moving) MoveDialog(chat, projects, swarm) { moving = false }
     if (renaming) {
         var title by remember { mutableStateOf(chat.title) }

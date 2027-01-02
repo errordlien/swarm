@@ -428,7 +428,7 @@ class ScreensTest {
     }
 
     @Test fun `draws projects`() {
-        val garden = Project(id = "garden", name = "Garden", icon = "🌱", color = "green", group = "Personal")
+        val garden = Project(id = "garden", name = "Garden", icon = "🌱", color = "green", group = "Personal", goal = "Vegetables all year, with little work", repos = "someone/garden-pump")
         val projects = listOf(
             garden, Project(id = "ideas", name = "Ideas", icon = "idea"), Project(id = "energy", name = "Home energy", icon = "home", color = "teal", group = "Personal"),
             Project(id = "rollout", name = "Windows rollout", icon = "server", color = "blue", group = "Work"), Project(id = "hiring", name = "Hiring", icon = "people", color = "purple", group = "Work"),
@@ -445,7 +445,7 @@ class ScreensTest {
         draw("project-new-wide", 1000, 760, dark = false, open = null) { Box(Modifier.fillMaxSize()) { NewProject(state, swarm, {}) {} } }
         draw("project-list-wide", 1000, 760, dark = true, open = null) { ProjectList(state, swarm, null) {} }
         draw("project-list-phone", 400, 860, dark = false, open = null) { ProjectList(state, swarm, {}) {} }
-        draw("project-settings-phone", 400, 1500, dark = true, open = null) { ProjectScreen(garden, state, swarm, DesktopPlatform(), mutableMapOf(), 2, {}, {}) {} }
+        draw("project-settings-phone", 400, 1900, dark = true, open = null) { ProjectScreen(garden, state, swarm, DesktopPlatform(), mutableMapOf(), 2, {}, {}) {} }
         draw("project-settings-wide", 1000, 1200, dark = false, open = null) { ProjectScreen(garden, state, swarm, DesktopPlatform(), mutableMapOf(), 2, {}, {}) {} }
         draw("project-icons", 400, 560, dark = false, open = null) { IconPicker(garden) {} }
         scope.cancel()
@@ -466,7 +466,7 @@ class ScreensTest {
             Message("c-team", "b", Role.USER, "Thread \"Measure the beds\" (thread-000000000001) finished\n\nThree beds, 3.2 by 1.1 metres each.", createdAt = 4),
             reply("d", "c-team", "The beds are measured: three, each **3.2 by 1.1 m**. You'll need about 3.2 cubic metres of soil."),
         ), "d", model, projectId = project.id))
-        fun thread(n: Int, title: String, vararg messages: Message) = store.saveChat(Conversation("thread-00000000000$n", title, n.toLong(), 5, messages.toList(), messages.lastOrNull()?.id, model, projectId = project.id))
+        fun thread(n: Int, title: String, vararg messages: Message) = store.saveChat(Conversation("thread-00000000000$n", title, n.toLong(), 5, messages.toList(), messages.lastOrNull()?.id, model, projectId = project.id, remindAt = if (n == 3) System.currentTimeMillis() + 3 * 86_400_000L else 0))
         thread(1, "Measure the beds", Message("t1-team", null, Role.USER, "Work out the size of each bed from the photos, and report the measurements.", createdAt = 1), reply("t2", "t1-team", "Three beds, 3.2 by 1.1 metres each."))
         thread(2, "Test the soil", Message("s1-team", null, Role.USER, "Test it", createdAt = 1), reply("s2", "s1-team", "", state = MessageState.FAILED).copy(notice = "The provider didn't answer."))
         thread(3, "Find a supplier")

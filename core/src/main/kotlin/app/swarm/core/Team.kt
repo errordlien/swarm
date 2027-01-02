@@ -59,9 +59,11 @@ fun SwarmState.stage(thread: Conversation, now: Long = System.currentTimeMillis(
     val state = threadState(thread)
     return when {
         state == ThreadState.WORKING || state == ThreadState.NEEDS_YOU || state == ThreadState.QUEUED -> Stage.ACTIVE
+        thread.reminds(now) -> Stage.IDLE
         thread.archived && thread.archivedAt >= thread.updatedAt -> Stage.ARCHIVE
         // One that failed or was stopped isn't complete, however long ago that was.
-        state == ThreadState.DONE && now - maxOf(thread.updatedAt, thread.archivedAt) > QUIET_MS -> Stage.ARCHIVE
+        // Nor is one they mean to come back to.
+        state == ThreadState.DONE && thread.remindAt < now && now - maxOf(thread.updatedAt, thread.archivedAt) > QUIET_MS -> Stage.ARCHIVE
         else -> Stage.IDLE
     }
 }

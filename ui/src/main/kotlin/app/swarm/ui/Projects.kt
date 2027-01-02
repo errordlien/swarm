@@ -58,14 +58,21 @@ fun NewProject(state: SwarmState, swarm: SwarmController, onMade: (String) -> Un
     Popup("New project", onClose, "Create project", project.name.isNotBlank(), { swarm.saveProject(project); onClose(); onMade(project.id) }, stray = project.name.isBlank() && project.instructions.isBlank()) {
         NameRow(project, project.name, { project = project.copy(name = it) }) { styling = !styling }
         if (styling) IconPicker(project) { changed -> project = project.copy(icon = changed.icon, color = changed.color) }
+        GoalField(project.goal) { project = project.copy(goal = it) }
         OutlinedTextField(
             project.instructions, { project = project.copy(instructions = it) }, Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 220.dp), shape = RoundedCornerShape(14.dp),
-            label = { Text("What's it for?") }, placeholder = { Text("What the AI should know or do in every chat here") },
+            label = { Text("Instructions") }, placeholder = { Text("What the AI should know or do in every chat here") },
         )
         GroupPicker(project.group, state) { project = project.copy(group = it) }
         Text("You can add files, folders and models for its threads once it's made.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+@Composable
+internal fun GoalField(goal: String, onGoal: (String) -> Unit) = OutlinedTextField(
+    goal, { onGoal(it.replace('\n', ' ').take(Project.MAX_GOAL)) }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(14.dp),
+    label = { Text("What's it for?") }, placeholder = { Text("The goal, in a line") },
+)
 
 /** A project's picture, to press and change, beside its name. */
 @Composable

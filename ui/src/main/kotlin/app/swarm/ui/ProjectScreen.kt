@@ -195,7 +195,7 @@ fun ProjectScreen(project: Project, state: SwarmState, swarm: SwarmController, p
                     Box(Modifier.padding(start = 4.dp)) { ProjectIcon(project, 42.dp) }
                     Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                         Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall)
-                        if (project.group.isNotBlank()) Text(project.group, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        project.goal.ifBlank { project.group }.ifBlank { null }?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
                 Row(Modifier.padding(start = side - 10.dp, top = 8.dp)) {
@@ -268,7 +268,7 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
                         Panel {
                             some.take(if (all) some.size else 6).forEachIndexed { i, it ->
                                 if (i > 0) Line()
-                                OpenRow(it.title, it.lastWords() ?: state.threadState(it).words, { open(it.id) }, start = { ThreadMark(state.threadState(it)) }) { Text(ago(it.updatedAt), style = MaterialTheme.typography.bodySmall, color = quiet) }
+                                OpenRow(it.title, it.lastWords() ?: state.threadState(it).words, { open(it.id) }, start = { ThreadMark(state.threadState(it)) }) { Text(it.reminder() ?: ago(it.updatedAt), style = MaterialTheme.typography.bodySmall, color = quiet) }
                             }
                             if (!all && some.size > 6) TextButton({ all = true }, Modifier.padding(horizontal = 4.dp)) { Text("Show all ${some.size}") }
                         }
@@ -390,9 +390,12 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     var name by typed(project.name) { new -> if (new.isNotBlank()) swarm.change(project.id) { it.copy(name = new.trim()) } }
     var instructions by typed(project.instructions) { new -> swarm.change(project.id) { it.copy(instructions = new) } }
+    var goal by typed(project.goal) { new -> swarm.change(project.id) { it.copy(goal = new.trim()) } }
+    var repos by typed(project.repos) { new -> swarm.change(project.id) { it.copy(repos = new.trim()) } }
     var group by typed(project.group) { new -> swarm.change(project.id) { it.copy(group = new.trim()) } }
     NameRow(project, name, { name = it }) { styling = !styling }
     if (styling) IconPicker(project) { changed -> swarm.change(project.id) { it.copy(icon = changed.icon, color = changed.color) } }
+    GoalField(goal) { goal = it }
     Section("Instructions")
     OutlinedTextField(
         instructions, { instructions = it }, Modifier.fillMaxWidth().heightIn(min = 150.dp, max = 360.dp), shape = RoundedCornerShape(16.dp),
@@ -401,6 +404,13 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     Section("Instruction files")
     Text("The ones from Settings count here too. Change one to give this project its own version, turn one off, or add files only this project needs.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     GuidesSection(project, state, swarm, platform)
+    Section("Repositories")
+    OutlinedTextField(
+        repos, { repos = it }, Modifier.fillMaxWidth().heightIn(min = 90.dp, max = 220.dp), shape = RoundedCornerShape(16.dp),
+        placeholder = { Text("owner/name, one to a line") }, supportingText = { Text("Where this project's code is, so you needn't say each time. Connect GitHub under Tools for the AI to work in them.") },
+    )
+    Section("Memory")
+    Panel { SwitchRow("Use memory in this project", project.memory, if (state.settings.memory) "Chats here know what Swarm remembers about you, and can add to it." else "Memory is off in Settings, so this makes no difference now.") { on -> swarm.change(project.id) { it.copy(memory = on) } } }
     Section("Models")
     Text("A thread can also be given a model of its own, in its chat.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     TeamModels(project, state, swarm)
