@@ -254,6 +254,27 @@ class TeamTest {
         assertTrue(ChatSync.join(now, now.copy(follows = false, followsAt = 0, changedAt = now.changed + 1)).follows)
     }
 
+    @Test fun `chats are told the goal and repositories, and memory can be off in one project`() = runBlocking {
+        swarm.saveNote("Lives in Cairns")
+        val before = swarm.state.value.project(project.id)!!
+        swarm.saveProject(before.copy(goal = "Food all year", repos = "me/beds\n\n me/pump "), before)
+        swarm.send("Hello")
+        quiet()
+        val first = asked.last { "Hello" in it }
+        assertTrue(listOf("Food all year", "- me/beds\\n- me/pump", "Lives in Cairns", "remember").all { it in first })
+        val now = swarm.state.value.project(project.id)!!
+        swarm.saveProject(now.copy(memory = false), now)
+        swarm.send("And now")
+        quiet()
+        val second = asked.last { "And now" in it }
+        assertTrue("Cairns" !in second && "\"remember\"" !in second && "Food all year" in second)
+        // Changes on two devices both stay, and an older Swarm that knows nothing of these undoes none.
+        val here = swarm.state.value.project(project.id)!!
+        val older = here.copy(name = "Yard", namedAt = here.namedAt + 1, goal = "", goalAt = 0, repos = "", reposAt = 0, memory = true, memoryAt = 0)
+        assertEquals(here.join(older), older.join(here))
+        assertEquals(listOf("Yard", "Food all year", here.repos, false), here.join(older).run { listOf(name, goal, repos, memory) })
+    }
+
     @Test fun `adding a model to pick from leaves the usual one for threads alone`() {
         fun usual() = swarm.state.value.run { threadDefault(project(this@TeamTest.project.id)!!) }?.model
         swarm.setThreadModels(project.id, listOf(ModelRef(provider.value.id, "quick")))

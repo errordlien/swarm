@@ -98,6 +98,16 @@ class CatchUpTest {
         assertEquals(0, server.requestCount)
         swarm.close()
 
+        // The same for one project, also for what was said before memory came back on there.
+        store.saveSettings(settings().copy(projects = listOf(Project("off", "Off", memory = false, memoryAt = 1), Project("back", "Back", memoryAt = start + 3_600_000))))
+        store.saveChat(chat("private", start, "Something said while memory was off", "OK").copy(projectId = "off"))
+        store.saveChat(chat("earlier", start, "Something said before it was back on", "OK").copy(projectId = "back"))
+        val apart = create()
+        apart.until { it.loaded }
+        delay(400)
+        assertEquals(0, server.requestCount)
+        apart.close()
+
         store.saveSettings(settings().copy(learn = false))
         val off = create()
         off.until { it.loaded }

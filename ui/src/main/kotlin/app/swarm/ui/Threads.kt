@@ -26,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +51,10 @@ import app.swarm.core.ThreadState
 import app.swarm.core.nameOf
 import app.swarm.core.stage
 import app.swarm.core.usable
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 internal val ThreadState.words: String
     get() = when (this) {
@@ -213,3 +218,28 @@ fun ThreadModels(projectId: String, state: SwarmState, swarm: SwarmController) {
     }
     if (picking) ModelPicker(state, swarm, null, { swarm.setThreadModels(projectId, models + it) }) { picking = false }
 }
+
+/** When the person wants to come back to this thread, if that's still to come or it's time now. */
+internal fun Conversation.reminder(now: Long = System.currentTimeMillis()): String? = when {
+    reminds(now) -> "Time to come back to this"
+    remindAt > now -> "Reminder " + DateTimeFormatter.ofPattern("EEE d MMM").format(Instant.ofEpochMilli(remindAt).atZone(ZoneId.systemDefault()))
+    else -> null
+}
+
+/** Nine in the morning, so many [days] from now. */
+private fun morning(days: Int) = ZonedDateTime.now().plusDays(days.toLong()).toLocalDate().atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+@Composable
+internal fun RemindDialog(thread: Conversation, swarm: SwarmController, onClose: () -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    title = { Text("Remind me about this") },
+    text = {
+        Column {
+            Text("You get a notification at 9 in the morning. Nothing in the thread changes until then.", style = MaterialTheme.typography.bodyMedium)
+            listOf("Tomorrow" to 1, "In 3 days" to 3, "In a week" to 7, "In 2 weeks" to 14, "In 30 days" to 30).forEach { (name, days) ->
+                TextButton({ swarm.remind(thread.id, morning(days)); onClose() }, Modifier.fillMaxWidth()) { Text(name, Modifier.fillMaxWidth()) }
+            }
+        }
+    },
+    confirmButton = { TextButton(onClose) { Text("Cancel") } },
+)

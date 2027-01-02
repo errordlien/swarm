@@ -144,6 +144,8 @@ data class SwarmState(
     val picked: ModelRef? get() = target?.let(::pickedFor) ?: draftModel ?: host?.let(::coordinatorModel) ?: settings.model
     /** The one device this chat may run on, or [HERE], or null if any will do. */
     val tied: String? get() = target.let { chat -> if (chat != null) chat.tied else draftRunsOn ?: draftFolder?.let { picked?.device ?: HERE } }
+    /** Whether chats in [project], or outside any, use what's remembered. */
+    internal fun remembers(project: Project?) = settings.memory && project?.memory != false
     /** What the next reply comes from, and where. */
     val model: ModelRef? get() = usable(picked, tied)
     /** Why that wouldn't work now, if there's a reason to think so. */
@@ -412,6 +414,9 @@ class SwarmController(
     /** Files a thread away, or takes it back out. Saying something in it takes it out as well. */
     fun archive(id: String, on: Boolean) = change(id) { it.filed(on) }
 
+    /** Brings a thread back to the person's notice at [at], or with null, doesn't any more. */
+    fun remind(id: String, at: Long?) = change(id) { it.copy(remindAt = at ?: 0, remindSetAt = maxOf(now(), it.remindSetAt + 1)) }
+
     private fun Conversation.filed(on: Boolean) = copy(archived = on, archivedAt = maxOf(now(), updatedAt, archivedAt + 1))
 
     fun moveChat(id: String, projectId: String?) = change(id) { it.copy(projectId = projectId, projectAt = maxOf(now(), it.projectAt + 1)) }
@@ -568,7 +573,7 @@ class SwarmController(
 
     /** What the model is told ahead of a chat [about] this. */
     private suspend fun instructions(general: String, project: Project?, about: String): String {
-        val remembered = state.value.settings.takeIf { it.memory }?.let { state.value.notes.forModel(about) }.orEmpty()
+        val remembered = state.value.takeIf { it.remembers(project) }?.let { state.value.notes.forModel(about) }.orEmpty()
         val (guides, own) = state.value.guides(project).forModel(project != null)
         if (project == null) return listOf(guides, general.trim(), ARTIFACT_HINT, remembered).filter { it.isNotEmpty() }.joinToString("\n\n")
         return withContext(Dispatchers.IO) {
@@ -578,8 +583,10 @@ class SwarmController(
                 add(ARTIFACT_HINT)
                 add(remembered)
                 add("This chat is part of the person's project \"${project.name}\".")
+                if (project.goal.isNotBlank()) add("What it's for: ${project.goal}")
                 add(own)
                 add(project.instructions)
+                project.repositories.ifEmpty { null }?.let { add("The project's code repositories. When the person means code and doesn't say where, it's here:\n" + it.joinToString("\n") { repo -> "- $repo" }) }
                 project.files.forEach { file ->
                     if (!store.hasFile(file.id)) throw ChatException("The project's file \"${file.name}\" hasn't reached this device yet. Open Swarm on the device you added it on.")
                     val text = if (file.kind == AttachmentKind.FILE) documents.read(file).text else store.readFile(file.id)?.decodeToString().orEmpty()
@@ -1197,7 +1204,7 @@ class SwarmController(
         val away = started.folder?.takeIf { leads }?.let { path -> (started.tied?.takeIf { it != HERE } ?: model.device)?.let { it to path } }
         val mounts = folders.mounts(linked).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
             far = borrowed?.second, lent = if (leads) { have -> links.lent(mounts, turn?.alone != null, have) } else null)
         start(started.id, reply) {
             val (history, team) = past()
@@ -1223,7 +1230,7 @@ class SwarmController(
             // It was ended already, and this was still on its way.
             if (message.state == MessageState.STREAMING && before.state != MessageState.STREAMING) return@update s
             // Each change once, so a note the person deletes meanwhile stays deleted.
-            val changes = if (s.settings.memory) message.noteChanges().drop(before.noteChanges().size) else emptyList()
+            val changes = if (s.remembers(s.project(s.chats[chatId]?.projectId))) message.noteChanges().drop(before.noteChanges().size) else emptyList()
             noted = changes.isNotEmpty()
             wrote = before.docCalls().size
             var next = s.copy(chats = s.chats + (chatId to chat.replace(message)), settings = if (noted) s.settings.noting(changes) else s.settings)
@@ -1501,8 +1508,8 @@ class SwarmController(
     fun setQuietHours(hours: QuietHours?) { mutable.update { it.copy(settings = it.settings.copy(quietHours = hours)) }; saveSettings(); watches.tick() }
     fun setNotify(on: Boolean) { mutable.update { it.copy(settings = it.settings.copy(notify = on)) }; saveSettings() }
 
-    /** When a watch here is next due, for a device that has to be woken for it. */
-    val nextWatch: Flow<Long?> = combine(state, watches.name, scheduled) { s, _, ready -> if (ready) watches.next(s) to true else null to false }.filter { it.second }.map { it.first }.distinctUntilChanged()
+    /** When a watch or reminder here is next due, for a device that has to be woken for it. */
+    val nextWatch: Flow<Long?> = combine(state, watches.name, scheduled) { s, _, ready -> if (ready) listOfNotNull(watches.next(s), untold(s).minOfOrNull { it.remindAt }).minOrNull() to true else null to false }.filter { it.second }.map { it.first }.distinctUntilChanged()
 
     /** When a phone should wake Swarm: for that, or now and then to see if the server restarted and has to be let in. */
     val wakeAt: Flow<Long?> = combine(nextWatch, state.map { it.settings.homeDevice?.id }.distinctUntilChanged()) { at, home -> if (home != null) now() + VISIT else at }
@@ -1512,6 +1519,7 @@ class SwarmController(
         state.first { it.loaded }
         known()
         links.callIn()
+        remind()
         do {
             watches.tick()
             delay(500)
@@ -1539,9 +1547,26 @@ class SwarmController(
         watches.recover()
         scheduled.value = true
         while (!closing) {
+            remind()
             watches.tick()
             delay(WATCH_PACE_MS)
         }
+    }
+
+    /** Threads the person is still to be reminded of here. One from while Swarm was closed counts for a day. */
+    private fun untold(s: SwarmState) = s.chats.values.filter { it.remindAt > maxOf(s.settings.remindedTo, it.updatedAt, now() - REMIND_LATE_MS) && it.isThread }
+
+    /** Tells the person about threads they wanted to come back to by now. */
+    private fun remind() {
+        val s = state.value
+        val at = now()
+        val due = untold(s).filter { it.reminds(at) }.ifEmpty { return }
+        due.forEach { thread ->
+            val project = s.project(thread.projectId) ?: return@forEach
+            watchKeeper?.problem(project, thread.title, REMINDER) ?: tell(News.Kind.REPORT, thread.id, thread.title, "$REMINDER It's in ${project.name}.")
+        }
+        mutable.update { it.copy(settings = it.settings.copy(remindedTo = at)) }
+        saveSettings()
     }
 
     private fun tell(kind: News.Kind, chatId: String, title: String, text: String) {
@@ -1637,7 +1662,7 @@ class SwarmController(
 
     // Memory
 
-    private fun SwarmState.notesById() = if (settings.memory) notes.associate { it.id to it.text } else null
+    private fun SwarmState.notesById(chat: String) = if (remembers(project(chats[chat]?.projectId))) notes.associate { it.id to it.text } else null
 
     private fun Settings.noting(changes: List<NoteChange>) = copy(notes = changes.fold(notes) { notes, (id, text, core, from) ->
         val old = notes.firstOrNull { it.id == id }
@@ -1792,7 +1817,7 @@ class SwarmController(
                 mutable.update { s ->
                     // Counted even if it came to nothing. What it found is dropped if the person changed their mind meanwhile.
                     val spent = s.settings.copy(learnSpent = s.settings.learnedOn(read.day) + read.tokens, learnSpentOn = read.day)
-                    val chat = s.chats[chatId]?.takeIf { s.settings.memory && s.settings.learn && read.upTo != null } ?: return@update s.copy(settings = spent)
+                    val chat = s.chats[chatId]?.takeIf { s.remembers(s.project(it.projectId)) && s.settings.learn && read.upTo != null } ?: return@update s.copy(settings = spent)
                     val changes = read.found.changes(s.notes, chatId, read.upTo!!)
                     s.copy(settings = spent.noting(changes), chats = s.chats + (chatId to chat.copy(learnedAt = maxOf(chat.learnedAt, read.upTo))))
                 }
@@ -2890,7 +2915,7 @@ class SwarmController(
     /** An older Swarm would take a watch for a coordinator, so [team] stays out of that. */
     private fun handover(chat: Conversation, model: ModelRef, instructions: String, reply: Message, history: List<Message>, team: Team?, alone: Boolean = false): Ask.Run {
         fun there(ref: ModelRef?) = ref?.let { if (it.device == model.device) it.copy(device = null) else it.copy(device = it.device ?: "elsewhere") }
-        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team?.takeIf { !it.alone || it.behind == null }, state.value.project(chat.projectId)?.links.orEmpty())
+        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(chat.id), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team?.takeIf { !it.alone || it.behind == null }, state.value.project(chat.projectId)?.links.orEmpty())
     }
 
     /** Trying again won't help. */
@@ -3654,6 +3679,9 @@ class SwarmController(
         /** Runs of a watch to look back at. */
         private const val RUNS_KEPT = 10
         private const val NEWS_MS = 24 * 3_600_000L
+        /** How late a reminder may still come. */
+        private const val REMIND_LATE_MS = 24 * 3_600_000L
+        private const val REMINDER = "You asked to be reminded of this."
         private const val SYNC_PAUSE_MS = 500L
         private const val INVITE_MS = 10 * 60 * 1000L
         private const val VISIT = 30 * 60 * 1000L

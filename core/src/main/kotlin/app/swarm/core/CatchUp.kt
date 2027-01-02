@@ -50,14 +50,14 @@ internal class CatchUp(
         val left = s.settings.learnLimit - s.settings.learnedOn(day)
         if (left <= 0) return false
         // The newest first: they say the most about how things are now.
-        var (chat, unread) = s.chats.values.filter { it.updatedAt in it.learnedAt..at - QUIET_MS && at >= (later[it.id] ?: 0) }.sortedByDescending { it.updatedAt }
-            .firstNotNullOfOrNull { chat -> chat.unread(s.hasFiles(chat), s.settings.learnFrom)?.takeIf { s.runs(it.model) }?.let { chat to it } } ?: return false
+        var (chat, unread) = s.chats.values.filter { s.remembers(s.project(it.projectId)) && it.updatedAt in it.learnedAt..at - QUIET_MS && at >= (later[it.id] ?: 0) }.sortedByDescending { it.updatedAt }
+            .firstNotNullOfOrNull { chat -> chat.unread(s.hasFiles(chat), s.learnFrom(chat))?.takeIf { s.runs(it.model) }?.let { chat to it } } ?: return false
         val provider = s.settings.provider(unread.model.providerId)!!
         var question = question(unread, s.notes.fitting(unread.text, NOTES_SHOWN))
         // A model at home may not take that much, and the rest can come next time.
         val room = if (provider.home && tokensIn(question) > ROOM_FOR_ALL) rooms.of(provider, key(provider.id), unread.model.model)?.let { it - maxOf(ANSWER_TOKENS, it / 4) } else null
         if (room != null && tokensIn(question) > room) {
-            unread = chat.unread(s.hasFiles(chat), s.settings.learnFrom, room) ?: return false
+            unread = chat.unread(s.hasFiles(chat), s.learnFrom(chat), room) ?: return false
             question = question(unread, s.notes.fitting(unread.text, room * 3 / 4))
         }
         if (question.length / 4 + ANSWER_TOKENS > left) return false
@@ -205,3 +205,6 @@ internal fun Found.changes(notes: List<Note>, chatId: String, said: Long): List<
     return changes.filter { (id, text) -> older[id]?.let { it.text != text } == true }.map { (id, text) -> NoteChange(id, text, from = chatId) } +
         new.filter { it.first in fresh }.distinctBy { it.first }.take((MAX_NOTES - notes.size).coerceAtLeast(0)).map { (text, core) -> NoteChange(newId().take(8), text, core, chatId) }
 }
+
+/** What was said while memory was off, here or in the chat's project, stays unread. */
+private fun SwarmState.learnFrom(chat: Conversation) = maxOf(settings.learnFrom, project(chat.projectId)?.memoryAt ?: 0)
