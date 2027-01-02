@@ -335,7 +335,7 @@ internal fun saveTool(files: ChatFiles, folders: Spots, seen: MutableMap<String,
             // Before it's gone.
             withContext(Dispatchers.IO) { keep(MadeFile(name, mimeOf(short), there.bytes)) }
         }
-        seen[spot.id] = spot.mount.files.write(spot.path, bytes, now)
+        seen[spot.id] = spot.write(bytes, now)
         ToolResult(if (old == null) "Saved as ${spot.shown}." else "Replaced ${spot.shown}. The person can get the one before from the chat.", kept = listOfNotNull(old))
     } catch (e: ChatException) {
         ToolResult(e.message!!, failed = true)

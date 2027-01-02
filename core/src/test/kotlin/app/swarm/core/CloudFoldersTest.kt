@@ -58,6 +58,7 @@ class CloudFoldersTest {
                 "GET /me/drive/items/P!1/content" -> MockResponse(302, headersOf("Location", "${base()}/download"))
                 "GET /download" -> MockResponse(200, body = "hello")
                 "PUT /me/drive/items/P!1/content" -> if (request.headers["If-Match"] != "e-c1") json("{}", 412) else { assertEquals("bye", body); tag = "c2"; json(plan()) }
+                "DELETE /me/drive/items/P!1" -> { assertEquals("e-c2", request.headers["If-Match"]); MockResponse(204) }
                 "POST /me/drive/root:/Work/A%20b:/children" -> json("""{"id":"N"}""", 201)
                 "PUT /me/drive/root:/Work/A%20b/New/x.md:/content" -> json("""{"id":"X","cTag":"x1"}""", 201)
                 else -> json("""{"error":{"message":"nothing"}}""", 404)
@@ -73,6 +74,8 @@ class CloudFoldersTest {
         assertEquals("c2", files.write("plan.md", "bye".encodeToByteArray(), read.version))
         assertTrue(problem { files.write("plan.md", ByteArray(1), read.version) }.startsWith("ChangedException"))
         assertTrue(problem { files.write("plan.md", ByteArray(1), null) }.startsWith("ChangedException"))
+        assertTrue(problem { files.delete("plan.md", read.version) }.startsWith("ChangedException"))
+        files.delete("plan.md", "c2")
         assertEquals("x1", files.write("New/x.md", ByteArray(1), null))
         assertTrue(problem { files.read("gone.md", 100) }.contains("no file"))
         assertTrue(problem { files.read("plan.md", 3) }.contains("over"))
@@ -98,7 +101,7 @@ class CloudFoldersTest {
                 }
                 method == "GET" && path.endsWith("/export") -> MockResponse(200, body = "# Doc as ${request.url.queryParameter("mimeType")}")
                 method == "GET" -> MockResponse(200, body = drive.first { it.id == path.substringAfterLast('/') }.text)
-                method == "PATCH" -> drive.first { it.id == path.substringAfterLast('/') }.let { it.text = body; json(it.shown()) }
+                method == "PATCH" -> drive.first { it.id == path.substringAfterLast('/') }.let { if (path.startsWith("/upload")) it.text = body else { assertEquals("""{"trashed":true}""", body); drive -= it }; json(it.shown()) }
                 else -> {
                     val about = Json.parseToJsonElement(if (path.startsWith("/upload")) body.lines().first { it.startsWith("{") } else body) as JsonObject
                     val new = Item("n${drive.size}", about.text("name")!!, ((about["parents"] as JsonArray).first() as JsonPrimitive).content, about.text("mimeType") ?: "text/plain")
@@ -116,6 +119,8 @@ class CloudFoldersTest {
         assertEquals("bye", drive.first { it.id == "p" }.text)
         assertTrue(problem { here.write("plan.md", ByteArray(1), read.version) }.startsWith("ChangedException"))
         assertEquals(next, here.version("plan.md"))
+        here.delete("plan.md", next)
+        assertNull(here.version("plan.md"))
         val doc = here.read("Doc", 100)
         assertEquals("# Doc as text/markdown", doc.bytes.decodeToString())
         assertTrue(problem { here.write("Doc", ByteArray(1), doc.version) }.contains("not change"))
@@ -140,6 +145,7 @@ class CloudFoldersTest {
                     if (update != null && update != rev) json("""{"error_summary":"path/conflict/file/."}""", 409)
                     else if (update != null) { assertEquals("/Work/Plän.md", args.text("path")); rev = "r2"; json(plan()) } else json("""{"rev":"n1"}""")
                 }
+                "/2/files/delete_v2" -> { assertEquals("r2" to "/Work/Plän.md", args!!.text("parent_rev") to args.text("path")); json("{}") }
                 else -> json("{}", 404)
             }
         }
@@ -150,6 +156,7 @@ class CloudFoldersTest {
         assertEquals("r2", files.write("plän.md", ByteArray(1), read.version))
         assertTrue(problem { files.write("plän.md", ByteArray(1), read.version) }.startsWith("ChangedException"))
         assertEquals("n1", files.write("New/x.md", ByteArray(1), null))
+        files.delete("plän.md", "r2")
         assertTrue(problem { files.list("gone") }.contains("no folder"))
     }
 

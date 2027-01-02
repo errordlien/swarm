@@ -24,11 +24,16 @@ import app.swarm.core.BrowserViewState
 import app.swarm.core.CallState
 import app.swarm.core.ChatStore
 import app.swarm.core.CheckEmoji
+import app.swarm.core.CheckResult
 import app.swarm.core.Conversation
 import app.swarm.core.Device
 import app.swarm.core.DeviceCard
 import app.swarm.core.DeviceCheck
+import app.swarm.core.Draft
+import app.swarm.core.EditKind
+import app.swarm.core.EditState
 import app.swarm.core.FieldKind
+import app.swarm.core.FileEdit
 import app.swarm.core.FolderKind
 import app.swarm.core.FolderPlaces
 import app.swarm.core.Form
@@ -51,6 +56,9 @@ import app.swarm.core.Plan
 import app.swarm.core.Project
 import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
+import app.swarm.core.Pull
+import app.swarm.core.PullCheck
+import app.swarm.core.PullState
 import app.swarm.core.Repeat
 import app.swarm.core.Role
 import app.swarm.core.Screen
@@ -58,11 +66,10 @@ import app.swarm.core.SecretStore
 import app.swarm.core.ServerTool
 import app.swarm.core.Settings
 import app.swarm.core.Skill
+import app.swarm.core.StandingRule
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
-import app.swarm.core.Draft
-import app.swarm.core.StandingRule
 import app.swarm.core.Todo
 import app.swarm.core.ToolCall
 import app.swarm.core.ToolRules
@@ -77,17 +84,17 @@ import app.swarm.core.builtInSkills
 import app.swarm.core.coordinatorId
 import app.swarm.core.document
 import app.swarm.ui.ActivityScreen
-import app.swarm.ui.Platform
-import app.swarm.ui.Waking
 import app.swarm.ui.ArtifactPanel
 import app.swarm.ui.BrowserPage
 import app.swarm.ui.ChannelDialog
 import app.swarm.ui.ChannelList
 import app.swarm.ui.CloudFolderDialog
+import app.swarm.ui.CodePanel
 import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.DocEditor
 import app.swarm.ui.DocPopup
+import app.swarm.ui.Edits
 import app.swarm.ui.GuideEditor
 import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
@@ -100,10 +107,11 @@ import app.swarm.ui.NetworkFolderDialog
 import app.swarm.ui.NewProject
 import app.swarm.ui.NoteDialog
 import app.swarm.ui.OpenArtifact
+import app.swarm.ui.Platform
+import app.swarm.ui.ProgramDialog
 import app.swarm.ui.ProjectList
 import app.swarm.ui.ProjectScreen
 import app.swarm.ui.RepositoryDialog
-import app.swarm.ui.ProgramDialog
 import app.swarm.ui.SearchBox
 import app.swarm.ui.ServerDialog
 import app.swarm.ui.ServerPicker
@@ -114,6 +122,13 @@ import app.swarm.ui.SkillPicker
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmMark
 import app.swarm.ui.SwarmTheme
+import app.swarm.ui.ToolPermissions
+import app.swarm.ui.ToolView
+import app.swarm.ui.Uploaded
+import app.swarm.ui.UploadedText
+import app.swarm.ui.Waking
+import app.swarm.ui.WatchDialog
+import app.swarm.ui.WatchList
 import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
@@ -137,12 +152,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import app.swarm.ui.ToolPermissions
-import app.swarm.ui.ToolView
-import app.swarm.ui.Uploaded
-import app.swarm.ui.UploadedText
-import app.swarm.ui.WatchDialog
-import app.swarm.ui.WatchList
 
 /** Draws the real screens off screen, so a crash or a blank window fails the build. Pictures go in build/screens. */
 class ScreensTest {
@@ -730,6 +739,29 @@ class ScreensTest {
         draw("checklist-wide", 1180, 800, dark = true, open = "plan")
         draw("checklist-phone", 400, 800, dark = false, open = "plan")
         draw("plan-phone", 400, 500, dark = false, open = null) { ToolView(plan, DesktopPlatform()) { _, _ -> } }
+    }
+
+    @Test fun `draws what a reply changed, to undo`() {
+        fun edit(path: String, kind: EditKind, state: EditState = EditState.DONE, why: String? = null) = FileEdit("quotes", path, kind, state, why)
+        val first = Message("b", "a", Role.ASSISTANT, "GST is in the total now.", edits = listOf(edit("src/Quote.kt", EditKind.CHANGED, why = "It has changed since, so it was left alone."), edit("src/QuoteTest.kt", EditKind.MADE), edit("old/Tax.kt", EditKind.DELETED, EditState.UNDONE)), createdAt = 2)
+        val second = Message("d", "c", Role.ASSISTANT, "Done.", edits = listOf(edit("README.md", EditKind.CHANGED)), createdAt = 4)
+        val chat = Conversation("edits", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1), first, Message("c", "b", Role.USER, "And say so in the readme", createdAt = 3), second), "d")
+        ChatStore(folder.root).saveChat(chat)
+        draw("edits-wide", 1180, 700, dark = true, open = "edits")
+        draw("edits-phone", 400, 400, dark = false, open = null, before = { swarm = it }) { Edits(chat, first, swarm!!.state.value, swarm!!, shown = true) }
+    }
+
+    @Test fun `draws the pull requests a chat looks after`() {
+        fun check(name: String, result: CheckResult) = PullCheck(name, result, "https://github.com/acme/quotes/runs/1")
+        val failed = Pull("acme/quotes", 12, "Add GST to quotes", "swarm/gst", "main", head = "abc", files = 3, added = 41, removed = 7, trouble = "Swarm didn't push a fix for this. Its last reply says why.",
+            checks = listOf(check("build", CheckResult.PASSED), check("test (windows)", CheckResult.FAILED), check("lint", CheckResult.WAITING), check("deploy preview", CheckResult.SKIPPED)))
+        val ready = Pull("acme/site", 7, "Show prices with GST", "swarm/prices", "main", head = "abc", files = 1, added = 2, removed = 2, ready = true, merges = true, checks = (1..9).map { check("check $it", CheckResult.PASSED) })
+        val news = Message("x-github-team", "b", Role.USER, "quotes#12: Add GST to quotes\n\nThese checks failed on commit abc:\n- test (windows)", createdAt = 3)
+        val chat = Conversation("pulls", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1), Message("b", "a", Role.ASSISTANT, "The pull request is open.", createdAt = 2), news, Message("d", "x-github-team", Role.ASSISTANT, "Having a look.", createdAt = 4)), "d", pulls = listOf(failed, ready, ready.copy(number = 5, title = "Old one", state = PullState.MERGED, ready = false)))
+        ChatStore(folder.root).saveChat(chat)
+        draw("pulls-wide", 1180, 700, dark = true, open = "pulls")
+        draw("pulls-panel", 520, 1500, dark = false, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!, DesktopPlatform()) {} }
+        draw("pulls-phone", 400, 500, dark = false, open = "pulls")
     }
 
     @Test fun `draws changes to code`() {

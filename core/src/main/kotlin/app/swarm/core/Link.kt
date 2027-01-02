@@ -145,6 +145,8 @@ internal sealed interface Ask {
     @Serializable data class SignIns(val tokens: Map<String, Tokens>, val fresh: Boolean) : Ask
     /** Connects the person's password manager on the server, or with null disconnects it. [moving]: it was connected on a device before, so one that's there already stays. */
     @Serializable data class Vault(val token: String?, val moving: Boolean = false) : Ask
+    /** From the panel beside a chat, answered with a [Told.Panel]. */
+    @Serializable data class Panel(val chatId: String, val ask: PanelAsk) : Ask
     /** What's on the person's GitHub, answered with a [Told.Repositories]. The server has the token. */
     @Serializable data object Repositories : Ask
     /** Something the person does with a tool server by themselves, answered with a [Told.Service]. */
@@ -168,10 +170,10 @@ internal sealed interface Ask {
 
 /** [HALT] and [CARRY_ON] take a chat, [THREAD] a thread, [TEAM] a project, and [REFRESH] a tool server. */
 @Serializable
-internal enum class Act { HALT, THREAD, TEAM, CARRY_ON, REFRESH }
+internal enum class Act { HALT, THREAD, TEAM, CARRY_ON, REFRESH, UNDO }
 
 @Serializable
-internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
+internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH, DELETE }
 
 @Serializable
 internal sealed interface Told {
@@ -213,6 +215,7 @@ internal sealed interface Told {
     @Serializable data class Waiting(val mail: List<Mail>, val awaited: Map<String, String>) : Told
     @Serializable data class Settings(val sections: Map<String, JsonObject>) : Told
     @Serializable data class Taken(val ids: List<String>) : Told
+    @Serializable data class Panel(val answer: PanelAnswer) : Told
     @Serializable data class Repositories(val all: List<GitHubRepository>, /** Why there are none. */ val problem: String? = null) : Told
     @Serializable data class Service(val said: ServiceSaid) : Told
     /** The tools of each tool server that the server can use, and which it's signed in to. */

@@ -81,7 +81,8 @@ class ReposTest {
                 json("""{"sha":"${git("write-tree", index = index)}"}""")
             }
             rest.startsWith("git/commits/") -> json("""{"tree":{"sha":"${git("rev-parse", rest.removePrefix("git/commits/") + "^{tree}")}"}}""")
-            rest == "git/commits" -> json("""{"sha":"${git("commit-tree", body!!.text("tree")!!, "-p", (body.list("parents").single() as JsonPrimitive).content, "-m", body.text("message")!!)}"}""")
+            rest.startsWith("compare/") -> json("""{"merge_base_commit":{"sha":"${rest.removePrefix("compare/").split("...").let { (a, b) -> git("merge-base", a, b) }}"}}""")
+            rest == "git/commits" -> json("""{"sha":"${git("commit-tree", body!!.text("tree")!!, *body.list("parents").flatMap { listOf("-p", (it as JsonPrimitive).content) }.toTypedArray(), "-m", body.text("message")!!)}"}""")
             rest == "git/refs" -> { git("update-ref", body!!.text("ref")!!, body.text("sha")!!); json("{}") }
             rest.startsWith("git/refs/heads/") -> { assertEquals("false", body!!.text("force")); git("update-ref", "refs/heads/" + rest.removePrefix("git/refs/heads/"), body.text("sha")!!); json("{}") }
             rest == "pulls" && body != null -> { pulls += body; json("""{"number":7,"html_url":"https://github.com/o/r/pull/7"}""") }
@@ -132,6 +133,57 @@ class ReposTest {
     private fun kit(chat: String = "c1", box: (suspend (CodeJob) -> Ran)? = null, token: String? = "t", all: Checkouts = checkouts()): Kit {
         val repos = RepoTools(gitHub, token, mapOf("r" to all.open(chat, "o/r", token)))
         return Kit(fileTools(repos.mounts) + repos.tools(box, online = true))
+    }
+
+    @Test fun `brings in the main branch, and has clashes settled`() = runBlocking {
+        start()
+        val kit = kit()
+        kit.use("edit_file", args("path" to "r/src/a.txt", "old_text" to "two", "new_text" to "2"))
+        kit.use("edit_file", args("path" to "r/win.bat", "old_text" to "second", "new_text" to "2nd"))
+        kit.use("remove_repository_file", args("path" to "r/src/gone.txt"))
+        assertTrue(kit.use(UPDATE_BRANCH, args()).failed)
+        assertFalse(kit.use("push_changes", args("message" to "ours", "branch" to "b")).failed)
+        others("main", "src/a.txt" to "one\nTWO\nthree\n", "win.bat" to "zero\nfirst\nsecond\n", "src/theirs.txt" to "t\n", "pic.bin" to null)
+        val said = kit.use(UPDATE_BRANCH, args())
+        assertTrue(said.text, "src/a.txt: 1 place" in said.text && "win.bat" !in said.text)
+        assertTrue("<<<<<<< b\n2\n=======\nTWO\n>>>>>>> main" in kit.use("read_file", args("path" to "r/src/a.txt")).text)
+        assertTrue("Settle those first" in kit.use("push_changes", args("message" to "merge")).text)
+        kit.use("write_file", args("path" to "r/src/a.txt", "content" to "one\n2 TWO\nthree\n"))
+        val pushed = kit.use("push_changes", args("message" to "merge"))
+        assertFalse(pushed.text, pushed.failed)
+        // It follows both, so there's nothing left to clash.
+        assertEquals(git("rev-parse", "main"), git("merge-base", "main", "b"))
+        assertEquals(listOf("src/a.txt", "src/gone.txt", "win.bat"), git("diff", "--name-only", "main", "b").lines())
+        assertEquals("one\n2 TWO\nthree\n", onGitHub("b", "src/a.txt"))
+        assertEquals("zero\nfirst\n2nd\n", onGitHub("b", "win.bat"))
+        assertTrue("already has everything" in kit.use(UPDATE_BRANCH, args()).text)
+        kit.use("write_file", args("path" to "r/more.txt", "content" to "x\n"))
+        assertFalse(kit.use("push_changes", args("message" to "more")).failed)
+        assertEquals("x\n", onGitHub("b", "more.txt"))
+    }
+
+    @Test fun `undoes changes to a copy, pushed or not`() = runBlocking {
+        start()
+        val store = ChatStore(temp.newFolder())
+        val log = UndoLog(store); val all = checkouts()
+        fun kit(message: String) = Recorder(log, "c1", message).let { it to Kit(RepoTools(gitHub, "t", mapOf("r" to all.open("c1", "o/r", "t", it))).run { fileTools(mounts) + tools(box(), online = true) }) }
+        val (one, first) = kit("m1")
+        assertFalse(first.use("edit_file", args("path" to "r/src/a.txt", "old_text" to "two", "new_text" to "2")).failed)
+        assertFalse(first.use("remove_repository_file", args("path" to "r/run.sh")).failed)
+        assertFalse(first.use("run_in_repository", args("command" to "echo 3 >> src/a.txt; echo new > made.txt; rm src/gone.txt")).failed)
+        assertEquals(setOf("src/a.txt" to EditKind.CHANGED, "run.sh" to EditKind.DELETED, "made.txt" to EditKind.MADE, "src/gone.txt" to EditKind.DELETED), one.edits.map { it.path to it.kind }.toSet())
+        assertFalse(first.use("push_changes", args("message" to "x", "branch" to "b")).failed)
+        val (two, second) = kit("m2")
+        assertFalse(second.use("write_file", args("path" to "r/src/a.txt", "content" to "all new")).failed)
+        assertEquals(1, two.edits.size)
+
+        val heard = mutableListOf<FileEdit>()
+        log.undo("c1", setOf("m1", "m2"), { all.open("c1", "o/r", "t") }) { kept, how -> heard += FileEdit(kept.folder, kept.path, EditKind.CHANGED).how() }
+        assertEquals(heard.toString(), 5, heard.count { it.state == EditState.UNDONE })
+        // What was pushed has to be pushed again, as it was.
+        val (_, third) = kit("m3")
+        assertFalse(third.use("push_changes", args("message" to "back")).failed)
+        assertEquals("", git("diff", "--name-only", "main", "b"))
     }
 
     @Test fun `works in a copy and pushes it`() = runBlocking {
