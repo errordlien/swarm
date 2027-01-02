@@ -725,4 +725,6 @@ New versions of libraries are tested and merged by themselves: see
 AGPL-3.0. See [LICENSE](LICENSE).
 
 The lettering is [Geist](https://github.com/vercel/geist-font), under the
-[SIL Open Font License](ui/src/main/res/raw/geist_font_licence.txt).
+[SIL Open Font License](ui/src/main/res/raw/geist_font_licence.txt). The icons are
+Google's [Material Icons](https://github.com/google/material-design-icons), under
+the Apache License 2.0.

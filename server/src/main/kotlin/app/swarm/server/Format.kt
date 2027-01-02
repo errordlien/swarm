@@ -12,7 +12,7 @@ fun escape(text: String): String = buildString {
 /** What a model wrote as HTML, using only tags that Matrix allows. Everything in it is escaped, so it's safe on a page too. */
 fun html(markdown: String): String = blocks(parseMarkdown(markdown))
 
-private fun blocks(all: List<Block>): String = buildString {
+internal fun blocks(all: List<Block>): String = buildString {
     // The lists that are open, by their tag.
     val lists = ArrayDeque<String>()
     fun close(depth: Int) { while (lists.size > depth) append("</li></${lists.removeLast()}>") }

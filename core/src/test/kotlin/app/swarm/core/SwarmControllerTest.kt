@@ -12,6 +12,8 @@ import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -83,6 +85,29 @@ class SwarmControllerTest {
         assertEquals(5, state.chats.getValue(third.id).messages.size)
         assertEquals(setOf(provider.id), state.withKey)
         assertFalse(File(folder.root, "settings.json").readText().contains("secret"))
+    }
+
+    @Test fun `several screens each look at their own chat`() = runBlocking {
+        server.enqueue(sse("one")); server.enqueue(sse("two"))
+        val first = swarm.from(Seat(solo = true)) { assertTrue(send("Hello")) }.seat
+        val second = swarm.from(Seat(solo = true)) { assertTrue(send("Bye")) }.seat
+        assertNotEquals(first.openId, second.openId)
+        // Nothing stays open behind them.
+        assertNull(swarm.state.value.openId)
+        swarm.until { s -> listOf(first, second).all { s.chats.getValue(it.openId!!).path().lastOrNull()?.state == MessageState.DONE } }
+        // Either may have been answered first.
+        val chats = listOf(first, second).map { it.view(swarm.state.value).open!!.path().map { m -> m.text } }
+        assertEquals(listOf("Hello", "Bye"), chats.map { it.first() })
+        assertEquals(setOf("one", "two"), chats.map { it.last() }.toSet())
+
+        // What's wrong is said to whoever asked, and an error leaves nothing open either.
+        assertNotNull(swarm.from(Seat(solo = true)) { pickModel(ModelRef("gone", "m")); send("Hi") }.problem)
+        assertNull(swarm.state.value.alert)
+        assertTrue(runCatching { swarm.from(first) { error("no") } }.isFailure)
+        assertNull(swarm.state.value.openId)
+        // A chat that was deleted meanwhile isn't open any more.
+        swarm.delete(first.openId!!)
+        assertNull(first.view(swarm.state.value).openId)
     }
 
     @Test fun `groups projects in the sidebar`() {

@@ -1,80 +1,9 @@
 'use strict'
 
-// Everything on screen comes from one object the server sends whenever it changes.
+// The page around everything else: where things are, and what the server says.
+
+/** Everything on screen comes from this, which the server keeps up to date. */
 let state = null
-let version = ''
-const $ = id => document.getElementById(id)
-const dialog = $('dialog')
-const TABS = { chat: 'Chat', tasks: 'Tasks', connections: 'Connections', settings: 'Settings' }
-let tab = 'chat'
-/** The tab, or a page within it, like settings/memories. */
-let page = 'chat'
-
-/** Makes an element. Text is always put in as text. */
-function h(tag, props, ...children) {
-  const [name, ...classes] = tag.split('.')
-  const e = document.createElement(name || 'div')
-  if (classes.length) e.className = classes.join(' ')
-  for (const [key, value] of Object.entries(props || {})) {
-    if (value == null || value === false) continue
-    if (key.startsWith('on')) e.addEventListener(key.slice(2), value)
-    else if (key === 'html') e.innerHTML = value // Only ever from html() on the server, which escapes everything.
-    else if (key in e && key !== 'list') e[key] = value
-    else e.setAttribute(key, value)
-  }
-  e.append(...children.flat(9).filter(c => c != null && c !== false && c !== ''))
-  return e
-}
-
-async function send(what, body = {}) {
-  const answer = await fetch(`api/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    .catch(() => { throw new Error("Couldn't reach your server. Check your connection.") })
-  const json = await answer.json().catch(() => ({}))
-  if (answer.status === 401) signedOut()
-  if (!answer.ok) throw Object.assign(new Error(json.problem || 'Something went wrong. Try again.'), json)
-  return json
-}
-
-/** For buttons outside dialogs, where a problem has nowhere else to go. */
-const act = (what, body) => async event => {
-  const button = event?.currentTarget
-  if (button) button.disabled = true
-  try { await send(what, body) } catch (e) { tell(e.message) } finally { if (button) button.disabled = false }
-}
-
-// Dialogs
-
-/** [work] gets the form's values. It returns true to keep the dialog open. */
-function ask({ title, body = [], yes = 'Save', danger, work }) {
-  const problem = h('p.bad', { role: 'alert' })
-  const go = h(danger ? 'button.danger' : 'button.main', { type: 'submit' }, yes)
-  const form = h('form', {
-    async onsubmit(event) {
-      event.preventDefault()
-      go.disabled = true
-      go.textContent = 'Working…'
-      problem.textContent = ''
-      try {
-        if (!await work(new FormData(form), form)) dialog.close()
-      } catch (e) {
-        problem.textContent = e.message
-        form.failed?.(e)
-      } finally {
-        go.disabled = false
-        go.textContent = yes
-      }
-    },
-  }, h('h2', {}, title), body, problem, h('.end', {}, h('button.text', { type: 'button', onclick: () => dialog.close() }, 'Cancel'), go))
-  dialog.replaceChildren(form)
-  if (!dialog.open) dialog.showModal()
-  return form
-}
-
-const confirm = (title, text, yes, what, body) => () => ask({ title, body: h('p', {}, text), yes, danger: true, work: async () => { await send(what, body) } })
-const tell = text => { dialog.replaceChildren(h('form', { method: 'dialog' }, h('p', {}, text), h('.end', {}, h('button.main', {}, 'OK')))); if (!dialog.open) dialog.showModal() }
-const field = (label, name, props = {}, hint) => h('label', {}, label, h(props.rows ? 'textarea' : 'input', { name, autocomplete: 'off', ...props }), hint && h('span.quiet', {}, hint))
-const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
-const toggle = (label, checked, onchange) => h('label.switch', {}, h('input', { type: 'checkbox', checked, onchange: e => onchange(e.target.checked).catch(problem => tell(problem.message)) }), label)
 
 /** For things that may need a sign-in on someone else's page. */
 async function connect(what, body) {
@@ -86,7 +15,7 @@ async function connect(what, body) {
   return true
 }
 
-// Chat
+// Questions
 
 function questionCard(q) {
   const say = answer => act('answer', { key: q.key, answer })
@@ -95,45 +24,6 @@ function questionCard(q) {
     h('h3', {}, q.title),
     q.arguments.length > 0 && h('dl.arguments', {}, q.arguments.map(([name, value]) => [h('dt', {}, name), h('dd', {}, value)])),
     h('.row', {}, h('button.main', { onclick: say('yes') }, q.once ? 'Yes' : 'Yes, once'), h('button', { onclick: say('no') }, 'No'), !q.once && h('button.text', { onclick: say('always') }, q.task ? 'Always for this task' : 'Always in our chat')))
-}
-
-const STEP = { WAITING: '…', RUNNING: '…', DONE: '✓', FAILED: 'failed', REFUSED: 'you said no', STOPPED: 'stopped' }
-
-function messageView(m) {
-  if (m.task) return h('p.quiet', {}, m.text.replace(/^\[|:?\]$/g, ''))
-  if (m.mine) return h('.message.mine', {}, (m.files || []).map(f => `📎 ${f}\n`), m.text)
-  return h('.message', {},
-    (m.steps || []).map(s => [s.html && h('.said', { html: s.html }), s.calls.map(c => h('p.quiet', {}, `${c.title} ${STEP[c.state]}`))]),
-    m.html && h('.said', { html: m.html }),
-    (m.made || []).map(f => h('p', {}, h('a', { href: `api/file?id=${encodeURIComponent(f.id)}`, download: f.name }, `📎 ${f.name}`))),
-    m.thinking && h('p.quiet', {}, 'Thinking…'),
-    m.notice && h('p', { className: m.state === 'DONE' ? 'quiet' : 'bad' }, m.notice))
-}
-
-function chatView() {
-  const text = h('textarea', { rows: 1, placeholder: 'Message Swarm', 'aria-label': 'Message',
-    oninput() { this.style.height = 'auto'; this.style.height = `${this.scrollHeight + 2}px` },
-    onkeydown(e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go() } } })
-  const go = async () => {
-    const said = text.value.trim()
-    if (!said) return
-    text.value = ''
-    text.oninput?.()
-    try { await send('chat', { text: said }) } catch (e) { text.value = said; tell(e.message) }
-  }
-  const list = h('div', { id: 'chat', 'aria-live': 'polite' })
-  const button = h('button.main', { onclick: () => state.chat.busy ? act('stop')() : go() }, 'Send')
-  return [[list, h('div', { id: 'composer' }, text, button)], () => {
-    const low = innerHeight + scrollY > document.body.scrollHeight - 80
-    button.textContent = state.chat.busy ? 'Stop' : 'Send'
-    const messages = state.chat.messages
-    list.replaceChildren(...(messages.length ? messages.map(messageView) : [state.model
-      ? h('.empty', {}, h('p', {}, `Ask me anything here, or message ${state.bot} in Nectar. It's the same chat.`))
-      : h('.empty', {}, h('h2', {}, 'First, pick a model'), h('p', {}, 'I need an AI model to think with. Connect one you pay for, or one that runs on a computer at home.'), h('button.main', { onclick: () => provider() }, 'Add a model provider'))]),
-    ...state.questions.filter(q => !q.task).map(questionCard))
-    if (messages.length && !state.chat.busy) list.append(h('.row', {}, h('button.text', { onclick: act('fresh') }, 'Start a new chat')))
-    if (low) scrollTo(0, document.body.scrollHeight)
-  }]
 }
 
 // Tasks
@@ -193,233 +83,22 @@ function taskCard(t) {
       !t.over && h('button', { onclick: act('task/pause', { id: t.id, on: !t.paused }) }, t.paused ? 'Resume' : 'Pause'),
       h('button.danger', { onclick: confirm('Delete this task?', `"${t.title}" won't run again.`, 'Delete', 'task/delete', { id: t.id }) }, 'Delete')))
 }
-const opened = new Set()
 
 const sameModel = (a, b) => a && b && a.provider === b.provider && a.model === b.model && (a.device || null) === (b.device || null)
 
-/** Picks a model for something, or none, which is [usual]. */
-function modelSelect(label, now, usual, what, id) {
-  const listed = state.models.some(m => sameModel(m, now))
-  return h('label', {}, label, h('select', { onchange(e) { act(what, { id, ...(state.models[e.target.value] || {}) })() } },
-    h('option', { value: '', selected: !now }, usual), now && !listed && h('option', { value: '-', selected: true, disabled: true }, `${now.model} (not available now)`),
-    state.models.map((m, i) => h('option', { value: i, selected: sameModel(m, now) }, `${m.model} (${m.from})`))))
-}
-
-function watchCard(w) {
-  return h('.card', {},
-    h('.row', {}, h('h3.grow', {}, w.title), h('span.quiet', {}, w.running ? 'Running now' : w.paused ? 'Paused' : w.next ? `Next: ${w.next}` : 'Finished')),
-    h('p.quiet', {}, `${w.channel} · ${w.when}`), w.problem && h('p', {}, `Last time it didn't work. ${w.problem}`),
-    state.questions.filter(q => q.task === w.title).map(questionCard),
-    modelSelect('Model', w.model, `Follow the channel${w.usual ? ` (${w.usual})` : ''}`, 'watch/model', w.id),
-    h('.row', {}, h('button', { onclick: act('watch/run', { id: w.id }), disabled: w.running }, 'Run now'), h('button', { onclick: act('watch/pause', { id: w.id, on: !w.paused }) }, w.paused ? 'Resume' : 'Pause')))
-}
-
 const tasksView = () => [
+  pageHead('Activity'),
+  activityParts(),
+  h('h2.part', {}, 'Tasks'),
   h('.row', {}, h('p.quiet.grow', {}, "Things I do by myself, then message you about. I ask before I use a tool, unless you've said always. You can also just tell me in our chat."), h('button.main', { onclick: () => editTask() }, 'New task')),
   !state.room && h('.card', {}, h('p', {}, "We don't have a Matrix chat, so I've nowhere to send results and tasks are waiting."), h('.row', {}, h('button.main', { onclick: act('room') }, 'Start a chat with me'))),
   state.tasks.map(taskCard),
-  state.watches.length > 0 && [h('h2', {}, 'From your channels'), h('p.quiet', {}, 'Watches you gave me in the Swarm app. I report in their channel and in our chat. Change or delete them in the app.'),
-    h('.card', {}, state.watchModels.map(c => modelSelect(`Model for watches in ${c.name}`, c.model, `Follow its chat${c.usual ? ` (${c.usual})` : ''}`, 'watch/default', c.id))), state.watches.map(watchCard)],
   state.tasks.length === 0 && [h('h2', {}, 'Ideas'), IDEAS.map(i => h('.card', {}, h('.row', {}, h('h3.grow', {}, i.title), h('button', { onclick: () => editTask({ ...i, start: nextTime(i.at) }) }, 'Set up')), h('p.quiet', {}, i.instructions)))],
-  h('p.quiet', {}, `Tasks have used ${state.spent.toLocaleString()} of today's ${state.limit.toLocaleString()} tokens. `, h('button.text', { onclick: limit }, 'Change limit')),
+  h('h2.part', {}, 'Limits'), quietCard(),
+  h('p.quiet', {}, `Tasks and watches have used ${state.spent.toLocaleString()} of today's ${state.limit.toLocaleString()} tokens. `, h('button.text', { onclick: limit }, 'Change limit')),
 ]
 
 const limit = () => ask({ title: 'Daily limit for tasks and watches', body: field('Tokens a day', 'limit', { type: 'number', min: 0, value: state.limit }, 'When tasks reach this, they wait until tomorrow. Chatting isn\'t counted. Some providers don\'t say how much was used, and then this is an estimate.'), async work(f) { await send('settings', { limit: Number(f.get('limit')) }) } })
-
-// Connections
-
-function provider(p) {
-  const presets = state.presets.providers
-  const url = h('input', { name: 'url', value: p?.url || '', required: true, autocomplete: 'off', inputMode: 'url' })
-  const name = h('input', { name: 'name', value: p?.name || '', required: true, autocomplete: 'off', maxLength: 60 })
-  const hint = h('p.quiet', {})
-  const pick = !p && h('label', {}, 'Which one', h('select', { onchange() { const x = presets[this.value]; url.value = x?.url || ''; name.value = x?.name || ''; hint.textContent = x?.hint || '' } }, h('option', { value: '' }, 'Custom: any OpenAI-compatible address'), presets.map((x, i) => !state.providers.some(p => p.url === x.url) && h('option', { value: i }, x.name))))
-  let unlisted = false
-  const form = ask({
-    title: p ? 'Change provider' : 'Add a model provider', yes: 'Check and save',
-    body: [pick, hint, h('label', {}, 'Name', name), h('label', {}, 'Address', url),
-      field('API key', 'key', { type: 'password', autocomplete: 'new-password', placeholder: p?.key ? 'Saved. Leave empty to keep it.' : 'If it needs one' }),
-      !state.homeNetwork && h('p.quiet', {}, 'Whoever runs this server hasn\'t allowed assistants to reach the home network. To use a model on your own computer, link it below instead.')],
-    async work(f) { await send('provider', { id: p?.id, name: f.get('name'), url: f.get('url'), key: f.get('key') || (p ? undefined : ''), unlisted }) },
-  })
-  form.failed = e => { unlisted = !!e.unlisted }
-}
-
-function server(s, preset) {
-  const id = preset?.id || s?.preset
-  const x = state.presets.servers.find(p => p.id === id)
-  const form = ask({
-    title: s ? `Change ${s.name}` : x ? `Connect ${x.name}` : 'Add a tool server', yes: 'Connect',
-    body: [x && h('p.quiet', {}, x.setup || x.about, x.help && [' ', h('a', { href: x.help, target: '_blank', rel: 'noreferrer' }, 'How to')]),
-      field('Name', 'name', { value: s?.name || x?.name || '', required: true, maxLength: 60 }),
-      field('Address', 'url', { value: s?.url || x?.url || '', required: true, placeholder: x?.example || 'https://example.com/mcp', inputMode: 'url' }),
-      x?.access !== 'OPEN' && x?.access !== 'SIGN_IN' && field('Key or token', 'key', { type: 'password', autocomplete: 'new-password', placeholder: s?.key ? 'Saved. Leave empty to keep it.' : x ? '' : 'If it needs one' }),
-      !s && h('p.quiet', {}, 'I ask before each use of its tools. Once it\'s connected, press Tools to change that for each one.')],
-    work: f => connect('server', { id: s?.id, preset: preset?.id, name: f.get('name'), url: f.get('url'), key: f.get('key') || undefined }),
-  })
-  return form
-}
-
-const MAY = { ALLOW: 'Allow', AUTO: 'Auto', ASK: 'Ask me', OFF: 'Off' }
-
-/** What a server offers, and what each tool may do, some of them, or all. Every change is saved at once. */
-async function tools(id) {
-  const s = { ...state.servers.find(x => x.id === id), ...await send('server/tools', { id }) }
-  const problem = h('p.bad', { role: 'alert' }, s.problem && `I couldn't check for new tools. ${s.problem}`)
-  const picks = []
-  const select = (label, value, names, change) => h('select', { 'aria-label': label, async onchange() {
-    problem.textContent = ''
-    const may = this.value
-    try { await send('server/permit', { id, may, tools: names }); change(may) } catch (e) { problem.textContent = e.message }
-    show()
-  } }, h('option', { value: '', hidden: true }, 'Mixed'), Object.entries(MAY).filter(([v]) => v !== 'AUTO' || s.known).map(([v, text]) => h('option', { value: v, selected: v === value }, text)))
-  const now = Object.fromEntries(s.tools.map(t => [t.name, t.may]))
-  const show = () => picks.forEach(([e, names]) => { const all = new Set(names.map(n => now[n])); e.value = all.size === 1 ? [...all][0] : '' })
-  const row = (title, about, names, sent = names) => {
-    const e = select(title, '', sent, may => names.forEach(n => { now[n] = may }))
-    picks.push([e, names])
-    return h('.row.tool', {}, h('.grow', {}, title, about && h('p.quiet', {}, about)), e)
-  }
-  const each = list => list.map(t => row(t.title, t.about, [t.name]))
-  const names = list => list.map(t => t.name)
-  const looks = s.tools.filter(t => t.reads), others = s.tools.filter(t => !t.reads)
-  const SAYS = "That's what the service says about them. I can't check."
-  dialog.replaceChildren(h('form', { method: 'dialog' }, h('h2', {}, s.name), problem,
-    row(h('b', {}, `All ${s.tools.length} tools`), 'And those it adds later.', names(s.tools), null),
-    h('p.quiet', {}, (s.known ? '"Auto" goes ahead with routine work and asks you about the rest. ' : '') + '"Allow" runs a tool without asking. "Off" hides it from me. Scheduled tasks and watches always ask, unless you\'ve said always for that one. A web page or file I read could trick me into misusing what\'s allowed.'),
-    looks.length && others.length
-      ? [row(h('b', {}, 'Only look things up'), SAYS, names(looks)), each(looks), row(h('b', {}, 'May change things'), 'Also those the service says nothing about.', names(others)), each(others)]
-      : [others.length === 0 && h('p.quiet', {}, SAYS), each(s.tools)],
-    h('.end', {}, h('button.main', {}, 'Done'))))
-  show()
-  if (!dialog.open) dialog.showModal()
-}
-
-const mayLine = s => [count(s.tools, 'tool'), s.may.ALLOW && `${s.may.ALLOW} allowed`, s.may.AUTO && `${s.may.AUTO} on auto`, s.may.ASK && `${s.may.ASK} ask first`, s.may.OFF && `${s.may.OFF} off`].filter(Boolean).join(', ')
-
-const matrixIntro = () => ask({
-  title: 'Use your Swarm settings and devices here?', yes: 'Sign in with Matrix',
-  body: [h('p', {}, 'If you use the Swarm app with your Matrix account, your model providers, their keys and your tool servers can come from there.'),
-    h('p', {}, h('b', {}, 'This lets your server open them. '), 'They\'re normally encrypted so that it can\'t. After you sign in and compare emoji on another device, this server holds the key to your synced Swarm settings, and whoever runs it could get at them. It isn\'t given your Matrix messages.'),
-    h('p', {}, h('b', {}, 'It also links with your other devices by itself. '), 'Your Swarm chats, projects and memory then come here too, and this assistant can use the models and connections on those devices, but not their folders. You can hide a device, or turn this off, under Swarm app.'),
-    h('p.quiet', {}, 'If you\'d rather not, add only what the assistant needs by hand.')],
-  work: () => connect('matrix', {}),
-})
-
-const LOCK = {
-  UNKNOWN: 'Connecting…', OPEN: 'Your settings are open here and stay in sync.',
-  LOCKED: 'Your settings are still locked. Compare emoji with Nectar, Element or a Swarm app to open them.',
-  REPLACED: 'Your account has a new recovery key. Enter it in a Swarm app, so new devices can open your settings.',
-  NO_RECOVERY: 'Your account has no recovery key yet. Set one up in Nectar or Element first.',
-}
-
-function matrixCard() {
-  if (!state.matrix) return h('.card', {}, h('h3', {}, 'Your settings from the Swarm app'), h('p.quiet', {}, 'Optional. Brings your providers, keys and tool servers from your Matrix account, so you don\'t set them up twice.'), h('.row', {}, h('button', { onclick: matrixIntro }, 'Sign in with Matrix')))
-  const { check, verified, available, problem } = state.trust
-  const button = (label, what, body, kind = 'button') => h(kind, { onclick: act(what, body) }, label)
-  return h('.card', {}, h('h3', {}, state.matrix), h('p.quiet', {}, state.syncProblem || LOCK[state.lock]), problem && h('p.bad', {}, problem),
-    verified && h('p.quiet', {}, '✓ Verified'),
-    check && [
-      check.step === 'WAITING' && h('p', {}, 'Open Nectar, Element or another Swarm where you\'re signed in, and accept the check there.'),
-      check.step === 'ASKED' && [h('p', {}, `${check.device || 'Another device'} wants to check this one.`), h('.row', {}, button('Start', 'check/accept', {}, 'button.main'))],
-      check.step === 'CONNECTING' && h('p.quiet', {}, 'Connecting to the other device…'),
-      check.step === 'COMPARE' && [h('p', {}, `Does ${check.device || 'the other device'} show the same emoji, in the same order?`), h('.emoji', {}, check.emoji.map(e => h('span', {}, h('b', {}, e.symbol), e.name))),
-        h('.row', {}, button('They match', 'check/confirm', {}, 'button.main'), button("They don't", 'check/leave', { different: true }, 'button.danger'))],
-      check.step === 'CONFIRMING' && h('p.quiet', {}, 'Now confirm on the other device.'),
-      check.step === 'FAILED' && h('p.bad', {}, check.problem || 'The check didn\'t work.'),
-      check.step !== 'DONE' && h('.row', {}, button(check.step === 'FAILED' ? 'Close' : 'Cancel', 'check/leave', {}, 'button.text')),
-    ],
-    h('.row', {}, available && !verified && (!check || check.step === 'FAILED') && button('Compare emoji', 'check', {}, 'button.main'),
-      h('button.danger', { onclick: confirm('Stop using your Matrix settings here?', 'What\'s set up here now stays. Changes you make in the Swarm app won\'t arrive any more.', 'Sign out', 'matrix/leave') }, 'Sign out')))
-}
-
-function qr(rows) {
-  const ns = 'http://www.w3.org/2000/svg'
-  const svg = document.createElementNS(ns, 'svg')
-  svg.setAttribute('viewBox', `0 0 ${rows.length} ${rows.length}`)
-  svg.setAttribute('class', 'qr')
-  svg.setAttribute('role', 'img')
-  svg.setAttribute('aria-label', 'Code to scan in the Swarm app')
-  const path = document.createElementNS(ns, 'path')
-  path.setAttribute('d', rows.flatMap((row, y) => [...row].map((c, x) => c === '1' ? `M${x} ${y}h1v1h-1z` : '')).join(''))
-  svg.append(path)
-  return svg
-}
-
-/** Their password manager, which hands out keys without the AI model seeing them. */
-function vaultCard() {
-  const v = state.vault
-  if (!v) return []
-  const help = h('a', { href: 'https://proton.me/support/pass-access-tokens', target: '_blank', rel: 'noreferrer' }, 'How to make one')
-  return [
-    h('h2', {}, 'Passwords'),
-    h('.card', {}, h('h3', {}, v.name),
-      h('p.quiet', {}, `Services can use a key that stays in ${v.name}: write where it is there instead of the key, like pass://Vault/Item/password. The AI model never sees it.`),
-      v.count !== null && h('p', {}, `Connected. I can see ${v.count} ${v.count === 1 ? 'entry' : 'entries'}.`), v.note && h('p.quiet', {}, v.note),
-      h('.row', {}, v.count !== null
-        ? h('button.danger', { onclick: confirm(`Disconnect ${v.name}?`, 'Its access token is deleted from this server. Delete it in Proton Pass too, and it stops working everywhere.', 'Disconnect', 'vault/remove', {}) }, 'Disconnect')
-        : h('button', { disabled: v.busy, onclick: () => ask({
-          title: `Connect ${v.name}`, yes: 'Connect',
-          body: [h('p', {}, 'You need a paid Proton plan. In Proton Pass on the web, make an access token for an AI agent. Give it a vault with only what I need, not your whole account. ', help),
-            h('p', {}, h('b', {}, 'Use a token only for this server. '), 'It\'s encrypted on the disk, but while I\'m running, whoever has full control of the server could get at it, and at the vaults you give it.'),
-            field('Access token', 'token', { type: 'password', autocomplete: 'off', required: true })],
-          work: f => send('vault', { token: f.get('token') }).then(() => {}),
-        }) }, v.busy ? 'Connecting…' : 'Connect'))),
-  ]
-}
-
-function connectionsView() {
-  const model = state.model
-  const other = h('button.text', { onclick: () => ask({ title: 'Type a model\'s name', body: [h('label', {}, 'Provider', h('select', { name: 'provider' }, state.providers.map(p => h('option', { value: p.id }, p.name)))), field('Model', 'model', { required: true })], yes: 'Use it', async work(f) { await send('model', { provider: f.get('provider'), model: f.get('model') }) } }) }, 'Type a name instead')
-  const listed = state.models.some(m => sameModel(m, model))
-  return [
-    h('h2', {}, 'Model'),
-    state.providers.length || state.devices.length ? h('.card', {}, h('label', {}, 'I think with', h('select', { onchange(e) { const m = state.models[e.target.value]; if (m) act('model', m)() } },
-      !listed && h('option', { value: '', selected: true }, model ? model.model : 'Pick a model'), state.models.map((m, i) => h('option', { value: i, selected: sameModel(m, model) }, `${m.model} (${m.from})`)))), h('.row', {}, other)) : h('p.quiet', {}, 'Add a provider and I can start.'),
-    state.providers.map(p => h('.card', {}, h('.row', {}, h('h3.grow', {}, p.name), h('span.quiet', {}, count(p.models.length, 'model'))), h('p.quiet', {}, p.url + (p.on ? `, on ${p.on}` : '')),
-      p.models.length > 0 && h('details', { open: opened.has(p.id), ontoggle() { this.open ? opened.add(p.id) : opened.delete(p.id) } }, h('summary', {}, p.hidden.length ? `Hide models (${p.hidden.length} hidden)` : 'Hide models'),
-        h('.row', {}, h('button', { onclick: act('provider/hide', { id: p.id, on: false }) }, 'Show all'), h('button', { onclick: act('provider/hide', { id: p.id, on: true }) }, 'Hide all')),
-        p.models.map(m => h('.row', {}, h('.grow', {}, m), toggle('Shown', !p.hidden.includes(m), on => send('provider/hide', { id: p.id, model: m, on: !on }))))),
-      h('.row', {}, h('button', { onclick: () => provider(p) }, 'Change'), h('button', { onclick: act('provider/refresh', { id: p.id }) }, 'Refresh models'), h('button.danger', { onclick: confirm(`Remove ${p.name}?`, state.matrix ? 'It goes from all the devices that share your settings.' : 'Its key is deleted from this server.', 'Remove', 'provider/remove', { id: p.id }) }, 'Remove')))),
-    h('.row', {}, h('button', { onclick: () => provider() }, 'Add a model provider')),
-
-    h('h2', {}, 'Tools'),
-    h('p.quiet', {}, 'Services I can look things up in or do things with, through MCP.'),
-    state.servers.map(s => h('.card', {}, h('.row', {}, h('h3.grow', {}, s.name), toggle('On', s.on, on => send('server/switch', { id: s.id, on }))), h('p.quiet', {}, `${s.url} · ${mayLine(s)}`),
-      h('.row', {}, s.tools > 0 && h('button', { onclick: async e => { const b = e.currentTarget; b.disabled = true; try { await tools(s.id) } catch (e) { tell(e.message) } finally { b.disabled = false } } }, 'Tools'), h('button', { onclick: () => server(s) }, 'Change'), s.signedIn && h('button', { onclick: async () => { try { await connect('server', { ...s, key: undefined, again: true }) && dialog.showModal() } catch (e) { tell(e.message) } } }, 'Sign in again'),
-        h('button.danger', { onclick: confirm(`Disconnect ${s.name}?`, 'Its key or sign-in is deleted from this server.', 'Disconnect', 'server/remove', { id: s.id }) }, 'Disconnect')))),
-    h('details', { open: state.servers.length === 0 || opened.has('presets'), ontoggle() { this.open ? opened.add('presets') : opened.delete('presets') } }, h('summary', {}, 'Connect a service'),
-      state.presets.servers.filter(x => !state.servers.some(s => s.preset === x.id)).map(x => h('.row', { style: 'padding:.5rem 0' }, h('.grow', {}, h('h3', {}, x.name), h('p.quiet', {}, x.about)), h('button', { onclick: () => server(null, x) }, 'Connect'))),
-      h('.row', {}, h('button', { onclick: () => server() }, 'Add another MCP server'))),
-
-    vaultCard(),
-
-    h('h2', {}, 'Swarm app'),
-    h('p.quiet', {}, 'Link the Swarm app on your phone or PC. Our chat then shows up there too, your chats there can use what\'s connected here, and I can use models on your PC while it\'s on.'),
-    state.matrix && h('.card', {}, toggle('Link my devices automatically', state.autoLink, on => send('device/auto', { on })), h('p.quiet', {}, 'Every Swarm that\'s verified in your Matrix account links here, with no code to scan.')),
-    state.devices.map(d => h('.card', {}, h('.row', {}, h('h3.grow', {}, d.name), h('span.quiet', {}, d.reached === true ? 'Online' : d.reached === false ? "Can't reach it" : '')), toggle('Keep the same chats on both', d.chats, on => send('device/chats', { id: d.id, on })),
-      h('.row', {}, d.listed ? h('button', { onclick: confirm(`Hide ${d.name}?`, 'It can\'t use this assistant any more, and I can\'t use its models. Your other devices stay linked with both, so chats can still reach it through them. You can show it again here.', 'Hide', 'device/remove', { id: d.id }) }, 'Hide')
-        : h('button.danger', { onclick: confirm(`Unlink ${d.name}?`, 'It can\'t use this assistant any more, and I can\'t use its models.', 'Unlink', 'device/remove', { id: d.id }) }, 'Unlink')))),
-    state.hidden.length > 0 && h('.card', {}, h('h3', {}, 'Hidden devices'), state.hidden.map(d => h('.row', {}, h('span.grow', {}, d.name), h('button', { onclick: act('device/show', { id: d.id }) }, 'Show')))),
-    state.code ? h('.card', {}, h('p', {}, 'In the Swarm app, go to Settings, Link a device, and scan this or paste the code. It works once, for ten minutes. Only link devices that are yours: a linked device can do everything you can here.'), qr(state.qr), h('input', { value: state.code, readOnly: true, 'aria-label': 'Code', onfocus() { this.select() } }), h('.row', {}, h('button', { onclick: act('link/end') }, 'Cancel')))
-      : h('.row', {}, h('button', { onclick: act('link') }, state.matrix ? 'Link with a code' : 'Link a device')),
-    matrixCard(),
-  ]
-}
-
-// Settings
-
-const settingsView = () => [
-  h('.card', {}, h('h3', {}, 'About you'), h('p', {}, state.instructions || h('span.quiet', {}, 'Nothing yet. Tell me what to know or how to answer, like "Answer in Australian English".')),
-    h('.row', {}, h('button', { onclick: () => ask({ title: 'About you', body: field('What should I know, and how should I answer?', 'instructions', { rows: 8, value: state.instructions }), async work(f) { await send('settings', { instructions: f.get('instructions') }) } }) }, 'Change'))),
-  h('.card', {}, h('h3', {}, 'Time zone'), h('p', {}, state.zone), h('.row', {}, h('button', { onclick: () => ask({ title: 'Time zone', body: h('label', {}, 'Where you are', h('select', { name: 'zone' }, Intl.supportedValuesOf('timeZone').map(z => h('option', { selected: z === state.zone }, z)))), async work(f) { await send('settings', { zone: f.get('zone') }) } }) }, 'Change'))),
-  h('.card', {}, toggle('Let me do routine work without asking, like reading public websites and working on a branch of your repositories', state.routine, routine => send('settings', { routine })), toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages }))),
-  memoryCard(),
-  h('.card', {}, h('h3', {}, 'What I may do without asking'), state.grants.length ? state.grants.map(g => h('.row', {}, h('p.grow', {}, g.title, h('br'), h('span.quiet', {}, [g.where, g.what].filter(Boolean).join(' · '))), h('button.danger', { onclick: act('grant/remove', { grant: g.grant }) }, 'Ask again'))) : h('p.quiet', {}, 'Nothing. When I ask to use a tool and you say always, it\'s listed here.')),
-  lockCard(),
-  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} is end-to-end encrypted, so the Matrix server only has scrambled messages. I run on this server and have to open them, though. They, your keys and your tasks are encrypted on its disk, but while I'm running and unlocked, whoever has full control of the server could get at them. The AI provider you pick sees what I send it.`)),
-  h('.row', {}, h('button', { onclick: async () => { await send('leave').catch(() => {}); signedOut() } }, 'Sign out of this page')),
-]
 
 // Who can open it
 
@@ -531,74 +210,288 @@ function lockCard() {
       !own.some(o => o.id === 'recovery') && h('button', { onclick: newRecovery }, 'Get a recovery code')))
 }
 
-// Drawing
+// Where things are
 
-const VIEWS = { tasks: tasksView, connections: connectionsView, settings: settingsView }
+const PLACES = { chat: ['Chat', 'chat_bubble_outline'], channels: ['Channels', 'tag'], activity: ['Activity', 'bolt'], projects: ['Projects', 'topic'], settings: ['Settings', 'settings'] }
+/** What's on screen, as in the address after the #, like chat/<id> or settings/memories. */
+let page = 'chat'
+const section = () => page.split('/')[0].replace('lead', 'chat')
+
+const narrow = matchMedia('(max-width: 52.5rem)')
+const menuButton = () => press('menu', 'Chats', () => $('app').classList.contains('folded') && !narrow.matches ? fold(false) : drawer(true), { class: 'to-menu', size: 22 })
+const drawer = on => $('app').classList.toggle('drawer', on)
+const fold = on => { $('app').classList.toggle('folded', on); try { localStorage.setItem('swarm folded', on ? '1' : '') } catch { /* A private window. */ } }
+$('scrim').addEventListener('click', () => drawer(false))
+/** The top of a page of its own. */
+const pageHead = (title, back, end) => h('header.page-head', {}, menuButton(), back && press('arrow_back', 'Back', () => go(back), { size: 20 }), h('h1.grow', {}, title), end)
+
+/** The newest place they asked for. An answer about an older one comes too late. */
+let going = 0
+function go(to, work) {
+  drawer(false)
+  if (to !== page) history.pushState(null, '', `#${to}`)
+  show(to, work)
+}
+/** What the server has to know about a place, if it wasn't got to by pressing something. */
+const workFor = (kind, id) => kind === 'lead' ? () => here(state.projects[id]?.channel || id === mainChannel ? 'open/channel' : 'open/lead', { id }) : kind === 'chat' ? () => here(id ? 'open' : 'open/project', id ? { id } : {}) : kind === 'projects' && id ? () => here('open/project', { id }) : null
+
+const byName = ([a, p], [b, q]) => (b === mainChannel) - (a === mainChannel) || (p.name.toLowerCase() < q.name.toLowerCase() ? -1 : 1)
+const projectList = () => Object.entries(state.projects).filter(([, p]) => !p.channel).sort(byName)
+const channelList = () => Object.entries(state.projects).filter(([, p]) => p.channel).sort(byName)
+
+// The sidebar
+
+const STAGES = { ACTIVE: 'Active', IDLE: 'Idle', ARCHIVE: 'Archive' }
+const FEW = 8
+/** Stages with every thread showing rather than the newest few. */
+const full = new Set()
+const isFolded = name => state.folded.includes(name.toLowerCase())
+
+function byAge(chats) {
+  const midnight = new Date().setHours(0, 0, 0, 0), day = 86400000
+  const groups = { Today: [], Yesterday: [], 'Last 7 days': [], 'Last 30 days': [], Older: [] }
+  chats.forEach(one => { const at = one[1].at; groups[at >= midnight ? 'Today' : at >= midnight - day ? 'Yesterday' : at >= midnight - 7 * day ? 'Last 7 days' : at >= midnight - 30 * day ? 'Last 30 days' : 'Older'].push(one) })
+  return Object.entries(groups).filter(([, all]) => all.length)
+}
+
+function renameChat(id) {
+  ask({ title: 'Rename chat', body: field('Name', 'title', { value: state.chats[id].title, required: true, maxLength: 200 }), async work(f) { await send('chat/rename', { id, title: f.get('title') }) } })
+}
+function moveChat(id) {
+  const now = state.chats[id].project
+  ask({ title: 'Move to a project', yes: 'Move', body: h('.choose', {}, [['', { name: 'No project' }], ...projectList()].map(([to, p]) => h('label.switch', {}, h('input', { type: 'radio', name: 'project', value: to, checked: to === (now || '') }), p.icon !== undefined && projectIcon(p, 24), h('span.grow', {}, p.name)))),
+    async work(f) { await send('chat/move', { id, project: f.get('project') || undefined }) } })
+}
+/** When they want to come back to a thread, if that's still to come or it's time now. */
+const reminder = c => !c.remindAt ? null : c.remindAt > Date.now() ? `Reminder ${new Date(c.remindAt).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}` : 'Time to come back to this'
+function remindMe(id) {
+  const morning = days => { const at = new Date(); at.setDate(at.getDate() + days); return at.setHours(9, 0, 0, 0) }
+  ask({ title: 'Remind me about this', yes: null, body: [h('p', {}, "You're told at 9 in the morning, in your Matrix chat and on your devices with Swarm. Nothing in the thread changes until then."),
+    h('.card.list', {}, [['Tomorrow', 1], ['In 3 days', 3], ['In a week', 7], ['In 2 weeks', 14], ['In 30 days', 30]].map(([name, days]) => openRow(null, name, null, () => { dialog.close(); quietly('chat/remind', { id, at: morning(days) }) })))] })
+}
+function chatMenu(button, id) {
+  const c = state.chats[id], team = c.kind === 'thread' || c.kind === 'lead'
+  menu(button, [
+    ['edit', 'Rename', () => renameChat(id)],
+    c.kind === 'thread' && c.stage !== 'ACTIVE' && ['save_alt', c.stage === 'ARCHIVE' ? 'Move to Idle' : 'Archive', () => quietly('chat/archive', { id, on: c.stage === 'IDLE' })],
+    c.kind === 'thread' && ['alarm', 'Remind me', () => remindMe(id)],
+    c.remindAt && ['close', 'Clear the reminder', () => quietly('chat/remind', { id })],
+    !team && projectList().length > 0 && ['topic', 'Move to a project', () => moveChat(id)],
+    ['delete', 'Delete', confirm('Delete this chat?', `"${c.title}" will be gone for good, here and on your other devices.`, 'Delete', 'chat/delete', { id })],
+  ], { right: true })
+}
+
+function chatRow(id, { snippet, message, mark, icon: within } = {}) {
+  const c = state.chats[id], on = section() === 'chat' && state.place.open === id
+  return h('.side-row', { class: on ? 'on' : '' }, h('button.side-open', { type: 'button', 'aria-current': on ? 'page' : null, title: c.title, onclick: () => goChat(id, message) }, mark, h('span.grow', {}, h('span.one', {}, c.title), snippet && h('span.quiet.two', {}, snippet)), within && state.projects[c.project] && projectIcon(state.projects[c.project], 18), !mark && c.busy && spinner()),
+    press('more_horiz', `Options for ${c.title}`, e => chatMenu(e.currentTarget, id), { class: 'dots' }))
+}
+
+const sideRow = (picture, title, on, onclick, { end, class: kind = '' } = {}) => h('.side-row', { class: `${kind} ${on ? 'on' : ''}` }, h('button.side-open', { type: 'button', 'aria-current': on ? 'page' : null, onclick }, h('span.side-icon', {}, picture), h('span.one.grow', {}, title)), end)
+const folder = (shut, label, onclick) => press(shut ? 'chevron_right' : 'keyboard_arrow_down', label, onclick)
+
+/** What's going on in some chats, if anything: whether one needs the person, or only that they're busy. */
+const stir = chats => { const busy = chats.filter(c => c.busy); return busy.some(c => c.state === 'NEEDS_YOU') ? threadMark('NEEDS_YOU') : busy.length ? threadMark('WORKING') : null }
+function channelMark(id) {
+  const all = Object.values(state.chats).filter(c => c.project === id)
+  return all.some(c => c.busy && c.state === 'NEEDS_YOU') ? threadMark('NEEDS_YOU') : state.projects[id].unread ? badge(state.projects[id].unread) : stir(all)
+}
+
+function sideList() {
+  const all = Object.entries(state.chats).sort((a, b) => b[1].at - a[1].at)
+  const open = section() === 'chat' ? state.place.open : null, P = state.place
+  const threads = new Map(), inside = new Map()
+  all.forEach(([id, c]) => { if (!c.project) return; inside.set(c.project, [...inside.get(c.project) || [], c]); if (c.kind === 'thread') threads.set(c.project, [...threads.get(c.project) || [], [id, c]]) })
+  const fold = (name, on) => quietly('fold', { name, on })
+  // All of them: one that's done with its work is still somewhere.
+  const threadsOf = (project, kind) => Object.entries(STAGES).map(([stage, words]) => {
+    const some = (threads.get(project) || []).filter(([, c]) => c.stage === stage).sort((a, b) => (b[1].state === 'NEEDS_YOU') - (a[1].state === 'NEEDS_YOU'))
+    if (!some.length) return false
+    const key = ` ${stage.toLowerCase()} ${project}`, shown = isFolded(key) === (stage === 'ARCHIVE')
+    const few = stage === 'ACTIVE' || full.has(key) ? some : some.filter(([id], i) => i < FEW || id === open)
+    return h('.stage', { class: kind }, h('button.stage-head', { type: 'button', 'aria-expanded': String(shown), onclick: () => fold(key, stage === 'ARCHIVE' ? !shown : shown) }, icon(shown ? 'keyboard_arrow_down' : 'chevron_right', 18), h('span.grow', {}, words), h('span', {}, `${some.length}`)),
+      shown && few.map(([id, c]) => chatRow(id, { mark: threadMark(c.state), snippet: reminder(c) })), shown && few.length < some.length && h('button.text', { onclick: () => { full.add(key); drawSide(true) } }, `Show all ${some.length}`))
+  })
+  const now = section(), shownProject = now === 'projects' ? page.split('/')[1] : null
+  const within = now === 'chat' ? state.chats[open]?.project || (!open && P.project) : shownProject
+  const channels = channelList(), shutMain = isFolded(mainChannel)
+  const groups = new Map()
+  projectList().forEach(one => { const name = one[1].group || ''; const key = name.toLowerCase(); groups.set(key, { name: groups.get(key)?.name ?? name, all: [...groups.get(key)?.all || [], one] }) })
+  const projectRow = ([id, p]) => {
+    const has = threads.has(id), shut = isFolded(` project ${id}`), lead = Object.entries(state.chats).find(([, c]) => c.kind === 'lead' && c.project === id)
+    return [sideRow(projectIcon(p, 26), p.name, shownProject === id, () => go(`projects/${id}`), { class: 'project', end: [stir(inside.get(id) || []), has && folder(shut, `${shut ? 'Show' : 'Hide'} what's in ${p.name}`, () => fold(` project ${id}`, !shut))] }),
+      // With nothing under it yet, the coordinator only shows while they're there.
+      (has ? !shut : id === within) && [sideRow(lead?.[1].busy ? threadMark(lead[1].state) : icon('hub', 18), COORDINATOR, now === 'chat' && (lead ? open === lead[0] : P.meeting && P.project === id), () => goLead(id), { class: 'inside' }), threadsOf(id, '')]]
+  }
+  return tidy([
+    sideRow(h('span.new', {}, icon('add', 16)), 'New session', now === 'chat' && !open && !P.meeting && !P.project, () => goNew()),
+    sideRow(icon('bolt'), 'Activity', now === 'activity', () => go('activity'), { end: (all.some(([, c]) => c.busy && c.state === 'NEEDS_YOU') || state.questions.some(q => q.task)) && threadMark('NEEDS_YOU') }),
+    sideRow(icon('tag'), 'Channels', now === 'channels', () => go('channels'), { end: press('add', 'New channel', () => editChannel()) }),
+    // The others sit under Main. Closed, only those with something going on show.
+    channels.filter(([id]) => id === mainChannel || !shutMain || id === state.chats[open]?.project || channelMark(id)).map(([id, c]) => {
+      const main = id === mainChannel
+      return [sideRow(projectIcon(c, 22), c.name, state.chats[open]?.project === id && state.chats[open].kind === 'lead', () => goChannel(id), { class: main ? 'inside' : 'under', end: [channelMark(id), main && channels.length > 1 && folder(shutMain, `${shutMain ? 'Show' : 'Hide'} the channels under Main`, () => fold(mainChannel, !shutMain))] }), threadsOf(id, main ? 'deep' : 'deeper')]
+    }),
+    sideRow(icon('topic'), 'Projects', now === 'projects' && !shownProject, () => go('projects'), { end: press('add', 'New project', () => newProject()) }),
+    [...groups].sort(([a], [b]) => a < b ? -1 : 1).map(([key, { name, all }]) => {
+      if (!key) return all.map(projectRow)
+      const shut = isFolded(key)
+      return [h('.side-row.group', {}, h('button.side-open', { type: 'button', 'aria-expanded': String(!shut), onclick: () => fold(name, !shut) }, icon(shut ? 'chevron_right' : 'keyboard_arrow_down', 18), h('span.one.grow', {}, name), shut && [stir(all.flatMap(([id]) => inside.get(id) || [])), h('span', {}, `${all.length}`)]),
+        press('more_horiz', `Options for ${name}`, e => menu(e.currentTarget, [['edit', 'Rename', () => ask({ title: 'Rename group', body: field('Name', 'to', { value: name, required: true, maxLength: 40 }), async work(f) { await send('group/rename', { name, to: f.get('to') }) } })], ['topic', 'Ungroup', () => quietly('group/rename', { name })]], { right: true }), { class: 'dots' })),
+        !shut && all.map(projectRow)]
+    }),
+    byAge(all.filter(([, c]) => !['thread', 'lead', 'watch'].includes(c.kind))).map(([age, some]) => [h('h2.side-head', {}, age), some.map(([id]) => chatRow(id, { icon: true }))]),
+  ])
+}
+
+const side = (() => {
+  let found = null, asked = 0, later = null, had = []
+  const search = h('input', { type: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', oninput() { clearTimeout(later); later = setTimeout(look, 200); if (!this.value.trim()) { found = null; draw(true) } } })
+  const list = h('.side-list', {}), foot = h('div', {})
+  async function look() {
+    const text = search.value.trim(), mine = ++asked
+    if (!text) return
+    try { const answer = await send('search', { text }); if (mine === asked && search.value.trim()) { found = answer.found; draw(true) } } catch (e) { say(e.message) }
+  }
+  function draw(force) {
+    const now = [state.chats, state.projects, state.folded, state.place, state.questions, state.devices, page]
+    if (!force && now.every((x, i) => x === had[i])) return
+    had = now
+    const at = list.scrollTop
+    list.replaceChildren(...found ? found.filter(f => state.chats[f.id]).map(f => chatRow(f.id, { snippet: f.snippet, message: f.message, icon: true })) : sideList())
+    if (found && !list.firstChild) list.append(h('p.quiet.nothing', {}, 'Nothing found'))
+    list.scrollTop = at
+    const there = state.devices.filter(d => d.reached).length
+    foot.replaceChildren(sideRow(icon('settings'), 'Settings', section() === 'settings', () => go('settings'), { end: state.devices.length > 0 && h('span.linked', { class: there ? 'online' : '' }, there ? count(there, 'device') : 'None online') }))
+  }
+  $('side').append(h('.side-top', {}, mark(28), h('b.grow', {}, 'Swarm'), press('menu_open', 'Hide the sidebar', () => narrow.matches ? drawer(false) : fold(true), { size: 20 })), search, list, foot)
+  return draw
+})()
+const drawSide = force => side(force)
+
+// Pages
+
+function channelsPage() {
+  const last = id => state.projects[id].said || state.projects[id].about
+  return [pageHead('Channels', null, h('button.main', { onclick: () => editChannel() }, 'New')),
+    h('p.quiet', {}, 'A channel is one conversation that carries on, about one part of your life or work. The AI can keep an eye on things for it and write to you there first. Every channel sits under Main, which can read them all, so ask there when something spans a few.'),
+    h('.card.list', {}, channelList().map(([id, c]) => h('div', { class: id === mainChannel ? '' : 'branch' }, openRow(projectIcon(c, id === mainChannel ? 38 : 32), c.name, last(id), () => goChannel(id), channelMark(id)))))]
+}
+const VIEWS = { channels: channelsPage, projects: projectsPage, activity: tasksView }
 /** Those that keep what's typed in them while they're redrawn. Each gives its parts, and what draws them again. */
-const PAGES = { chat: chatView, 'settings/memories': memoriesPage }
+const PAGES = { chat: chatPage }
 let update = null
-/** What's shown instead of the tabs, if anything. */
+/** What's shown instead of everything, if anything. */
 let gate = null
+/** Which of them is on screen now. */
+let drawnPage = null
 
-function show(name) {
-  page = name in PAGES || name in VIEWS ? name : 'chat'
-  tab = page.split('/')[0]
-  history.replaceState(null, '', `#${page}`)
-  if (state.locked) return draw()
+function show(name, work) {
+  const [kind, id] = name.split('/')
+  const chatting = kind === 'chat' || kind === 'lead'
+  page = chatting || name in PAGES || name in VIEWS || (kind === 'projects' && id) || (kind === 'settings' && (!id || id in SETTINGS || id === 'memories')) ? name : 'chat'
+  if (!state || state.locked) return draw()
+  const mine = ++going
+  const act = work || workFor(kind, id)
+  if (act) {
+    act().catch(e => { if (mine === going) say(e.message) }).finally(() => { if (mine === going) { going = 0; draw() } })
+  } else going = 0
+  put()
+  draw()
+}
+
+/** Puts the page itself on screen, if it isn't there already. */
+function put() {
+  const key = section() === 'chat' ? 'chat' : page
+  if (drawnPage === key) return
+  drawnPage = key
   const main = $('main')
-  if (page in PAGES) {
-    const [parts, draw] = PAGES[page]()
+  main.replaceChildren()
+  main.className = key === 'chat' ? 'chatting' : 'page'
+  const [kind, id, tab] = key.split('/'), project = kind === 'projects' && id
+  if (key in PAGES || project || kind === 'settings') {
+    const [parts, draw] = project ? projectPage(id, tab in TABS ? tab : '') : kind === 'settings' ? settingsPage(id) : PAGES[key]()
+    if ((project && !tab) || kind === 'settings') main.classList.add('wide')
     main.replaceChildren(...parts)
     update = draw
   } else {
+    const view = VIEWS[key]
+    let had = {}
     update = () => {
+      // Most of what changes is in the chat that's open, which isn't on these.
+      const names = Object.keys({ ...had, ...state }).filter(name => name !== 'open' && name !== 'place')
+      if (main.firstChild && names.every(name => had[name] === state[name])) return
       // Drawing over an open list would close it.
       if (main.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return
-      const at = scrollY
-      main.replaceChildren(...VIEWS[page]().flat(9).filter(Boolean))
-      scrollTo(0, at)
+      had = state
+      const at = main.scrollTop
+      main.replaceChildren(...tidy([view()]))
+      main.scrollTop = at
     }
   }
-  draw()
-  if (page === 'chat') scrollTo(0, document.body.scrollHeight); else scrollTo(0, 0)
+  main.scrollTop = 0
+}
+
+/** Nothing but what's in the middle, for who isn't in yet. */
+function bare() {
+  $('app').classList.add('bare')
+  $('tabs').replaceChildren()
+  $('notices').replaceChildren()
+  $('main').className = 'page'
+  drawnPage = null
 }
 
 function draw() {
   if (!state) return
-  $('who').textContent = state.user
-  const [closed, view] = state.locked ? [`locked ${state.changing} ${JSON.stringify(state.openers)}`, lockedView] : [null]
-  if (closed) {
+  if (state.locked) {
+    const closed = `locked ${state.changing} ${JSON.stringify(state.openers)}`
     // Only when it's another one, or what's being typed would be gone.
-    if (gate !== closed) $('main').replaceChildren(...view().flat(9).filter(Boolean))
+    if (gate !== closed) { bare(); $('main').replaceChildren(...tidy(lockedView())) }
     gate = closed
-    $('tabs').replaceChildren()
-    $('notices').replaceChildren()
     return
   }
-  if (gate) {
+  if (gate || !drawnPage) {
     gate = null
-    show(page)
+    $('app').classList.remove('bare')
+    if (!drawnPage) put()
     if (tellLater) tell(tellLater)
     tellLater = null
-    return
   }
-  $('tabs').replaceChildren(...Object.entries(TABS).map(([id, name]) => h('button', { 'aria-current': id === tab ? 'page' : null, onclick: () => show(id) }, name)))
+  // A chat can also be opened by what's said in the new one, or be gone.
+  if (section() === 'chat' && !going) {
+    const now = state.place.open ? `chat/${state.place.open}` : state.place.meeting ? `lead/${state.place.project}` : 'chat'
+    if (now !== page) { page = now; history.replaceState(null, '', `#${page}`) }
+  }
+  wear(state.theme)
+  document.title = section() === 'chat' && state.place.open ? `${state.chats[state.place.open]?.title} - Swarm` : `${PLACES[section()][0]} - Swarm`
+  drawSide()
+  const tab = section(), chatting = tab === 'chat' && (state.place.open || state.place.meeting)
+  // Out of the way of a chat.
+  $('tabs').hidden = !!chatting
+  $('tabs').replaceChildren(...Object.entries(PLACES).map(([id, [name, picture]]) => h('button', { 'aria-current': id === tab ? 'page' : null, onclick: () => id === 'chat' ? goNew() : go(id) }, h('span', {}, icon(picture, 21)), name)))
   const waiting = state.questions.filter(q => q.task)
-  $('notices').replaceChildren(...[
+  $('notices').replaceChildren(...tidy([
     state.problem && h('.notice', {}, h('p', {}, state.problem), h('button.text', { onclick: act('dismiss') }, 'OK')),
     state.signingIn && h('.notice', {}, h('p', {}, 'Waiting for you to finish signing in.'), h('button.text', { onclick: act('connect/cancel') }, 'Cancel')),
-    waiting.length > 0 && tab !== 'tasks' && h('.notice', {}, h('p', {}, `${waiting.length === 1 ? 'A task is' : `${waiting.length} tasks are`} waiting for your answer.`), h('button.text', { onclick: () => show('tasks') }, 'See')),
-  ].filter(Boolean))
+    waiting.length > 0 && tab !== 'activity' && h('.notice', {}, h('p', {}, `${waiting.length === 1 ? 'A task is' : `${waiting.length} tasks are`} waiting for your answer.`), h('button.text', { onclick: () => go('activity') }, 'See')),
+  ]))
   update?.()
+  browserShown?.()
 }
+narrow.addEventListener('change', () => { if (state && !state.locked && section() === 'settings') { drawnPage = null; draw() } })
 
-let out = false
 function signedOut(why) {
   out = true
-  dialog.close()
-  $('tabs').replaceChildren()
-  $('notices').replaceChildren()
-  $('who').textContent = ''
+  // Nothing of theirs may come back on screen.
+  state = null
+  listening?.abort()
+  document.querySelectorAll('dialog[open]').forEach(d => d.close())
+  dialog.replaceChildren()
+  document.querySelectorAll('dialog:not(#dialog)').forEach(d => d.remove())
+  browserShown = null
+  ;[$('side'), $('tabs'), $('notices'), $('said'), menuBox].forEach(e => e.replaceChildren())
+  document.title = 'Swarm'
+  bare()
   const problem = h('p.bad', { role: 'alert' }, why)
   const ways = h('div', {}, h('p.quiet', {}, 'One moment.'))
   $('main').replaceChildren(h('.empty', {}, h('h2', {}, 'Sign in to Swarm'), h('p', {}, 'Use your Matrix account on this server.'), problem, ways))
@@ -618,20 +511,73 @@ function signedOut(why) {
   ].filter(Boolean))).catch(e => { ways.replaceChildren(); problem.textContent = e.message })
 }
 
+// What the server says
+
+/** How much of what it sends this tab has. */
+let times = 0
+/** Something on the way holds answers back until they're complete, so each has to be asked for. */
+let held = false
+let build = null
+/** Ends the connection that's open now. */
+let listening = null
+
+function take(news) {
+  if (out) return
+  // Something got lost on the way. Asking with a number that's wrong gets everything again.
+  if (!news.first && news.n !== times + 1) { times = 0; throw new Error() }
+  times = news.n
+  state = patched(news.first ? null : state, news.is)
+  build ||= news.build
+  if (state.zoneGuessed && !state.locked) send('settings', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, guess: true }).catch(() => {})
+  // Whatever goes wrong here, asking the server again won't help.
+  try { draw() } catch (e) { console.error(e) }
+  // The server has a newer page than this one. Not while they're in the middle of something.
+  if (news.build !== build && !dialog.open && ![...drafts.values()].some(d => d.text || d.files.length)) location.reload()
+}
+
+async function listen() {
+  const [kind, id] = page.split('/')
+  const at = state?.place ? { chat: state.place.open, project: state.place.project } : { chat: kind === 'chat' ? id : null }
+  const asked = new URLSearchParams(Object.entries({ id: live, n: times, ...at }).filter(([, v]) => v != null))
+  if (held) asked.set('once', '1')
+  const stop = listening = new AbortController()
+  let patience
+  const wait = ms => { clearTimeout(patience); patience = setTimeout(() => stop.abort(), ms) }
+  wait(held ? 40000 : 8000)
+  let heard = false
+  try {
+    const answer = await fetch(`api/live?${asked}`, { signal: stop.signal })
+    if (answer.status === 401) return signedOut()
+    if (!answer.ok) throw new Error()
+    if (held) { if (answer.status === 200) take(await answer.json()); return }
+    const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader()
+    let text = ''
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) return
+      heard = true
+      // It says something at least every ten seconds.
+      wait(25000)
+      text += value
+      const parts = text.split('\n\n')
+      text = parts.pop()
+      parts.filter(p => p.startsWith('data: ')).forEach(p => take(JSON.parse(p.slice(6))))
+    }
+  } catch (e) {
+    if (stop.signal.aborted && !heard && !held) held = true
+    throw e
+  } finally {
+    clearTimeout(patience)
+    stop.abort()
+  }
+}
+
 async function follow() {
-  let wait = 1000
+  let wait = 500, failed = 0
   while (!out) {
-    try {
-      const answer = await fetch(`api/state?since=${version}`)
-      if (answer.status === 401) return signedOut()
-      if (answer.status === 200) {
-        state = await answer.json()
-        version = state.version
-        if (state.zoneGuessed && !state.locked) send('settings', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, guess: true }).catch(() => {})
-        update ? draw() : show(page)
-      } else if (answer.status !== 204) throw new Error()
-      wait = 1000
-    } catch {
+    try { await listen(); wait = 500; failed = 0 } catch {
+      // The old connection may still be held on to.
+      if (++failed > 2) { newLive(); times = 0 }
       await new Promise(done => setTimeout(done, wait))
       wait = Math.min(wait * 2, 30000)
     }
@@ -639,6 +585,7 @@ async function follow() {
 }
 
 async function start() {
+  try { if (localStorage.getItem('swarm folded')) fold(true) } catch { /* A private window. */ }
   const at = location.hash.slice(1)
   if (at.startsWith('t=')) {
     // Gone from the address bar and history before anything else can see it.
@@ -647,8 +594,12 @@ async function start() {
       const known = await fetch('api/state?since=').catch(() => null)
       if (!known?.ok) return signedOut(e.message)
     }
-  } else if (at) page = at
+  } else if (at) page = { connections: 'settings/tools', 'settings/connections': 'settings/tools', tasks: 'activity' }[at] || at
+  const first = page
+  if (!(section() in PLACES)) page = 'chat'
   follow()
+  // The server has to be told which project this tab looks at.
+  if (/^(lead|projects)\//.test(first)) { while (!state?.place) await new Promise(done => setTimeout(done, 50)); show(first) }
 }
-addEventListener('hashchange', () => { if (location.hash.startsWith('#t=')) location.reload(); else if (state) show(location.hash.slice(1)) })
+addEventListener('popstate', () => { if (location.hash.startsWith('#t=')) location.reload(); else if (state) show(location.hash.slice(1) || 'chat') })
 start()

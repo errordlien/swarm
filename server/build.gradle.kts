@@ -36,6 +36,9 @@ dependencies {
 // The assistant's picture.
 sourceSets.main { resources.srcDir(rootDir.resolve("app/src/main/resources")) }
 
+// The apps' lettering, for the page.
+tasks.processResources { from(rootDir.resolve("../ui/src/main/res/font")) { into("web/font") } }
+
 application {
     mainClass = "app.swarm.server.MainKt"
     applicationName = "swarm"

@@ -1,6 +1,7 @@
 package app.swarm.server
 
 import app.swarm.core.Outbound
+import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,6 +16,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.net.InetSocketAddress
 import java.time.ZoneId
 
 /** What the page asks the server, as a browser would. The homeserver never answers. */
@@ -75,6 +77,227 @@ class PageTest {
         val found = page("memories/find", "- Likes coffee\n- Has a boat\n- My password is x", "application/octet-stream").second.list("found")!!.map { it as JsonObject }
         assertEquals(listOf("My password is x" to true, "Has a boat" to false), found.map { it.text("text") to it.flag("twice") })
         assertEquals(400, page("memories/find?name=conversations.json", "[]", "application/octet-stream").first)
+    }
+
+    /** What a tab is told next, as if nothing stayed open in between. */
+    private fun told(live: String, n: Int): JsonObject = http.newCall(Request.Builder().url("http://127.0.0.1:${server.port}${Config.PATH}/api/live?once=1&id=$live&n=$n").header("Cookie", cookie).build()).execute().use { assertEquals(200, it.code); parseObject(it.body.string())!! }
+    private fun place(live: String) = (told(live, 0)["is"] as JsonObject).let { (it["v"] as JsonObject)["place"] as JsonObject }
+    private fun get(path: String) = http.newCall(Request.Builder().url("http://127.0.0.1:${server.port}${Config.PATH}/$path").header("Cookie", cookie).build()).execute().use { Triple(it.code, it.headers, it.body.string()) }
+
+    @Test fun `each tab has its own place, and hears only what's new`() {
+        val (one, two) = listOf("1", "2").map { it.repeat(32) }
+        val first = told(one, 0); told(two, 0)
+        assertEquals(true, first.flag("first"))
+        done("open/solo", """{"live":"$one","on":true}""")
+        assertEquals(true, place(one).flag("solo"))
+        assertFalse(place(two).flag("solo") == true)
+        // It went on from the last one, so it only gets what's different.
+        val n = told(two, 0)["n"].toString().toInt()
+        done("memory", """{"text":"Likes tea"}""")
+        val next = told(two, n)
+        assertFalse(next.flag("first") == true)
+        assertTrue(next.toString().length < 500)
+        // One that isn't known, or is someone else's, can't do anything.
+        assertEquals(409, page("open/solo", """{"live":"${"3".repeat(32)}","on":true}""").first)
+        assertEquals(400, page("open/lead", """{"live":"$one"}""").first)
+    }
+
+    @Test fun `files go in and out without the browser running any of them`() {
+        val page = "<script>alert(1)</script>"
+        val (code, file) = page("attach?name=a.html", page, "application/octet-stream")
+        assertEquals(200, code)
+        val id = file.text("id")!!
+        val (found, headers, text) = get("api/file?id=$id&name=a.html")
+        assertEquals(200, found); assertEquals(page, text)
+        assertTrue(headers["Content-Disposition"].orEmpty().startsWith("attachment"))
+        assertEquals("nosniff", headers["X-Content-Type-Options"])
+        assertEquals("application/octet-stream", headers["Content-Type"])
+        // Only pictures are shown.
+        assertEquals(404, get("api/file?id=$id&show=1").first)
+        assertEquals(404, get("api/file?id=${"0".repeat(64)}&name=a").first)
+        assertFalse(get("api/file?id=../settings.json&name=a").first == 200)
+        cookie = ""
+        assertEquals(401, get("api/file?id=$id&name=a.html").first)
+        assertEquals(401, get("api/live?once=1&id=${"1".repeat(32)}&n=0").first)
+    }
+
+    private fun put(what: String, name: String, id: String, bytes: String, more: String = "") = page("project-file?as=$what&id=$id&name=$name$more", bytes, "application/octet-stream")
+    private fun state() = told("1".repeat(32), 0)["is"].let { ((it as JsonObject)["v"] as JsonObject) }
+
+    @Test fun `a project is made and changed a piece at a time`() {
+        val id = done("project/save", """{"name":" Shed ","goal":"Dry by\nwinter","group":"Home","instructions":"Keep it cheap"}""").text("id")!!
+        fun row() = (state()["projects"] as JsonObject)[id] as JsonObject
+        fun now() = done("project", """{"id":"$id"}""")
+        assertEquals(listOf("Shed", "Dry by winter", "Home"), listOf("name", "goal", "group").map { row().text(it) })
+        val before = row()["rev"]
+        done("project/save", """{"id":"$id","repos":"me/shed","memory":false}""")
+        assertFalse(row()["rev"] == before)
+        // What wasn't said stays as it was.
+        assertEquals(listOf("Keep it cheap", "me/shed"), listOf("instructions", "repos").map { now().text(it) })
+        assertEquals(false, now().flag("memory"))
+        assertEquals(400, page("project/save", """{"name":" "}""").first)
+        assertEquals(400, page("project/save", """{"id":"nope","name":"x"}""").first)
+
+        assertEquals(200, put("file", "a.txt", id, "hi").first)
+        val file = now().list("files")!!.single() as JsonObject
+        assertEquals("a.txt", file.text("name"))
+        done("project/file/remove", """{"id":"$id","file":"${file.text("id")}"}""")
+        assertEquals(0, now().list("files")!!.size)
+
+        done("project/delete", """{"id":"$id"}""")
+        assertEquals(400, page("project", """{"id":"$id"}""").first)
+        assertEquals(400, put("file", "a.txt", id, "hi").first)
+    }
+
+    @Test fun `a project's documents keep their earlier versions`() {
+        val id = done("project/save", """{"name":"Shed"}""").text("id")!!
+        fun doc() = done("project", """{"id":"$id"}""").list("docs")!!.single() as JsonObject
+        done("doc/save", """{"id":"$id","name":"plan.md","text":"# One <script>","new":true}""")
+        val first = doc().text("file")
+        assertFalse(done("doc", """{"id":"$id","name":"plan.md"}""")["blocks"].toString().contains("<script>"))
+        assertEquals("UPDATED", put("doc", "plan.md", id, "# Two").second.text("how"))
+        assertEquals("# One <script>", done("doc", """{"id":"$id","name":"plan.md","file":"$first"}""").text("text"))
+        // Only this document's own versions, not any file there is.
+        assertEquals(400, page("doc", """{"id":"$id","name":"plan.md","file":"${"0".repeat(64)}"}""").first)
+        done("doc/restore", """{"id":"$id","name":"plan.md","file":"$first"}""")
+        assertEquals("# One <script>", done("doc", """{"id":"$id","name":"plan.md"}""").text("text"))
+        assertEquals(400, put("doc", "x.exe", id, "hi").first)
+        done("doc/delete", """{"id":"$id","name":"plan.md"}""")
+        assertEquals(400, page("doc", """{"id":"$id","name":"plan.md"}""").first)
+    }
+
+    @Test fun `a project can have its own version of an instruction file`() {
+        val id = done("project/save", """{"name":"Shed"}""").text("id")!!
+        fun guides(of: String? = null) = done("guides", of?.let { """{"id":"$it"}""" } ?: "{}").list("guides")!!.map { it as JsonObject }
+        val care = guides().first { it.text("name") == "Care" }
+        done("guide/save", """{"id":"$id","guide":"${care.text("id")}","name":"Care","text":"Be quick"}""")
+        assertEquals("Be quick", guides(id).first { it.text("name") == "Care" }.text("text"))
+        assertEquals(care.text("text"), guides().first { it.text("name") == "Care" }.text("text"))
+        done("guide/drop", """{"id":"$id","guide":"${care.text("id")}"}""")
+        assertEquals(care.text("text"), guides(id).first { it.text("name") == "Care" }.text("text"))
+        done("guide/switch", """{"guide":"${care.text("id")}","on":false}""")
+        assertEquals(false, guides().first { it.text("name") == "Care" }.flag("on"))
+    }
+
+    @Test fun `channels and watches can be set up, paused and deleted`() {
+        val id = done("project/save", """{"name":"Health","channel":true}""").text("id")!!
+        val watch = """"id":"$id","task":"Look at the news","start":"2030-01-01T07:00","repeat":"WEEKLY","days":["MON","FRI"]"""
+        done("watch/save", "{$watch}")
+        fun watches() = state().list("watching")!!.map { it as JsonObject }
+        val made = watches().single()
+        assertEquals(listOf("Look at the news", "WEEKLY", id), listOf("title", "repeat", "project").map { made.text(it) })
+        done("watch/save", """{$watch,"watch":"${made.text("id")}","title":"News"}""")
+        assertEquals(listOf("News"), watches().map { it.text("title") })
+        assertEquals(400, page("watch/save", """{$watch,"on":"elsewhere"}""").first)
+        assertEquals(400, page("watch/save", """{$watch,"watch":"gone"}""").first)
+        done("quiet", """{"on":true,"from":21,"to":6}""")
+        assertEquals("21", (state()["quietHours"] as JsonObject)["from"].toString())
+        done("watch/delete", """{"id":"${made.text("id")}"}""")
+        assertEquals(0, watches().size)
+        assertEquals(400, page("channel/make", """{"idea":{"id":"shed","name":"Shed"}}""").first)
+        done("project/delete", """{"id":"$id"}""")
+        assertFalse((state()["projects"] as JsonObject).containsKey(id))
+    }
+
+    @Test fun `settings are the same ones as in the apps`() {
+        done("skill/save", """{"name":"Change requests","about":"For changes","text":"Ask first"}""")
+        fun skills() = state().list("skills")!!.map { it as JsonObject }
+        val id = skills().first { it.text("name") == "Change requests" }.text("id")
+        assertEquals("Ask first", done("skill", """{"id":"$id"}""").text("text"))
+        done("skill/save", """{"id":"$id","name":"Change requests","about":"For changes","text":"Ask twice"}""")
+        assertEquals("Ask twice", done("skill", """{"id":"$id"}""").text("text"))
+        done("skill/switch", """{"id":"$id","on":false}""")
+        assertEquals(false, skills().first { it.text("id") == id }.flag("on"))
+        done("skill/delete", """{"id":"$id"}""")
+        assertEquals(400, page("skill", """{"id":"$id"}""").first)
+        assertEquals("A skill", put("skill", "SKILL.md", "", "---\nname: A skill\ndescription: x\n---\nDo it").second.text("name"))
+
+        done("look", """{"theme":"dark"}""")
+        assertEquals("dark", state().text("theme"))
+        assertEquals(400, page("look", """{"theme":"x\" onload"}""").first)
+        done("look")
+        assertEquals(null, state().text("theme"))
+        done("device/name", """{"name":"Hive box"}""")
+        assertEquals("Hive box", state().text("deviceName"))
+        assertEquals(400, page("link/join", """{"code":"nope"}""").first)
+        assertEquals(400, page("browser/pick", """{"place":"elsewhere"}""").first)
+        assertEquals(400, page("picture", """{"provider":"gone","model":"x"}""").first)
+    }
+
+    @Test fun `a browser is only shown to the tab that opened it`() {
+        val (one, two) = listOf("1", "2").map { it.repeat(32) }
+        told(one, 0); told(two, 0)
+        val id = done("browser/open", """{"live":"$one","place":"honeycomb"}""").text("id")
+        fun look(live: String) = get("api/browser?live=$live&id=$id&n=0").first
+        assertEquals(200, look(one))
+        assertEquals(409, look(two))
+        assertEquals(409, page("browser/do", """{"live":"$two","id":"$id","all":[]}""").first)
+        done("browser/do", """{"live":"$one","id":"$id","all":[{"do":"write","text":"a"},{"do":"nonsense"},{"do":"tap","x":"1"}]}""")
+        done("browser/close", """{"live":"$one","id":"$id"}""")
+        assertEquals(409, look(one))
+        val cookies = cookie
+        cookie = ""
+        assertEquals(401, look(one))
+        cookie = cookies
+    }
+
+    @Test fun `starting over opens the new chat, and a chat's model isn't the assistant's`() {
+        val tab = "1".repeat(32)
+        told(tab, 0)
+        val models = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { x -> val all = """{"data":[{"id":"big"},{"id":"small"}]}""".encodeToByteArray(); x.sendResponseHeaders(200, all.size.toLong()); x.responseBody.use { it.write(all) } }
+            start()
+        }
+        Outbound.refuse = null
+        try { done("provider", """{"name":"Mine","url":"http://127.0.0.1:${models.address.port}/v1"}""") } finally { models.stop(0) }
+        val provider = state().list("providers")!!.map { it as JsonObject }.single().text("id")
+        fun pick(model: String) = done("pick", """{"live":"$tab","provider":"$provider","model":"$model"}""")
+        pick("big")
+        assertEquals("big", (state()["model"] as JsonObject).text("model"))
+        pick("small")
+        assertEquals("big", (state()["model"] as JsonObject).text("model"))
+        // In its own chat it's the same thing.
+        done("fresh", """{"live":"$tab"}""")
+        val main = state().text("main")
+        assertEquals(main, place(tab).text("open"))
+        pick("small")
+        assertEquals("small", (state()["model"] as JsonObject).text("model"))
+        // One with nothing in it is as new as it gets.
+        done("fresh", """{"live":"$tab"}""")
+        assertEquals(main, state().text("main"))
+    }
+
+    @Test fun `who signed out hears nothing more`() {
+        val first = cookie
+        val answer = http.newCall(Request.Builder().url("http://127.0.0.1:${server.port}${Config.PATH}/api/live?id=${"1".repeat(32)}&n=0").header("Cookie", first).build()).execute()
+        answer.use {
+            val from = it.body.source()
+            while (!from.readUtf8Line()!!.startsWith("data: ")) { }
+            val link = call("/internal/ticket", """{"user":"@a:x"}""".encodeToByteArray(), headers = arrayOf("Authorization" to "Bearer admin")).second.text("url")!!
+            cookie = ""
+            assertEquals(200, page("enter", """{"ticket":"${link.substringAfter("#t=")}"}""").first)
+            val second = cookie
+            cookie = first
+            done("leave")
+            cookie = second
+            done("memory", """{"text":"Likes tea"}""")
+            assertFalse(from.readUtf8().contains("Likes tea"))
+        }
+    }
+
+    @Test fun `long documents fit, and endless ones don't`() {
+        val id = done("project/save", """{"name":"Shed"}""").text("id")!!
+        // Two bytes each, and with the rest of it more than anything else may be.
+        done("doc/save", """{"id":"$id","name":"a.md","new":true,"text":"${"é".repeat(99_990)}"}""")
+        assertEquals(413, page("memory", """{"text":"${"a".repeat(300_000)}"}""").first)
+    }
+
+    @Test fun `a patch says only what's different`() {
+        fun o(text: String) = parseObject(text)!!
+        assertEquals(null, patch(o("""{"a":[1,2]}"""), o("""{"a":[1,2]}""")))
+        assertEquals(o("""{"o":{"t":{"s":"lo"},"b":{"v":1}},"x":["c"]}"""), patch(o("""{"t":"hel","c":1}"""), o("""{"t":"hello","b":1}""")))
+        assertEquals(o("""{"o":{"a":{"a":{"1":{"v":3}},"n":2}}}"""), patch(o("""{"a":[1,2,4]}"""), o("""{"a":[1,3]}""")))
+        assertEquals(o("""{"o":{"a":{"v":null}}}"""), patch(o("""{"a":"x"}"""), o("""{"a":null}""")))
     }
 
     @Test fun `nothing is taken from another site, or from who isn't signed in`() {
