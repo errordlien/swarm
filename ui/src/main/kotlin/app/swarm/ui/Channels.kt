@@ -202,7 +202,7 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
         ModelRow("Model for threads", threads, state.followed("channel's chat", state.coordinatorModel(channel)), state, swarm) { threads = it }
         if (shown != null) {
             Text("Standing rules", style = MaterialTheme.typography.titleSmall)
-            RulesSection(shown, state, swarm, onClose)
+            RulesSection(shown, state, swarm, onSaid = onClose)
         }
         if (shown != null && shown.id != MAIN_CHANNEL.id) TextButton({ deleting = true }) { Text("Delete channel", color = MaterialTheme.colorScheme.error) }
     }

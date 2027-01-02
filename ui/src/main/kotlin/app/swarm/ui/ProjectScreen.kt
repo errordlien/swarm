@@ -450,7 +450,7 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     GuidesSection(project, state, swarm, platform)
     Section("Standing rules")
     Text("Say something once, and it holds in this project from then on. Those in Main count here too.", style = MaterialTheme.typography.bodyMedium, color = quiet)
-    RulesSection(project, state, swarm, onChat)
+    RulesSection(project, state, swarm, onSaid = onChat)
     Section("Repositories")
     Repositories(project, swarm)
     Section("Memory")

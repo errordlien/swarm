@@ -235,7 +235,7 @@ internal fun deskTools(messageId: String, desk: Desk, services: List<Tool>): Lis
             schema(
                 Triple("rule", "string", "The rule in plain words"),
                 Triple("tools?", "string", "Exact names of the connected services' tools that may run without asking because of it, one to a line. None if it's only something to go by"),
-                Triple("only_if?", "string", "What those calls must have, one to a line, like: to=sam@example.com. Needed for anything that sends, shares or deletes"),
+                Triple("only_if?", "string", "What those calls must have, one to a line, like: to=sam@example.com. Needed for all but tidying up, like archiving or labelling"),
                 Triple("most_a_day?", "integer", "How many such calls a day. ${StandingRule.USUAL} if left out"),
             ), asks = false, extra = true, about = { it.word("rule") },
         ) { args ->

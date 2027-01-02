@@ -49,8 +49,16 @@ data class StandingRule(
         private val OUT = Regex("send|forward|reply|respond|answer|accept|decline|approve|message|cancel|change_event|move_file|save_file|copy_file|upload|share|post|publish|invite|delete|trash|remove|pay|transfer|order|buy|purchase|merge|grant|create_event|update_event|execute|call_|command", RegexOption.IGNORE_CASE)
         private val WHO = Regex("^(to|cc|bcc)(_|$)|recipient|attendee|address|email|channel|member|invite|collaborator|user|reply|forward|chat|team|group|guest", RegexOption.IGNORE_CASE)
 
-        /** Reaches other people or can't be taken back, going by its name. Then a rule has to say exactly who or what. */
-        internal fun reachesOut(key: String) = OUT.containsMatchIn(key.substringAfter('/'))
+        /** What only tidies up or looks. */
+        private val PLAIN = setOf("archive", "unarchive", "label", "labels", "unlabel", "mark", "star", "unstar", "flag", "unflag", "snooze", "categorize", "categorise", "pin", "unpin", "draft", "drafts", "get", "list", "search", "read", "find", "fetch", "todo", "task", "tasks", "reminder", "reminders")
+        private val WORDS = Regex("[^A-Za-z]+|(?<=[a-z])(?=[A-Z])")
+
+        /**
+         * Whether it may reach other people or can't be taken back, going by its
+         * name. Then a rule has to say exactly who or what. One with a name that
+         * says nothing certain counts as such.
+         */
+        internal fun reachesOut(key: String) = key.substringAfter('/').let { name -> OUT.containsMatchIn(name) || name.split(WORDS).none { it.lowercase() in PLAIN } }
 
         private fun isEmpty(value: JsonElement) = when (value) { is JsonPrimitive -> value.contentOrNull.isNullOrBlank(); is JsonArray -> value.isEmpty(); is JsonObject -> value.isEmpty() }
 

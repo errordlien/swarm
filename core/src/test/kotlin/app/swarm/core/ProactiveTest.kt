@@ -185,6 +185,8 @@ class ProactiveTest {
         assertFalse("another service", rule.covers(tool("post/send_mail"), given("""{"to":"sam@example.com"}""")))
         assertFalse("off", rule.copy(on = false).covers(send, given("""{"to":"sam@example.com"}""")))
         assertFalse("sending needs to say who", rule.copy(only = emptyMap()).covers(send, given("""{"to":"sam@example.com"}""")))
+        listOf("create_issue", "add_issue_comment", "push_files", "updateRow", "do_it").forEach { assertTrue(it, StandingRule.reachesOut("x/$it")) }
+        listOf("label", "archive_mail", "markAsRead", "list_labels").forEach { assertFalse(it, StandingRule.reachesOut("x/$it")) }
         var left = 1
         val leave = Leave(listOf(rule), setOf("cal")) { left-- > 0 }
         assertTrue(leave.allows(send, given("""{"to":"sam@example.com"}""")))

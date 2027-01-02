@@ -311,6 +311,56 @@ class PageTest {
         assertEquals(o("""{"o":{"a":{"v":null}}}"""), patch(o("""{"a":"x"}"""), o("""{"a":null}""")))
     }
 
+    private fun hook(key: String, body: String = "hello") = call("${Config.PATH}/hook/$key", body.encodeToByteArray(), "text/plain").first
+
+    @Test fun `a watch can be started from the web, but only by its address, and not without end`() {
+        val id = done("project/save", """{"name":"Builds","channel":true}""").text("id")!!
+        // Nothing is started while it's paused, so no model is needed here. What was sent waits.
+        done("resting", """{"on":true}""")
+        val made = done("watch/address", "{}")
+        val key = made.text("key")!!
+        assertTrue(made.text("address")!!.endsWith("${Config.PATH}/hook/$key"))
+        // Until it's saved it leads nowhere.
+        assertEquals(404, hook(key))
+        val watch = """"id":"$id","task":"See what came in","event":"WEB","key":"$key""""
+        done("watch/save", "{$watch}")
+        assertEquals(400, page("watch/save", """{$watch,"sites":"not a site"}""").first)
+        val signedIn = cookie
+        cookie = ""
+        assertEquals(405, http.newCall(Request.Builder().url("http://127.0.0.1:${server.port}${Config.PATH}/hook/$key").build()).execute().use { it.code })
+        assertEquals(404, hook("0".repeat(48)))
+        assertEquals(404, hook("nothing"))
+        assertEquals(413, hook(key, "a".repeat(64 * 1024 + 1)))
+        repeat(12) { assertEquals(202, hook(key)) }
+        assertEquals(429, hook(key))
+        cookie = signedIn
+        val one = state().list("watching")!!.map { it as JsonObject }.single()
+        done("watch/delete", """{"id":"${one.text("id")}"}""")
+        cookie = ""
+        assertEquals(404, hook(key))
+    }
+
+    @Test fun `to-dos and standing rules are kept from the page, and rules there let nothing go ahead`() {
+        val id = done("project/save", """{"name":"Move house"}""").text("id")!!
+        fun todos() = state().list("todos")!!.map { it as JsonObject }
+        done("todo/save", """{"id":"$id","text":"Call the movers","due":"2027-02-01"}""")
+        val todo = todos().single().text("id")!!
+        assertEquals(400, page("todo/save", """{"id":"$id","text":"Pack","due":"soon"}""").first)
+        assertEquals(400, page("todo/save", """{"id":"$id","text":"Pack","todo":"gone"}""").first)
+        done("todo/state", """{"id":"$id","todo":"$todo","state":"DONE"}""")
+        assertEquals(listOf("DONE", "2027-02-01", id), listOf("state", "due", "project").map { todos().single().text(it) })
+        done("todo/remove", """{"id":"$id","todo":"$todo"}""")
+        assertEquals(0, todos().size)
+
+        fun rules() = (state()["rules"] as JsonObject).values.map { it as JsonObject }.filter { it.flag("gone") != true }
+        // What a rule lets a tool do can't be sent along.
+        done("rule/save", """{"id":"$id","text":"Archive newsletters","tools":["mail/archive"],"allow":true}""")
+        assertEquals(listOf("Archive newsletters"), rules().map { it.text("text") })
+        assertTrue("archive" !in rules().single().text("limits").orEmpty().lowercase())
+        assertEquals(400, page("rule/accept", """{"chat":"gone","rule":"made-up"}""").first)
+        assertEquals(400, page("draft/send", """{"id":"$id","draft":"made-up"}""").first)
+    }
+
     @Test fun `nothing is taken from another site, or from who isn't signed in`() {
         assertEquals(403, page("memories/find", "- a", "application/octet-stream", "Origin" to "https://evil.example").first)
         assertEquals(403, page("memories", headers = arrayOf("Sec-Fetch-Site" to "cross-site")).first)
