@@ -203,9 +203,14 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                             chat != null -> Messages(chat, corrected, state, swarm, platform, ::show)
                             !connected -> Welcome(onSettings)
                             state.meeting && state.project != null -> MeetCoordinator()
-                            else -> {
-                                Greeting(state)
-                                if (!centred && draft == Draft()) Box(Modifier.align(Alignment.BottomCenter)) { Starters(state, swarm, platform, start) }
+                            centred -> Greeting(state)
+                            // On a phone the starters sit under the greeting, and with large text the two scroll rather than lie across each other.
+                            else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), Arrangement.SpaceBetween, Alignment.CenterHorizontally) {
+                                    Spacer(Modifier)
+                                    Greeting(state)
+                                    if (draft == Draft()) Starters(state, swarm, platform, start) else Spacer(Modifier)
+                                }
                             }
                         }
                     }
@@ -458,7 +463,7 @@ private fun Reply(chat: Conversation, message: Message, corrected: Boolean, stat
         val streaming = message.state == MessageState.STREAMING
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SwarmMark(22.dp, streaming)
-            Text(writer(message, state).ifEmpty { "Swarm" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(writer(message, state).ifEmpty { "Swarm" }, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         // The newest use of a browser is where to look in on it, as long as it may still be there.
         val lastBrowser = if (!swarm.canBrowse || message.id != chat.path().lastOrNull()?.id) null else message.steps.indexOfLast { step -> step.calls.any { it.browser != null } }.takeIf { it >= 0 }?.let { at -> at to message.steps[at].calls.indexOfLast { it.browser != null } }
@@ -715,7 +720,7 @@ internal fun Composer(
                     Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = ButtonRole.Button, onClickLabel = "Pick a model") { if (state.settings.providers.isEmpty() && state.settings.devices.isEmpty()) onSettings() else picking = true }.heightIn(min = 40.dp).padding(start = 12.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(state.picked?.model?.plus(state.lender?.let { " on ${it.name}" }.orEmpty()) ?: "Pick a model", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f, fill = false)) { Capped { Text(state.picked?.model?.plus(state.lender?.let { " on ${it.name}" }.orEmpty()) ?: "Pick a model", maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                     Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

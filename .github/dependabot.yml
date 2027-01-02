@@ -35,6 +35,19 @@ updates:
         patterns: ['*']
         update-types: [minor, patch]
 
+  # Only what drives the browser page in CI.
+  - package-ecosystem: npm
+    directory: /server/tests/page
+    schedule:
+      interval: monthly
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

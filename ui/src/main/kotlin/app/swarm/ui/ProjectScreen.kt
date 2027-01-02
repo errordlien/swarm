@@ -101,11 +101,7 @@ fun ProjectList(state: SwarmState, swarm: SwarmController, onMenu: (() -> Unit)?
     var adding by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = if (onMenu == null) 28.dp else 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onMenu != null) IconButton(onMenu) { Icon(Icons.Outlined.Menu, "Chats") }
-            Text("Projects", Modifier.weight(1f).padding(start = if (onMenu == null) 0.dp else 8.dp), style = MaterialTheme.typography.headlineSmall)
-            Button({ adding = true }, shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(start = 14.dp, end = 18.dp)) { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Text("New", Modifier.padding(start = 6.dp)) }
-        }
+        PageHead("Projects", onMenu) { Button({ adding = true }, shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(start = 14.dp, end = 18.dp)) { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Text("New", Modifier.padding(start = 6.dp)) } }
         if (state.projects.isEmpty()) {
             Column(Modifier.weight(1f).widthIn(max = 420.dp).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
                 Tile(Icons.Outlined.Topic, 64.dp)

@@ -60,23 +60,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.SettingsLock
+import app.swarm.core.SettingsPart
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.home
 
-/** The parts of Settings, in the order they're listed. */
-enum class SettingsPage(val title: String, val about: String, val icon: ImageVector) {
-    MODELS("Models", "Where your models run. API keys are encrypted on this device and only sent to their own provider.", Icons.Outlined.AutoAwesome),
-    TOOLS("Tools", "What models can do besides talk, if they support it.", Icons.Outlined.Build),
-    PERSONAL("Instructions and memory", "What every chat knows from the start.", Icons.Outlined.Psychology),
-    SKILLS("Skills", "Instructions for a kind of job. A model picks one up when a job calls for it, so you don't have to explain it each time.", Icons.Outlined.School),
-    DEVICES("Devices", "Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Swarm has to be open on both.", Icons.Outlined.Devices),
-    ACCOUNT("Account and sync", "Keep your settings the same everywhere you use Swarm, through your Matrix account.", Icons.Outlined.Sync),
-    LOOK("Appearance", "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", Icons.Outlined.Palette),
-    UPDATES("Updates", "Swarm looks for a new version every few hours while it's open.", Icons.Outlined.SystemUpdateAlt),
+/** The parts of Settings, in the order they're listed. [SettingsPart] names and groups them, for the page on the server too. */
+enum class SettingsPage(val part: SettingsPart, val about: String, val icon: ImageVector) {
+    MODELS(SettingsPart.MODELS, "Where your models run. API keys are encrypted on this device and only sent to their own provider.", Icons.Outlined.AutoAwesome),
+    TOOLS(SettingsPart.TOOLS, "What models can do besides talk, if they support it.", Icons.Outlined.Build),
+    PERSONAL(SettingsPart.PERSONAL, "What every chat knows from the start.", Icons.Outlined.Psychology),
+    SKILLS(SettingsPart.SKILLS, "Instructions for a kind of job. A model picks one up when a job calls for it, so you don't have to explain it each time.", Icons.Outlined.School),
+    DEVICES(SettingsPart.DEVICES, "Linked devices can use each other's models. The whole job runs on the device you pick, with its keys and tools, and only the reply comes back. Swarm has to be open on both.", Icons.Outlined.Devices),
+    ACCOUNT(SettingsPart.ACCOUNT, "Keep your settings the same everywhere you use Swarm, through your Matrix account.", Icons.Outlined.Sync),
+    LOOK(SettingsPart.LOOK, "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", Icons.Outlined.Palette),
+    UPDATES(SettingsPart.UPDATES, "Swarm looks for a new version every few hours while it's open.", Icons.Outlined.SystemUpdateAlt),
+    ;
+
+    val title: String get() = part.title
 }
 
 /** Shows [page]. On a phone, null is the list of pages. */
@@ -95,6 +101,7 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                 Row(Modifier.weight(1f)) {
                     Column(Modifier.width(236.dp).verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         SettingsPage.entries.forEach { one ->
+                            if (SettingsPage.entries.getOrNull(one.ordinal - 1)?.part?.group != one.part.group) GroupName(one.part.group.title, Modifier.padding(start = 12.dp, top = if (one.ordinal == 0) 4.dp else 14.dp, bottom = 4.dp))
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (one == now) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                                     .selectable(one == now, role = Role.Tab) { memories = false; onPage(one) }.heightIn(min = 42.dp).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -124,16 +131,21 @@ fun SettingsScreen(state: SwarmState, swarm: SwarmController, platform: Platform
                 if (memories) MemoriesPage(state, swarm, platform, 16.dp, onClose)
                 else if (now != null) PageBody(now, false, state, swarm, platform, scroll, { memories = true }, Modifier.weight(1f))
                 else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Panel {
-                        SettingsPage.entries.forEachIndexed { i, one ->
-                            if (i > 0) HorizontalDivider(Modifier.padding(start = 66.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onPage(one) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                Tile(one.icon, 38.dp)
-                                Column(Modifier.weight(1f)) {
-                                    Text(one.title, style = MaterialTheme.typography.titleSmall)
-                                    Text(summary(one, state, platform), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SettingsPage.entries.groupBy { it.part.group }.forEach { (group, pages) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GroupName(group.title, Modifier.padding(start = 4.dp))
+                            Panel {
+                                pages.forEachIndexed { i, one ->
+                                    if (i > 0) HorizontalDivider(Modifier.padding(start = 66.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                                    Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onPage(one) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        Tile(one.icon, 38.dp)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(one.title, style = MaterialTheme.typography.titleSmall)
+                                            Text(summary(one, state, platform), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
-                                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -160,13 +172,17 @@ private fun summary(page: SettingsPage, state: SwarmState, platform: Platform): 
     }
 }
 
+/** The heading a few of the parts are listed under. */
+@Composable
+private fun GroupName(title: String, modifier: Modifier) = Text(title, modifier.semantics { heading() }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
 private val Themes = listOf("light" to "Light", "dark" to "Dark", null to "Like this device")
 
 @Composable
 private fun Bar(title: String, onBack: (() -> Unit)?, onClose: () -> Unit, backTo: String? = null) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = if (onBack == null) 24.dp else 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (backTo == null) "All settings" else "Back to $backTo") }
-        Text(title, Modifier.weight(1f).padding(start = if (onBack == null) 0.dp else 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
+        Capped { Text(title, Modifier.weight(1f).padding(start = if (onBack == null) 0.dp else 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge) }
         IconButton(onClose) { Icon(Icons.Outlined.Close, "Close settings") }
     }
 }

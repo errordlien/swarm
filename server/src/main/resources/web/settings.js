@@ -2,15 +2,17 @@
 
 // Settings, in the same parts as in the apps, and what's only about the server.
 
+// Their picture, what they say at the top, and how they stand. What they're called and the
+// order they come in are from the server, which has the same list as the apps.
 const SETTINGS = {
-  models: ['Models', 'auto_awesome', 'Where your models run. API keys are encrypted on your server and only sent to their own provider.', () => state.providers.map(p => p.name).join(', ') || 'None connected yet'],
-  tools: ['Tools', 'build', 'What models can do besides talk, if they support it.', () => state.servers.filter(s => s.on).map(s => s.name).join(', ') || 'Web pages, pictures, code and services'],
-  personal: ['Instructions and memory', 'psychology', 'What every chat knows from the start.', () => !state.memory ? 'Memory is off' : state.memories ? memories(state.memories) : 'Nothing remembered yet'],
-  skills: ['Skills', 'school', "Instructions for a kind of job. A model picks one up when a job calls for it, so you don't have to explain it each time.", () => state.skills.filter(s => s.on).map(s => s.name).join(', ') || 'All off'],
-  devices: ['Devices', 'devices', "Linked devices can use each other's models, and your chats show up on all of them. Swarm has to be open on a device for its models to be used.", () => state.devices.map(d => d.name).join(', ') || 'None linked yet'],
-  account: ['Account and sync', 'sync', 'Keep your settings the same everywhere you use Swarm, through your Matrix account.', () => state.matrix || state.user],
-  look: ['Appearance', 'palette', "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", () => THEMES.find(([t]) => t === (state.theme || null))[1]],
-  server: ['Your server', 'dns', 'What it may do by itself, and who can open what it keeps.', () => state.keptHere ? 'Not locked to you yet' : 'Locked to you'],
+  models: ['auto_awesome', 'Where your models run. API keys are encrypted on your server and only sent to their own provider.', () => state.providers.map(p => p.name).join(', ') || 'None connected yet'],
+  tools: ['build', 'What models can do besides talk, if they support it.', () => state.servers.filter(s => s.on).map(s => s.name).join(', ') || 'Web pages, pictures, code and services'],
+  personal: ['psychology', 'What every chat knows from the start.', () => !state.memory ? 'Memory is off' : state.memories ? memories(state.memories) : 'Nothing remembered yet'],
+  skills: ['school', "Instructions for a kind of job. A model picks one up when a job calls for it, so you don't have to explain it each time.", () => state.skills.filter(s => s.on).map(s => s.name).join(', ') || 'All off'],
+  devices: ['devices', "Linked devices can use each other's models, and your chats show up on all of them. Swarm has to be open on a device for its models to be used.", () => state.devices.map(d => d.name).join(', ') || 'None linked yet'],
+  account: ['sync', 'Keep your settings the same everywhere you use Swarm, through your Matrix account.', () => state.matrix || state.user],
+  look: ['palette', "Light or dark follows you to the other Hive apps if you're signed in with Matrix.", () => THEMES.find(([t]) => t === (state.theme || null))[1]],
+  server: ['dns', 'What it may do by itself, and who can open what it keeps.', () => state.keptHere ? 'Not locked to you yet' : 'Locked to you'],
 }
 const THEMES = [['light', 'Light'], ['dark', 'Dark'], [null, 'Like this device']]
 
@@ -157,17 +159,21 @@ function vaultCard() {
 /** What's being typed here would be lost if it was drawn again. */
 const typingIn = e => e.contains(document.activeElement) && (document.activeElement.tagName === 'SELECT' || document.activeElement.matches('textarea, input:not([type=checkbox], [type=radio])'))
 
+/** The parts under their headings, in order. */
+const groups = () => [...new Set(state.parts.map(p => p.group))].map(group => [group, state.parts.filter(p => p.group === group && p.id in SETTINGS)])
+
 /** The list of them beside one that's open. On a phone it's one or the other. */
 function settingsPage(asked) {
   const small = narrow.matches
   if (small && !asked) {
-    const list = h('.card.list', {})
-    return [[pageHead('Settings'), list], () => list.replaceChildren(...Object.entries(SETTINGS).map(([id, [title, picture,, now]]) => openRow(tile(picture), title, h('span.one', {}, now()), () => go(`settings/${id}`))))]
+    const list = h('.parts', {})
+    const row = ({ id, title }) => { const [picture,, now] = SETTINGS[id]; return openRow(tile(picture), title, h('span.one', {}, now()), () => go(`settings/${id}`)) }
+    return [[pageHead('Settings'), list], () => list.replaceChildren(...groups().flatMap(([group, parts]) => [h('h2.group', {}, group), h('.card.list', {}, parts.map(row))]))]
   }
   const inMemories = asked === 'memories', id = inMemories ? 'personal' : asked || 'models'
-  const nav = h('nav.settings-nav', { 'aria-label': 'Settings' }, Object.entries(SETTINGS).map(([to, [title, picture]]) => h('button', { type: 'button', 'aria-current': to === id ? 'page' : null, onclick: () => go(`settings/${to}`) }, icon(picture, 19), title)))
+  const nav = h('nav.settings-nav', { 'aria-label': 'Settings' }, groups().map(([group, parts]) => [h('h2.group', {}, group), parts.map(part => h('button', { type: 'button', 'aria-current': part.id === id ? 'page' : null, onclick: () => go(`settings/${part.id}`) }, icon(SETTINGS[part.id][0], 19), part.title))]))
   const body = h('.parts.settings-body', {})
-  const [title,, about] = SETTINGS[id]
+  const { title } = state.parts.find(p => p.id === id), [, about] = SETTINGS[id]
   let draw
   if (inMemories) { const [parts, update] = memoriesPage(); body.append(...parts); draw = update } else {
     const inside = h('.parts', {})

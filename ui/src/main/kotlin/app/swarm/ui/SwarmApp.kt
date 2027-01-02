@@ -258,7 +258,7 @@ private fun Tabs(now: Screen, onPick: (Screen) -> Unit) {
                 val on = one == now
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).selectable(on, role = Role.Tab) { onPick(one) }.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Box(Modifier.clip(CircleShape).background(if (on) colors.primaryContainer else Color.Transparent).padding(horizontal = 16.dp, vertical = 4.dp)) { Icon(one.icon, null, Modifier.size(21.dp), tint = if (on) colors.primary else colors.onSurfaceVariant) }
-                    Text(one.title, style = MaterialTheme.typography.labelMedium, color = if (on) colors.onSurface else colors.onSurfaceVariant)
+                    Capped(1.15f) { Text(one.title, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium, color = if (on) colors.onSurface else colors.onSurfaceVariant) }
                 }
             }
         }

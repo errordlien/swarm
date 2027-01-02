@@ -185,7 +185,7 @@ function messageView(id, m, with_) {
     with_ = now
     const streaming = m.state === 'STREAMING', count = m.steps?.length || 0
     const wasSame = had.with === now.key
-    if (!wasSame || had.m?.state !== m.state) who.replaceChildren(mark(22, streaming), h('span', {}, (m.model || 'Swarm') + (m.device && deviceName(m.device) ? ` on ${deviceName(m.device)}` : '')))
+    if (!wasSame || had.m?.state !== m.state) who.replaceChildren(mark(22, streaming), shortened((m.model || 'Swarm') + (m.device && deviceName(m.device) ? ` on ${deviceName(m.device)}` : '')))
     ;(m.steps || []).forEach((s, i) => { if (!wasSame || had.m?.steps?.[i] !== s) { const view = stepView(s, i); steps.children[i] ? steps.children[i].replaceWith(view) : steps.append(view) } })
     while (steps.children.length > count) steps.lastChild.remove()
     const calls = m.steps?.at(-1)?.calls || []
@@ -403,7 +403,7 @@ function composer(place, hint, typed, sent) {
       d.skill && skillName(d.skill) && tag('school', skillName(d.skill), "Don't use this skill", () => change({ skill: null })),
     ]))
     box.placeholder = research ? 'What should be researched?' : d.review ? "Paste a pull request's link or code, or say what to review" : talking ? 'Add something, or change course' : plans(d) ? 'What should be planned?' : !chat || chat.empty ? hint : 'Reply'
-    model.replaceChildren(h('span', {}, (P.picked || 'Pick a model') + (P.lender ? ` on ${P.lender}` : '')), icon('keyboard_arrow_down', 18))
+    model.replaceChildren(shortened((P.picked || 'Pick a model') + (P.lender ? ` on ${P.lender}` : '')), icon('keyboard_arrow_down', 18))
     buttons()
   }
   return { e, update, change }
