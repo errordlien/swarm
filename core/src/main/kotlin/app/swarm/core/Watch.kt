@@ -71,23 +71,27 @@ data class Watch(
     val last: WatchRun? = null,
     /** What it runs on. Nothing picked is what the channel or project has for its watches. */
     val pick: ModelPick = ModelPick(),
+    val extra: WatchExtra = WatchExtra(),
 ) {
     val chatId: String get() = WATCH + id
     val clock: ZoneId get() = runCatching { ZoneId.of(zone) }.getOrDefault(ZoneId.systemDefault())
+    /** When it runs, in words. */
+    val whenWords: String get() = extra.trigger?.words()?.replaceFirstChar { it.uppercase() } ?: plan.words()
     val running: Boolean get() = last?.outcome == WatchRun.Outcome.RUNNING
 
     /** Two devices' copies as one: what the person set from the last change, how it went from the last run. */
     fun join(other: Watch): Watch {
-        val set = maxOf(this, other, compareBy({ it.at }, { it.copy(last = null, pick = ModelPick()).toString() }))
+        val set = maxOf(this, other, compareBy({ it.at }, { it.copy(last = null, pick = ModelPick(), extra = WatchExtra()).toString() }))
         val run = listOfNotNull(last, other.last).maxWithOrNull(compareBy({ it.at }, { it.endedAt }, { it.toString() }))
         // By itself, as an older Swarm that changes the rest knows nothing of it.
-        return set.copy(last = run, pick = pick.join(other.pick))
+        return set.copy(last = run, pick = pick.join(other.pick), extra = maxOf(extra, other.extra, compareBy({ it.at }, { it.toString() })))
     }
 
     /** The next time it's to run after [now], or one that has come and not been done yet. Null if there's none. */
     fun next(now: Long, quiet: QuietHours?): Long? {
         if (paused || gone) return null
         if (wanted > (last?.at ?: 0)) return minOf(wanted, now)
+        if (extra.trigger != null) return null
         // Another device's clock can be ahead.
         val since = maxOf(at, last?.at ?: 0).coerceAtMost(now)
         // What was missed long ago isn't worth doing late, unless it was only ever going to be done once.
@@ -164,13 +168,17 @@ private fun JsonObject.watch() = word("watch")?.trim('[', ']')
 
 /** As with threads: the same wherever it's worked out. */
 internal fun watchChange(key: String, name: String, args: JsonObject): TeamChange? = when (name) {
-    ADD_WATCH -> runCatching { planIn(args) }.getOrNull()?.takeIf { it.problem() == null }?.let { plan ->
+    ADD_WATCH -> planFor(args)?.takeIf { it.problem() == null }?.let { plan ->
+        val extra = WatchExtra(sites = args.word("sites")?.let { WatchExtra.sitesIn(it) ?: return null }.orEmpty(), trigger = args.word("event")?.let { Trigger.of(it) ?: return null })
         val task = args.word("task") ?: return null
-        TeamChange.AddWatch(digest(key).take(8), (args.word("title") ?: task).replace(Regex("\\s+"), " ").take(Watch.MAX_TITLE), task, plan, args.word("channel")?.trim('"', '[', ']', '#')?.trim()?.ifEmpty { null })
+        TeamChange.AddWatch(digest(key).take(8), (args.word("title") ?: task).replace(Regex("\\s+"), " ").take(Watch.MAX_TITLE), task, plan, args.word("channel")?.trim('"', '[', ']', '#')?.trim()?.ifEmpty { null }, extra)
     }
     CHANGE_WATCH -> args.watch()?.let { id -> WatchAction.entries.firstOrNull { it.name.equals(args.word("action"), ignoreCase = true) }?.let { TeamChange.ChangeWatch(id, it) } }
     else -> null
 }
+
+/** With something to wait for, it doesn't need a time. */
+private fun planFor(args: JsonObject): Plan? = if (args.word("event") != null) WatchExtra.NEVER else runCatching { planIn(args) }.getOrNull()
 
 /** A watch, and the channel it's in, or null for the one this is about. */
 private class Placed(val channel: String?, val watch: TeamWatch)
@@ -187,10 +195,17 @@ internal fun watchTools(team: Team, watches: List<TeamWatch>, channels: () -> Li
             ADD_WATCH, "Set up a watch",
             "Sets up something for you to do by yourself, once or regularly, and report in this chat${if (main) ", or in a channel under it" else ""}: keeping an eye on something, a morning brief, a check-in, a reminder. " +
                 "You'll get only the task then, not this chat, so write down everything you'd need, and when it's worth telling the person. Tools that ask first still do, so the first run may wait for them. It's ${team.clock}.",
-            schema(Triple("title", "string", "A few words"), Triple("task", "string", "What to do each time, and what to tell the person or when to leave them alone"), *(if (main) arrayOf(Triple("channel?", "string", "The name of the channel it's for, which it then reports in. Leave it out for Main")) else emptyArray()), *PLAN_FIELDS),
-            asks = false, wary = true, about = { args -> runCatching { planIn(args) }.getOrNull()?.takeIf { it.problem() == null }?.words() },
+            schema(Triple("title", "string", "A few words"), Triple("task", "string", "What to do each time, and what to tell the person or when to leave them alone"), *(if (main) arrayOf(Triple("channel?", "string", "The name of the channel it's for, which it then reports in. Leave it out for Main")) else emptyArray()),
+                Triple("sites?", "string", "Websites it may use a browser on by itself, like: example.com"), Triple("event?", "string", "To start it when something happens rather than at a time: issue owner/repo, pull owner/repo, release owner/repo, or web for an address other programs can call"),
+                *PLAN_FIELDS.map { if (it.first == "start") it.copy(first = "start?") else it }.toTypedArray()),
+            asks = false, wary = true, about = { args -> args.word("event")?.let { Trigger.of(it)?.words() } ?: runCatching { planIn(args) }.getOrNull()?.takeIf { it.problem() == null }?.words() },
+            // Where it may go with nobody watching is for the person to say.
+            doubt = { args, _ -> args.word("sites")?.let { Doubt("It could use the browser on ${visible(it).take(300)} with nobody watching, signed in wherever you are. Anything hard to undo still asks you.", once = true) } },
+            covers = { args -> args.word("sites").orEmpty() },
         ) { args ->
-            val plan = try { planIn(args) } catch (e: IllegalArgumentException) { return@Tool no(e.message!!) }
+            val event = args.word("event")?.let { Trigger.of(it) ?: return@Tool no("\"event\" has to be like: issue owner/repo, pull owner/repo, release owner/repo, or web.") }
+            if (args.word("sites")?.let { WatchExtra.sitesIn(it)?.takeIf { some -> some.size <= WatchExtra.MOST_SITES } == null } == true) return@Tool no("\"sites\" has to be websites like example.com.")
+            val plan = if (event != null) WatchExtra.NEVER else try { planIn(args) } catch (e: IllegalArgumentException) { return@Tool no(e.message!!) }
             plan.problem()?.let { return@Tool no(it) }
             val add = take(ADD_WATCH, args) as? TeamChange.AddWatch ?: return@Tool no("Say what to do each time.")
             val place = if (!main || add.channel == null || add.channel.equals(MAIN_CHANNEL.name, ignoreCase = true) || add.channel == MAIN_CHANNEL.id) null
@@ -198,11 +213,11 @@ internal fun watchTools(team: Team, watches: List<TeamWatch>, channels: () -> Li
             when {
                 add.task.length > Watch.MAX_TASK -> no("That task is too long. Keep it under ${Watch.MAX_TASK} characters.")
                 known.values.count { it.channel == place?.name } >= Watch.MOST -> no("There are already ${Watch.MOST} watches there. Delete one first.")
-                plan.repeat == Repeat.ONCE && team.time.isNotEmpty() && plan.start < team.time -> no("That time has already gone. It's ${team.clock}.")
+                event == null && plan.repeat == Repeat.ONCE && team.time.isNotEmpty() && plan.start < team.time -> no("That time has already gone. It's ${team.clock}.")
                 else -> {
                     done()
-                    known[add.id] = Placed(place?.name, TeamWatch(add.id, add.title, plan.words(), "just set up", add.task, ""))
-                    ToolResult("Set up${place?.let { " in ${it.name}" }.orEmpty()} as ${add.id}: ${plan.words()}." + if (plan.repeat == Repeat.MINUTES) " The first run starts now." else "")
+                    known[add.id] = Placed(place?.name, TeamWatch(add.id, add.title, event?.words() ?: plan.words(), "just set up", add.task, ""))
+                    ToolResult("Set up${place?.let { " in ${it.name}" }.orEmpty()} as ${add.id}: ${event?.words() ?: plan.words()}." + (if (event?.kind == Trigger.Kind.WEB) " Its address is on the watch, in Activity." else "") + if (plan.repeat == Repeat.MINUTES) " The first run starts now." else "")
                 }
             }
         },

@@ -56,7 +56,10 @@ internal class Watches(
     }
 
     /** When the next one here is due, or null if there's nothing to wait for. */
-    fun next(s: SwarmState): Long? = if (me.isEmpty() || s.home != null) null else s.all.flatMap { it.watching }.filter { it.on == me && !it.running }.mapNotNull { it.next(now(), s.settings.quietHours) }.minOrNull()
+    fun next(s: SwarmState): Long? = if (me.isEmpty() || s.home != null) null else s.all.flatMap { it.watching }.filter { it.on == me && !it.running }.mapNotNull { s.due(it) }.minOrNull()
+
+    /** When to run it next. Something that happened doesn't wait. */
+    private fun SwarmState.due(watch: Watch): Long? = if (!watch.paused && settings.events.any { it.watch == watch.id }) now() else watch.next(now(), settings.quietHours)
 
     /** Collects what was going when Swarm last closed. */
     fun recover() = (if (state.value.home != null) emptyList() else mine()).filter { (_, watch) -> watch.running }.forEach { (_, watch) ->
@@ -87,8 +90,8 @@ internal class Watches(
         }
         for ((project, watch) in mine()) {
             if (watch.running || running.containsKey(watch.id)) continue
-            val due = watch.next(at, s.settings.quietHours) ?: continue
-            if (due > at) continue
+            val due = s.due(watch) ?: continue
+            if (due > maxOf(at, now())) continue
             if (full()) {
                 if (toldOn != today()) {
                     toldOn = today()
@@ -146,12 +149,14 @@ internal class Watches(
         // Phones close apps all the time. If it hadn't done anything yet, starting again does no harm.
         val again = outcome == WatchRun.Outcome.FAILED && why == CLOSED && failures < MAX_FAILURES && reply?.steps.orEmpty().flatMap { it.calls }.none { it.state != CallState.WAITING && it.state != CallState.REFUSED && it.name !in HARMLESS }
         val end = now()
-        val gaveUp = !again && failures >= MAX_FAILURES && watch.plan.repeat != Repeat.ONCE
+        val gaveUp = !again && failures >= MAX_FAILURES && (watch.plan.repeat != Repeat.ONCE || watch.extra.trigger != null)
         val kept = when (outcome) {
             WatchRun.Outcome.DONE, WatchRun.Outcome.NOTHING -> text.take(MAX_KEPT)
             WatchRun.Outcome.STOPPED -> before
             else -> if (again) before else why
         }
+        // What set it off is dealt with. What came since is for the next time.
+        if (!again) state.update { s -> s.copy(settings = s.settings.copy(events = s.settings.events.filter { it.watch != id || it.at > (watch.last?.at ?: end) })) }
         edit(id) { it.copy(paused = it.paused || gaveUp, at = if (gaveUp || again) maxOf(end, it.at + 1) else it.at, wanted = if (again) maxOf(end, (it.last?.at ?: 0) + 1) else it.wanted, last = WatchRun(it.last?.at ?: end, outcome, kept, reply?.tokens ?: 0, failures, end)) }
         when (outcome) {
             WatchRun.Outcome.DONE -> host.report(project, watch, reply!!)
@@ -166,7 +171,7 @@ internal class Watches(
     val active: Boolean get() = running.isNotEmpty()
 
     /** Whether there's something to do that can go on without the person. */
-    val busy: Boolean get() = running.keys.any { !asks(it) } || (!full() && mine().any { (_, watch) -> !watch.running && (watch.next(now(), state.value.settings.quietHours) ?: Long.MAX_VALUE) <= now() })
+    val busy: Boolean get() = running.keys.any { !asks(it) } || (!full() && mine().any { (_, watch) -> !watch.running && (state.value.due(watch) ?: Long.MAX_VALUE) <= now() })
 
     companion object {
         private const val AT_ONCE = 2
@@ -175,7 +180,7 @@ internal class Watches(
         private const val PATIENCE = 12 * 3_600_000L
         private const val MAX_KEPT = 4_000
         /** Tools that only look. */
-        private val HARMLESS = setOf(ASK_WEB, "read_web_page", ServerTools.SEARCH, "list_files", "read_file", "search_files")
+        private val HARMLESS = setOf(ASK_WEB, "read_web_page", ServerTools.SEARCH, "list_files", "read_file", "search_files", ASK_PERSON, LIST_TODOS)
 
         internal fun Settings.spentOn(day: String) = if (watchSpentOn == day) watchSpent else 0
     }

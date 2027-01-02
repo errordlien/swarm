@@ -237,6 +237,8 @@ data class Conversation(
     /** When the person wants to come back to this, or 0. See [reminds]. */
     val remindAt: Long = 0,
     val remindSetAt: Long = 0,
+    /** Up to when the person has seen it, on any device. */
+    val seenAt: Long = 0,
 ) {
     /** Whether it's time to come back to this. Whatever happened in it since counts as that. */
     fun reminds(now: Long) = remindAt in updatedAt + 1..now
@@ -328,6 +330,14 @@ data class Project(
     /** Whether its chats get what Swarm remembers about the person, and may add to that. */
     val memory: Boolean = true,
     val memoryAt: Long = 0,
+    /** Use [todoList], which leaves out what was taken off. */
+    val todos: List<Todo> = emptyList(),
+    /** Use [standing]. */
+    val rules: List<StandingRule> = emptyList(),
+    val drafts: List<Draft> = emptyList(),
+    /** Other projects' AIs can't read it or write to it, and the other way round. */
+    val apart: Boolean = false,
+    val apartAt: Long = 0,
 ) {
     val repositories: List<String> get() = repos.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     /** Those on GitHub, like "owner/name". Chats get a copy of each to work in. */
@@ -391,6 +401,8 @@ data class Project(
             reposAt = if (after.repos != before?.repos.orEmpty()) later(reposAt) else reposAt,
             memory = if (after.memory != (before?.memory ?: true)) after.memory else memory,
             memoryAt = if (after.memory != (before?.memory ?: true)) later(memoryAt) else memoryAt,
+            apart = if (after.apart != (before?.apart ?: false)) after.apart else apart,
+            apartAt = if (after.apart != (before?.apart ?: false)) later(apartAt) else apartAt,
         )
     }
 
@@ -407,6 +419,7 @@ data class Project(
         val (goalAt, goal) = pick(goalAt to goal, other.goalAt to other.goal)
         val (reposAt, repos) = pick(reposAt to repos, other.reposAt to other.repos)
         val (memoryAt, memory) = maxOf(memoryAt to memory, other.memoryAt to other.memory, compareBy({ it.first }, { it.second }))
+        val (apartAt, apart) = maxOf(apartAt to apart, other.apartAt to other.apart, compareBy({ it.first }, { it.second }))
         val files = (files + other.files).sortedWith(compareBy({ it.name }, { it.id }, { it.mime })).distinctBy { it.id }.filter { file ->
             val here = filesAt[file.id] ?: 0
             val there = other.filesAt[file.id] ?: 0
@@ -418,7 +431,8 @@ data class Project(
         val watches = (watches + other.watches).groupBy { it.id }.toSortedMap().values.map { it.reduce(Watch::join) }
         return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs), guides = joinGuides(guides, other.guides),
             picks = (picks.keys + other.picks.keys).sorted().associateWith { (picks[it] ?: ModelPick()).join(other.picks[it] ?: ModelPick()) },
-            goal = goal, goalAt = goalAt, repos = repos, reposAt = reposAt, memory = memory, memoryAt = memoryAt)
+            goal = goal, goalAt = goalAt, repos = repos, reposAt = reposAt, memory = memory, memoryAt = memoryAt,
+            todos = joinTodos(todos, other.todos), rules = joinRules(rules, other.rules), drafts = joinDrafts(drafts, other.drafts), apart = apart, apartAt = apartAt)
     }
 
     companion object {
@@ -583,6 +597,13 @@ data class Settings(
     val threadModels: Map<String, List<ModelRef>> = emptyMap(),
     /** What "always" was said to while a watch worked. It outlasts a restart, as nobody is there to say it again. */
     val watchGrants: Set<List<String>> = emptySet(),
+    /** How often each standing rule was used here, and on which day. */
+    val ruleUses: Map<String, Int> = emptyMap(),
+    val ruleUsesOn: String = "",
+    /** What happened, for watches here that haven't dealt with it. */
+    val events: List<WatchEvent> = emptyList(),
+    /** Up to where GitHub was looked through for each watch here. */
+    val eventsFrom: Map<String, String> = emptyMap(),
     /** Tokens that watches may use here in a day, what they've used, and on which day. */
     val watchLimit: Long = 500_000,
     val watchSpent: Long = 0,
