@@ -112,8 +112,8 @@ fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() ->
 }
 
 private fun iconOf(tool: String): ImageVector = when {
-    tool == "run_command" -> Icons.Outlined.Terminal
-    tool == "run_code" || "pull_request" in tool -> Icons.Outlined.Code
+    tool == "run_command" || tool == "run_in_repository" -> Icons.Outlined.Terminal
+    tool == "run_code" || "pull_request" in tool || tool == "push_changes" || tool == "repository_changes" -> Icons.Outlined.Code
     tool == "read_web_page" || tool.startsWith("browser_") || "web" in tool -> Icons.Outlined.Language
     tool == "edit_file" || tool == "edit_github_file" || tool == "write_file" || tool == "save_to_folder" -> Icons.Outlined.EditNote
     tool.startsWith("search") || tool.endsWith("search") -> Icons.Outlined.Search

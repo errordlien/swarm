@@ -364,6 +364,8 @@ internal class Git(private val folder: File) {
 
 /** Why changing [spot] needs the person. Routine only in a Git repository on this computer, where changes show and can be undone. */
 internal suspend fun changeDoubt(spot: Spot?): Doubt? {
+    // Nobody else has that one. What leaves it is looked at then.
+    if (spot?.mount?.files is Checkout) return null
     val files = spot?.mount?.files as? LocalFiles ?: return Doubt()
     val path = files.inRepository(spot.path) ?: return Doubt()
     return touchy(path)?.let { Doubt(it) }

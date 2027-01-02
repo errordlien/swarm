@@ -75,6 +75,8 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   Commands run as you, so they can reach anything you can: read them first.
 - **In a project**, link as many folders as you like, each on any of your
   devices. See [Folders in projects](#folders-in-projects).
+- **In a project**, link the GitHub repositories it's about too, under **Settings**.
+  See [Repositories in projects](#repositories-in-projects).
 - **Tool servers (MCP)** are added in Settings. Pick an official one from the
   list (Microsoft Learn, Microsoft 365 Admin, Work IQ, GitHub, Home Assistant, HCP
   Terraform, Cloudflare, AWS, GitLab, Atlassian, Notion, Linear, Sentry,
@@ -426,6 +428,29 @@ not changed.
 
 Names, passwords and sign-ins stay on the device where you entered them. Your other devices
 go through it, or can be set up to reach the folder themselves.
+
+## Repositories in projects
+
+Under **Settings** in a project, press **Add repositories** and tick the ones it's
+about. The list comes from GitHub, so add GitHub in Settings first. You can also type
+someone else's as `owner/name`.
+
+- Every chat and thread gets its own copy of them, so threads can work side by side
+  without getting in each other's way. A copy is taken when it's first needed, and
+  carries on where it was left. It's stored on the device that does the work, which is
+  your server if you have one, and encrypted there.
+- The AI reads and changes files in its copy without asking, as nothing leaves it until
+  it's pushed. It pushes to a branch of its own, never to the main one, and can open a
+  pull request. Pushing goes by [the same rules](#when-swarm-asks) as the rest of GitHub:
+  it still asks about GitHub's workflows, for one.
+- If someone else pushed to that branch, their work stays. Where both changed the same
+  file, nothing is pushed and the AI is told.
+- It can run builds and tests on its copy in the [code sandbox](#tools). That has Python,
+  Node, PowerShell and Terraform. There's no Java, Go or Android, and nothing installed
+  stays for the next run, so for those the checks on the pull request are the test.
+- Your GitHub token is never sent into the sandbox or to a model.
+- A copy can be up to 60 MB as GitHub packs it, and up to 24 MB to run things in.
+  Files in Git LFS and submodules aren't in it.
 
 ## Channels and watches
 

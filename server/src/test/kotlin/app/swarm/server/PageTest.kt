@@ -130,10 +130,18 @@ class PageTest {
         fun now() = done("project", """{"id":"$id"}""")
         assertEquals(listOf("Shed", "Dry by winter", "Home"), listOf("name", "goal", "group").map { row().text(it) })
         val before = row()["rev"]
-        done("project/save", """{"id":"$id","repos":"me/shed","memory":false}""")
+        done("project/save", """{"id":"$id","memory":false}""")
         assertFalse(row()["rev"] == before)
         // What wasn't said stays as it was.
-        assertEquals(listOf("Keep it cheap", "me/shed"), listOf("instructions", "repos").map { now().text(it) })
+        assertEquals("Keep it cheap", now().text("instructions"))
+        fun repos() = (now()["repos"] as kotlinx.serialization.json.JsonArray).map { (it as JsonObject).text("name") }
+        listOf("me/shed", "https://github.com/Me/Shed", "me/roof").forEach { done("project/repo", """{"id":"$id","name":"$it","on":true}""") }
+        assertEquals(listOf("me/shed", "me/roof"), repos())
+        done("project/repo", """{"id":"$id","name":"ME/shed"}""")
+        assertEquals(listOf("me/roof"), repos())
+        assertEquals(400, page("project/repo", """{"id":"$id","name":"a shed","on":true}""").first)
+        // GitHub isn't added, so there are none to pick from.
+        page("project/repos", "{}").let { (code, text) -> assertEquals(400, code); assertTrue("$text", "GitHub" in "$text") }
         assertEquals(false, now().flag("memory"))
         assertEquals(400, page("project/save", """{"name":" "}""").first)
         assertEquals(400, page("project/save", """{"id":"nope","name":"x"}""").first)

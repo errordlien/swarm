@@ -165,7 +165,7 @@ internal fun fileTools(mounts: List<Mount>, named: Boolean = true, pdf: PdfTools
     val seen = ConcurrentHashMap<Pair<String, String>, String>()
 
     fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean, before: suspend (JsonObject) -> String? = { null }, doubt: (suspend (JsonObject) -> Doubt?)? = null, run: suspend (JsonObject) -> ToolResult) =
-        Tool(name, title, about, schema, asks, doubt = doubt?.let { look -> { args, _ -> look(args) } }, covers = { spotOrNull(it)?.mount?.key.orEmpty() }, about = { args -> if (named && asks) spotOrNull(args)?.mount?.where else null }, before = before) { args ->
+        Tool(name, title, about, schema, asks, known = { spotOrNull(it)?.mount?.files is Checkout }, doubt = doubt?.let { look -> { args, _ -> look(args) } }, covers = { spotOrNull(it)?.mount?.key.orEmpty() }, about = { args -> if (named && asks) spotOrNull(args)?.mount?.where else null }, before = before) { args ->
             try {
                 run(args)
             } catch (e: ChatException) {

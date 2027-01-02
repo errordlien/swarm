@@ -288,6 +288,7 @@ function overviewTab(id, body, of) {
     about.replaceChildren(
       card('Instructions', 'settings', 'Tell the AI what to know or do in every chat here.', now.instructions.trim() ? [h('span.quiet.lines-kept.six', {}, now.instructions)] : []),
       card('Docs', 'docs', "The AI writes down what's worth keeping as you work.", docs.slice(0, 5).map(d => h('span.small.one', {}, d.name)), docs.length - 5),
+      card('Repositories', 'settings', 'Link the code this project is about.', now.repos.slice(0, 5).map(r => h('span.small.row.flat', {}, icon('code', 16), h('span.one', {}, r.name))), now.repos.length - 5),
       card('Files and folders', 'files', 'Add what every chat here should be able to read.', files.slice(0, 5).map(([picture, name]) => h('span.small.row.flat', {}, icon(picture, 16), h('span.one', {}, name))), files.length - 5))
   }
 }
@@ -416,12 +417,12 @@ function settingsTab(id, body, of) {
   const row = nameRow(() => style, by => { Object.assign(style, by); if (by.name === undefined || by.name.trim()) keep.change(by) })
   const text = h('textarea', { rows: 7, 'aria-label': 'Instructions', placeholder: 'What the AI should know or do in every chat here', oninput() { keep.change({ instructions: this.value }) } })
   const goal = h('input', { maxLength: 200, autocomplete: 'off', placeholder: 'The goal, in a line', oninput() { keep.change({ goal: this.value }) } })
-  const repos = h('textarea', { rows: 3, 'aria-label': 'Repositories', placeholder: 'owner/name, one to a line', oninput() { keep.change({ repos: this.value }) } }), memory = h('.card', {})
+  const repos = h('.parts', {}), memory = h('.card', {})
   const group = groupPicker(style.group || '', g => keep.change({ group: g }))
   const guides = h('.parts', {}), models = h('.parts', {})
   body.addEventListener('focusout', keep.now)
   body.append(row.e, h('label', {}, "What's it for?", goal), part('Instructions'), text, part('Instruction files'), h('p.quiet', {}, 'The ones from Settings count here too. Change one to give this project its own version, turn one off, or add files only this project needs.'), guides,
-    part('Repositories'), repos, h('p.quiet', {}, "Where this project's code is, so you needn't say each time. Connect GitHub under Tools for the AI to work in them."), part('Memory'), memory,
+    part('Repositories'), h('p.quiet', {}, "Each chat and thread here gets its own copy of these from GitHub. It can read and change it, test it in your server's sandbox, and push to a branch of its own for a pull request."), repos, part('Memory'), memory,
     part('Models'), h('p.quiet', {}, 'A thread can also be given a model of its own, in its chat.'), models,
     part('Sidebar'), group.e, part('Delete'), h('p.quiet', {}, 'Its instructions, documents and files go, on your other devices too. Its chats stay.'),
     h('.row', {}, h('button.danger', { onclick: () => ask({ title: 'Delete this project?', yes: 'Delete', danger: true, body: h('p', {}, 'Its instructions, documents and files will be gone, on your other devices too. Its chats and threads stay, outside any project. Work its coordinator has going stops.'), async work() { await send('project/delete', { id }); go('projects') } }) }, 'Delete project')))
@@ -431,10 +432,11 @@ function settingsTab(id, body, of) {
     if (!keep.busy) {
       if (document.activeElement !== text) text.value = now.instructions
       if (document.activeElement !== goal) goal.value = p.goal || ''
-      if (document.activeElement !== repos) repos.value = now.repos
       if (document.activeElement !== row.name) { Object.assign(style, { name: p.name, icon: p.icon, color: p.color, group: p.group }); row.name.value = p.name; row.draw() }
       if (document.activeElement !== group.input) { group.input.value = p.group || ''; group.draw() }
     }
+    repos.replaceChildren(...tidy([now.repos.length > 0 && h('.card.list', {}, now.repos.map(r => h('.item', {}, tile('code', 34), h('.grow', {}, h('b', {}, r.name), !r.copied && h('span.quiet', {}, "Chats know about it, but can't open it from here")), press('close', `Remove ${r.name}`, act('project/repo', { id, name: r.name }))))),
+      h('.row', {}, h('button', { type: 'button', onclick: () => addRepositories(id, new Set(now.repos.filter(r => r.copied).map(r => r.name.toLowerCase()))) }, 'Add repositories'))]))
     memory.replaceChildren(switchRow('Use memory in this project', state.memory ? 'Chats here know what Swarm remembers about you, and can add to it.' : 'Memory is off in Settings, so this makes no difference now.', now.memory, on => send('project/save', { id, memory: on })))
     guides.replaceChildren(...tidy(guidesSection(now.guides, id)))
     const pick = what => ref => send('project/model', { ...ref, id, for: what })
@@ -444,6 +446,27 @@ function settingsTab(id, body, of) {
         h('button.text', { onclick: () => pickModel(pick('add'), 'Add a model', { other: true }).catch(e => tell(e.message)) }, 'Add a model')),
       part('Threads at once'), threadLimit(now)]))
   }
+}
+/** Ticks link and unlink as they're pressed. [on] has the names of what's linked. */
+function addRepositories(id, on) {
+  let all = null, problem = null
+  const bad = h('p.bad', { role: 'alert' }), list = h('.models', {})
+  const search = h('input', { type: 'search', placeholder: 'Search, or type owner/name', 'aria-label': 'Search repositories', oninput: draw, onkeydown(e) { if (e.key === 'Enter') e.preventDefault() } })
+  async function turn(name, to) {
+    bad.textContent = ''
+    try { await send('project/repo', { id, name, on: to }); on[to ? 'add' : 'delete'](name.toLowerCase()); return true } catch (e) { bad.textContent = e.message } finally { draw() }
+  }
+  function draw() {
+    const typed = search.value.trim(), some = (all || []).filter(r => r.name.toLowerCase().includes(typed.toLowerCase()))
+    const other = all && typed.includes('/') && !some.some(r => r.name.toLowerCase() === typed.toLowerCase())
+    list.replaceChildren(...tidy([!all && h('p.quiet', {}, 'Looking on GitHub…'), problem && h('p.quiet', {}, problem),
+      some.map(r => h('label.pick', {}, h('input', { type: 'checkbox', checked: on.has(r.name.toLowerCase()), onchange() { turn(r.name, this.checked) } }), h('span.grow', {}, r.name, (r.closed || r.about) && h('span.quiet', {}, [r.closed && 'Private', r.about].filter(Boolean).join(' · '))))),
+      other ? h('button.pick', { type: 'button', async onclick() { if (await turn(typed, true)) { search.value = ''; draw() } } }, `Add "${typed}"`)
+        : all && !problem && !some.length && h('p.quiet', {}, 'None of yours match. Type owner/name to add one from someone else.')]))
+  }
+  draw()
+  ask({ title: 'Add repositories', yes: null, no: 'Done', body: [search, bad, list] })
+  send('project/repos').then(got => { all = got.repos }).catch(e => { problem = e.message; all = [] }).finally(draw)
 }
 function threadLimit({ threadsAuto: auto, threadsAtOnce: most }) {
   const to = (a, n) => send('threads/limit', { auto: a, most: n })

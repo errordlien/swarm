@@ -74,7 +74,8 @@ private fun version(v: DocVersion) = buildJsonObject { put("file", v.file); put(
 
 /** Everything about one project that its own page shows, beyond what's in every tab's list. */
 internal fun projectView(s: SwarmState, p: Project): JsonObject = buildJsonObject {
-    put("instructions", p.instructions); put("repos", p.repos); put("memory", p.memory)
+    put("instructions", p.instructions); put("memory", p.memory)
+    putAll("repos", p.linkedRepos.map { r -> buildJsonObject { put("name", visible(r.name)); if (r.copied) put("copied", true) } })
     putAll("files", p.files.map(::fileView))
     putAll("docs", p.documents.map { d -> buildJsonObject { put("name", visible(d.name)); version(d.version).forEach { (k, v) -> put(k, v) }; putAll("past", d.past.map(::version)) } })
     putAll("folders", p.links.map { f ->
@@ -155,7 +156,7 @@ internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, mo
             fun Project.edited() = copy(
                 name = b.text("name")?.trim()?.take(60)?.ifEmpty { null } ?: name, instructions = b.text("instructions")?.take(50_000) ?: instructions,
                 icon = b.text("icon")?.take(40) ?: icon, color = b.text("color")?.take(20) ?: color, group = b.text("group")?.trim()?.take(Project.MAX_GROUP) ?: group,
-                goal = b.text("goal")?.replace('\n', ' ')?.trim()?.take(Project.MAX_GOAL) ?: goal, repos = b.text("repos")?.trim()?.take(Project.MAX_REPOS) ?: repos, memory = b.flag("memory") ?: memory,
+                goal = b.text("goal")?.replace('\n', ' ')?.trim()?.take(Project.MAX_GOAL) ?: goal, memory = b.flag("memory") ?: memory,
             )
             if (b.text("id") != null) { change { it.edited() }; return buildJsonObject { put("id", need("id")) } }
             need("name")
@@ -163,6 +164,8 @@ internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, mo
             swarm.saveProject(new)
             return buildJsonObject { put("id", new.id) }
         }
+        "project/repos" -> return buildJsonObject { putAll("repos", swarm.repositories().map { r -> buildJsonObject { put("name", r.name); put("about", visible(r.about)); if (r.closed) put("closed", true) } }) }
+        "project/repo" -> { val name = need("name"); change { if (on()) it.linkingRepo(name) else it.unlinkingRepo(name) } }
         "project/delete" -> if (project().isChannel) swarm.deleteChannel(need("id")) else swarm.deleteProject(need("id"))
         "project/file/remove" -> change { p -> p.copy(files = p.files.filter { it.id != need("file") }) }
         "project/folder/remove" -> { change { it.unlinking(need("folder")) }; swarm.dropLooseFolders() }

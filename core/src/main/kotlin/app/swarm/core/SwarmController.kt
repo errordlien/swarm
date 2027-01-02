@@ -361,6 +361,7 @@ class SwarmController(
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet() + settings.projects.flatMap { p -> p.docs.flatMap { it.files } }) }
+                if (store.unreadable == 0) runCatching { engine.checkouts.tidy(chats.map { it.id }.toSet()) }
                 mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem, homeId = settings.homeDevice?.id?.takeIf { !leads }) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
@@ -631,6 +632,7 @@ class SwarmController(
     fun delete(id: String) {
         if (state.value.chats[id]?.busy == true || state.value.home == null) halt(id)
         browsing.forget(id)
+        scope.launch(Dispatchers.IO) { engine.checkouts.forget(id) }
         dropMail(setOf(id))
         mutable.update { s ->
             val chat = s.chats[id] ?: return@update s
@@ -1245,7 +1247,7 @@ class SwarmController(
         val away = started.folder?.takeIf { leads }?.let { path -> (started.tied?.takeIf { it != HERE } ?: model.device)?.let { it to path } }
         val mounts = folders.mounts(linked).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
         // Taken together with the address, in case Settings changes both while the reply is going.
-        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
+        val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, repos = project?.onGitHub.orEmpty(), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
             far = borrowed?.second, lent = if (leads) { have -> links.lent(mounts, turn?.alone != null, have) } else null,
             web = state.value.webOnTeam(started))
         start(started.id, reply) {
@@ -2139,7 +2141,7 @@ class SwarmController(
                     if (ask is Ask.Compare) sync.serve(link().id, ask, wire, { trusts(from) }, shared)
                     if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
                 }
-                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
+                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || ask is Ask.Repositories || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
                     val shared = { device(from)?.chats == true }
                     if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
                     when (ask) {
@@ -2161,13 +2163,14 @@ class SwarmController(
                             if (ask.token == null) disconnectVault() else if (!ask.moving || (state.value.settings.vault == null && !state.value.vaultBusy)) connectVault(ask.token)
                             wire.send(Told.Ok)
                         }
+                        is Ask.Repositories -> wire.send(try { Told.Repositories(engine.repositories()) } catch (e: ChatException) { Told.Repositories(emptyList(), e.message) })
                         is Ask.Live -> { takeOver(ask); live.tell(link().id, ask, wire, shared) }
                         is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) }
                         is Ask.Hold -> { mine(ask.messageId)?.let { browsing.hold(it, ask.on) }; wire.send(Told.Ok) }
                         else -> Unit
                     }
                 }
-                ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault -> wire.send(Told.No("That device doesn't do the work of others any more."))
+                ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || ask is Ask.Repositories -> wire.send(Told.No("That device doesn't do the work of others any more."))
                 else -> host.serve(from, ask, wire)
             }
         }
@@ -2957,7 +2960,7 @@ class SwarmController(
     /** An older Swarm would take a watch for a coordinator, so [team] stays out of that. */
     private fun handover(chat: Conversation, model: ModelRef, instructions: String, reply: Message, history: List<Message>, team: Team?, alone: Boolean = false): Ask.Run {
         fun there(ref: ModelRef?) = ref?.let { if (it.device == model.device) it.copy(device = null) else it.copy(device = it.device ?: "elsewhere") }
-        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(chat.id), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team?.takeIf { !it.alone || it.behind == null }, state.value.project(chat.projectId)?.links.orEmpty(), web = state.value.webOnTeam(chat))
+        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(chat.id), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team?.takeIf { !it.alone || it.behind == null }, state.value.project(chat.projectId)?.links.orEmpty(), repos = state.value.project(chat.projectId)?.onGitHub.orEmpty(), web = state.value.webOnTeam(chat))
     }
 
     /** Trying again won't help. */
@@ -3441,6 +3444,13 @@ class SwarmController(
     fun runCodeHere(on: Boolean) {
         mutable.update { it.copy(settings = it.settings.copy(localCode = on)) }
         saveSettings()
+    }
+
+    /** The repositories the person can link to a project, from GitHub. Throws a [ChatException] that says why there are none. */
+    suspend fun repositories(): List<GitHubRepository> {
+        val home = state.value.home ?: return engine.repositories()
+        val told = try { links.ask(home.id, Ask.Repositories) } catch (e: UnreachableException) { throw e } catch (e: ChatException) { throw ChatException("${visible(home.name)} needs the newest Swarm to list your repositories. Until then, type them as owner/name.", e) }
+        return (told as? Told.Repositories ?: throw UnreachableException()).let { if (it.problem != null) throw ChatException(it.problem) else it.all }
     }
 
     /** Whether this device could run code in Docker. */

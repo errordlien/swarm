@@ -119,6 +119,9 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     fun codeTool(files: ChatFiles, workshop: Workshop? = null, offers: Offers = Offers()): Tool =
         boxTool(files, workshop, offers) { job -> ranFrom(ask("sandbox/run") { post(JobBody(job, workshop?.session)) }) }
 
+    /** Runs something there that leaves nothing behind. */
+    suspend fun runCode(job: CodeJob): Ran = ranFrom(ask("sandbox/run") { post(JobBody(job, null)) })
+
     /** Looks something up, and remembers in [found] which pages came back. */
     fun searchTool(found: FoundPages): Tool = Tool(
         SEARCH, "Search the web",
@@ -309,7 +312,7 @@ internal fun saveTool(files: ChatFiles, folders: Spots, seen: MutableMap<String,
     "save_to_folder", "Save a file in a folder",
     "Puts a file from this chat into a linked folder, or replaces the one that's there. The chat keeps the one it replaces. Use it when the person wanted a file in a folder changed, or something new put in one.",
     schema(Triple("file_name", "string", "Name of the file in this chat"), Triple("path", "string", if (folders.named) "Where it goes, starting with the folder's name and ending in the file's" else "Where it goes in the working folder, ending in the file's name")),
-    extra = true, doubt = { args, _ -> changeDoubt(folders.orNull(args.text("path"))) }, covers = { folders.orNull(it.text("path"))?.mount?.key.orEmpty() }, about = { if (folders.named) folders.orNull(it.text("path"))?.mount?.where else null },
+    extra = true, known = { folders.orNull(it.text("path"))?.mount?.files is Checkout }, doubt = { args, _ -> changeDoubt(folders.orNull(args.text("path"))) }, covers = { folders.orNull(it.text("path"))?.mount?.key.orEmpty() }, about = { if (folders.named) folders.orNull(it.text("path"))?.mount?.where else null },
 ) { args ->
     try {
         val typed = args.text("file_name") ?: throw ChatException("\"file_name\" is missing.")

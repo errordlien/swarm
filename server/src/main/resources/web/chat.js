@@ -26,7 +26,7 @@ const goChannel = id => go(`lead/${id}`, () => here('open/channel', { id }))
 // Tools
 
 const TOOL_ICONS = [
-  [/^run_command$/, 'terminal'], [/^run_code$|pull_request/, 'code'], [/^read_web_page$|^browser_|web/, 'language'],
+  [/^run_command$|^run_in_repository$/, 'terminal'], [/^run_code$|pull_request|^push_changes$|^repository_changes$/, 'code'], [/^read_web_page$|^browser_|web/, 'language'],
   [/^(edit_file|edit_github_file|write_file|save_to_folder|update_project_doc|create_project_doc|edit_document|edit_spreadsheet|edit_pdf)$/, 'edit_note'],
   [/^search|search$/, 'search'], [/^(make|edit)_image$/, 'image'], [/_thread$/, 'hub'], [/_channel$/, 'forum'], [/^(remember|forget|recall)$/, 'bookmark'],
   [/^list_f/, 'folder_open'], [/mail/, 'mail'], [/event/, 'calendar_month'], [/^list_project_docs$/, 'description'], [/^use_skill$/, 'school'], [/^(make_|read_|open_document$)/, 'description'],

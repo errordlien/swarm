@@ -103,7 +103,7 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
             name, title, about, parse("{\"type\":\"object\",\"properties\":{$fields${if (more.isEmpty()) "" else ",\n$more"}},\"required\":[${if (folders == null) "\"file_name\"" else ""}]}") as JsonObject,
             asks = changes && folders != null, extra = true,
             // A copy in the chat changes nothing of theirs.
-            known = { args -> folders == null || args.text("path").isNullOrBlank() || spot(args).let { it != null && !inPlace(it, args) } },
+            known = { args -> folders == null || args.text("path").isNullOrBlank() || spot(args).let { it != null && (it.mount.files is Checkout || !inPlace(it, args)) } },
             doubt = { args, _ -> changeDoubt(spot(args)) },
             covers = { args -> spot(args)?.mount?.key.orEmpty() }, about = { args -> if (changes && folders?.named == true) spot(args)?.mount?.where else null },
         ) { args ->

@@ -128,6 +128,7 @@ Do the one change that was asked for, with these steps in this order. Don't skip
 
 1. See how you can work.
 - With a folder where you can run commands: use git and the project's own tools there.
+- With a copy of the repository (you have push_changes): change it with your file tools and test with run_in_repository. It has no Git history, and push_changes makes the branch and the commit.
 - With only GitHub: read with read_github_file and change with edit_github_file, which starts your branch. You can't run anything there, so the checks on the pull request are your only test.
 - With neither: say so, and ask for a folder or for GitHub with a token in Settings. Then stop.
 
@@ -139,7 +140,7 @@ Do the one change that was asked for, with these steps in this order. Don't skip
 - Read the code that calls what you'll change, and its tests.
 Then say in a few lines which files you'll change and how. Ask only if the request could mean quite different things.
 
-4. Work on a branch, never on the main one. In a folder, run git status first. If there are changes you didn't make, stop and ask. Otherwise git fetch, then start a branch with a short name from the newest main. If you're already on the branch for this job, stay on it.
+4. Work on a branch, never on the main one. In a folder, run git status first. If there are changes you didn't make, stop and ask. Otherwise git fetch, then start a branch with a short name from the newest main. If you're already on the branch for this job, stay on it. A copy needs none of this.
 
 5. Change the files piece by piece, with old_text and new_text.
 - Never send the whole of a file that exists already, with any tool. What you leave out is lost.
@@ -149,9 +150,9 @@ Then say in a few lines which files you'll change and how. Ask only if the reque
 
 6. Test it. In a folder, build the project and run the tests for what you changed, then whatever it runs on every pull request. Read what they print. When something fails, fix the code, not the test, unless the test is what's wrong. If the same thing fails three times, stop and show the person what it says and what you tried.
 
-7. Look it over. Run git diff, or on GitHub read the changed parts again on your branch. Take out anything that doesn't belong, and put back anything that got lost. Make sure there are no passwords or keys in it.
+7. Look it over. Run git diff, in a copy use repository_changes, or on GitHub read the changed parts again on your branch. Take out anything that doesn't belong, and put back anything that got lost. Make sure there are no passwords or keys in it.
 
-8. Open a pull request. In a folder, add the files you changed by name, commit and push your branch. Use the tool that creates pull requests, or gh pr create. If you couldn't run the tests, open it as a draft, look at its checks, and fix what fails on the same branch. Say in it what changes, why, and how it was tested.
+8. Open a pull request. In a folder, add the files you changed by name, commit and push your branch; in a copy, use push_changes. Use the tool that creates pull requests, or gh pr create. If you couldn't run the tests, open it as a draft, look at its checks, and fix what fails on the same branch. Say in it what changes, why, and how it was tested.
 
 Don't merge it, push to the main branch or force a push, unless the person asks for that.
 End with the link, what changed, and what you tested. Only say that tests pass if you saw them pass.

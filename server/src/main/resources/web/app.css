@@ -184,6 +184,8 @@ button.open, button.memory { display: flex; align-items: center; gap: .8rem; wid
 .models { display: flex; flex-direction: column; max-height: 50dvh; overflow-y: auto; margin: 0 -.4rem; }
 .models h3 { padding: .7rem .8rem .2rem; font-weight: 500; }
 .pick { display: flex; align-items: center; gap: .7rem; text-align: left; background: none; padding: .55rem .8rem; overflow-wrap: anywhere; flex: none; }
+label.pick { flex-direction: row; margin: 0; font-weight: inherit; color: inherit; }
+label.pick input { flex: none; width: auto; margin: 0; }
 .pick .quiet { display: block; font-weight: 400; }
 .pick[aria-selected=true] { background: var(--soft); color: var(--on-soft); }
 .project-icon { display: inline-grid; place-items: center; flex: none; line-height: 1; color: var(--own); background: color-mix(in srgb, var(--own) 16%, transparent); }

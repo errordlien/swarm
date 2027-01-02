@@ -56,6 +56,8 @@ internal data class Work(
     val team: Team? = null,
     /** Folders linked to the chat's project. */
     val folders: List<Mount> = emptyList(),
+    /** Repositories linked to the chat's project, like "owner/name". */
+    val repos: List<String> = emptyList(),
     /** The project's own files, for tools to use by name. */
     val shelf: List<Attachment> = emptyList(),
     /** Documents of the chat's project, or for an assistant on a server, of every project. */
@@ -120,6 +122,7 @@ internal class Engine(
     private val web = baseHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).build()
     private val mcp = McpClient(web)
     private val gitHub = GitHub(web)
+    val checkouts = Checkouts(store, gitHub)
     private val builtIns = builtIns(web, pdf)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
@@ -290,7 +293,7 @@ internal class Engine(
                     checkpoint()
                 }
                 // The server may be gone, and then this device's own tools take over.
-                if (tools.isNotEmpty() && calls.any { it.name == ServerTools.CODE } && (doubted.remove(work.blank.id) or (server?.wentWrong() == true))) {
+                if (tools.isNotEmpty() && calls.any { it.name == ServerTools.CODE || it.name == RUN_IN_REPOSITORY } && (doubted.remove(work.blank.id) or (server?.wentWrong() == true))) {
                     all = equip()
                     tools = all
                 }
@@ -660,8 +663,10 @@ internal class Engine(
         val tools = mutableListOf<Tool>()
         val open = folder?.takeIf { computer != null }?.let(::File)
         val vault = vault?.takeIf { it.on && work.secrets }
-        if (work.folders.isNotEmpty()) {
-            val places = places(work)
+        val github = gitHubToken(settings)
+        val copies = if (work.repos.isEmpty()) null else copies(work, github)
+        if (inFolders(work)) {
+            val places = places(work) + copies?.mounts.orEmpty()
             tools += fileTools(places, pdf = pdf)
             if (computer != null) places.filter { it.folder != null }.ifEmpty { null }?.let { tools += commandTool(it, vault = vault) }
         } else if (open != null) tools += computer!!(open).map { if (vault != null && it.name == "run_command") commandTool(listOf(Mount("", "", "", readOnly = false, LocalFiles(open), open)), named = false, vault) else it }
@@ -669,7 +674,6 @@ internal class Engine(
         // Their own links are their go-ahead.
         val said = work.history.filter { it.role == Role.USER && !it.fromTeam }.joinToString("\n") { it.text }
         linksIn(said).forEach(pages::add)
-        val github = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { s -> key(s.id)?.let { if (it.startsWith("pass://")) try { real(s, it) } catch (_: ChatException) { null } else it } }
         tools += gitHub.tools(github) { spot -> work.history.any { it.role == Role.USER && spot in it.text } }
         val offers = if (settings.serverTools) server?.offers() else null
         // With nobody watching, a service asks about every call, and a reader can't.
@@ -683,13 +687,17 @@ internal class Engine(
         }
         // Only where there's something to do with what it finds.
         if (vault != null && tools.any { it.name == "run_command" || it.name == FILL_LOGIN }) tools += vault.findTool()
-        val spots = if (work.folders.isNotEmpty()) Spots(places(work), true) else open?.let { Spots(listOf(Mount("", "", "", readOnly = false, LocalFiles(it), it)), false) }
+        val spots = if (inFolders(work)) Spots(places(work) + copies?.mounts.orEmpty(), true) else open?.let { Spots(listOf(Mount("", "", "", readOnly = false, LocalFiles(it), it)), false) }
         // Documents are worked on there the way Claude does. This device's own tools are for when it's away.
         val box = if (offers?.code == true) null else near()
         val workshop = if (box?.offers?.office == true || (offers?.code == true && offers.office)) Workshop(sessionOf(work.chatId), spots, fetched.getOrPut(work.chatId) { ConcurrentHashMap() }) else null
         if (offers?.code == true) tools += server!!.codeTool(files, workshop, offers) else if (box != null) tools += boxTool(files, workshop, box.offers) {
             try { ranFrom(box.run(it, workshop?.session)) } catch (e: ChatException) { doubted += work.blank.id; throw e }
         } else if (settings.localCode) local?.let { tools += it.tool(files) }
+        if (copies != null) {
+            val run: (suspend (CodeJob) -> Ran)? = if (offers?.code == true) server!!::runCode else if (box != null) { job -> try { ranFrom(box.run(job, null)) } catch (e: ChatException) { doubted += work.blank.id; throw e } } else null
+            tools += copies.tools(run, online = (if (offers?.code == true) offers else box?.offers)?.internet == true)
+        }
         if (workshop == null) {
             tools += makeTools(pdf, files)
             tools += editTools(pdf, files, ::keep, spots)
@@ -708,7 +716,25 @@ internal class Engine(
         val (lent, away) = work.lent?.invoke(connected.mapTo(HashSet()) { it.id }) ?: (emptyList<Tool>() to emptyList())
         lent.forEach { tool -> tools += tool.named(free(tool.name, names)) }
         if (vault != null && lent.any { it.name == "run_command" || it.name == USE_SSH } && tools.none { it.name == Vault.FIND }) tools += vault.findTool()
-        return Kit(tools.take(MAX_TOOLS), aboutServices(settings.servers, without, away, (tools.size - MAX_TOOLS).coerceAtLeast(0)))
+        val about = aboutServices(settings.servers, without, away, (tools.size - MAX_TOOLS).coerceAtLeast(0))
+        return Kit(tools.take(MAX_TOOLS), listOfNotNull(copies?.about(tools.any { it.name == RUN_IN_REPOSITORY }), about).joinToString("\n\n"))
+    }
+
+    /** The token the person gave GitHub's tool server, which Swarm uses for its own tools as well. */
+    private suspend fun gitHubToken(settings: Settings): String? = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { s -> key(s.id)?.let { if (it.startsWith("pass://")) try { real(s, it) } catch (_: ChatException) { null } else it } }?.ifBlank { null }
+
+    /** What the person can link to a project. Throws a [ChatException] that says what's missing. */
+    suspend fun repositories(): List<GitHubRepository> = gitHub.repositories(gitHubToken(settings()) ?: throw ChatException("Connect GitHub first, in Settings under Tools. Then your repositories are listed here."))
+
+    /** Whether files go by the name of the folder they're in, and not just by their path in the one that was picked. */
+    private fun inFolders(work: Work) = work.folders.isNotEmpty() || work.repos.isNotEmpty()
+
+    private fun copies(work: Work, token: String?): RepoTools {
+        val taken = places(work).mapTo(HashSet()) { it.name.lowercase() }
+        return RepoTools(gitHub, token, work.repos.associate { repository ->
+            val (owner, name) = repository.split('/')
+            (sequenceOf(name, "$owner-$name") + generateSequence(2) { it + 1 }.map { "$owner-$name-$it" }).first { taken.add(it.lowercase()) } to checkouts.open(work.chatId, repository, token)
+        })
     }
 
     /** Hands a question to a reader that knows nothing else: see [READER]. */
@@ -853,8 +879,8 @@ internal class Engine(
         val system = listOfNotNull(
             work.instructions.trim().ifEmpty { null },
             "You're working in the folder ${work.folder} on the person's computer (${System.getProperty("os.name")}). Use your tools to look before you answer, and to check your work."
-                .takeIf { work.folder != null && work.folders.isEmpty() && tools.isNotEmpty() },
-            places(work).takeIf { work.folders.isNotEmpty() && tools.isNotEmpty() }?.let { places ->
+                .takeIf { work.folder != null && !inFolders(work) && tools.isNotEmpty() },
+            places(work).takeIf { inFolders(work) && it.isNotEmpty() && tools.isNotEmpty() }?.let { places ->
                 "You can work in these folders of the person's, wherever they are. Paths start with the folder's name.\n" +
                     places.joinToString("\n") { "- ${it.name}/: ${it.where}${if (it.readOnly) " (read only)" else ""}" } +
                     "\nUse your tools to look before you answer, and to check your work. If a folder can't be reached, say so."
