@@ -84,13 +84,33 @@ internal class LinkedFolders(
         }
     }
 
+    /** A folder the person picked on [device], for a chat. It's used from here, and can only be reached there. */
+    fun picked(device: String, path: String, beside: List<Mount>): Mount {
+        val last = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+        val base = visible(last).replace(Regex("[/\\\\:\\p{Cntrl}]+"), " ").trim().trim('.').ifEmpty { "Working folder" }.take(60)
+        val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { n -> beside.none { it.name.equals(n, ignoreCase = true) } }
+        val folder = ProjectFolder(id = PICKED + path, name = name, kind = FolderKind.DEVICE, where = path, on = mapOf(device to state().nameOf(device)))
+        return Mount(name, visible(folder.whereabouts()).take(300), folder.id, readOnly = false, Routed(folder, null, passOn = false))
+    }
+
+    /** A folder on this device that the person lets AI work in, by what other devices call it. */
+    private fun own(id: String): File? = id.removePrefix(PICKED).takeIf { id.startsWith(PICKED) && places?.paths == true }?.takeIf { it in state().settings.run { sharedFolders + pickedFolders.orEmpty() } }?.let(::File)
+
+    /** The folder that [id] stands for here, if commands can run in it. */
+    fun forCommands(id: String): Mount? {
+        own(id)?.let { return Mount(it.name, it.path, id, readOnly = false, LocalFiles(it), it) }
+        return live(id)?.let { mounts(listOf(it)).single() }?.takeIf { it.folder != null }
+    }
+
     /** Does what a linked device asked. */
     suspend fun serve(ask: Ask.Folder, wire: Wire) {
-        val folder = live(ask.id)
+        val own = own(ask.id)
+        val folder = if (own != null) ProjectFolder(id = ask.id, name = own.name, kind = FolderKind.DEVICE, where = own.path, on = emptyMap()) else live(ask.id)
         val held = held(ask.id)
         val content = ask.size?.let { wire.read(MAX_CONTENT) }
         val files = when {
-            folder == null -> throw ChatException("That folder isn't linked to a project any more.")
+            folder == null -> throw ChatException(if (ask.id.startsWith(PICKED)) "Swarm isn't allowed to work in that folder on that device. Pick it there again." else "That folder isn't linked to a project any more.")
+            own != null -> LocalFiles(own)
             held != null -> open(ask.id, held)
             // The device that asked may only be linked to this one. Once is enough, or two devices could ask each other forever.
             ask.passOn -> Routed(folder, null, passOn = false)

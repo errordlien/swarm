@@ -56,8 +56,12 @@ class Tool(
     val about: (JsonObject) -> String? = { null },
     /** What a file it writes holds now, to show what will change. */
     val before: suspend (JsonObject) -> String? = { null },
+    /** For a tool on another device: this one as it is for one call, once that device has looked at it. The flag is the same as for [doubt]. */
+    val ready: (suspend (JsonObject, Boolean) -> Tool)? = null,
     val run: suspend (JsonObject) -> ToolResult,
 ) {
+    internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, run)
+
     fun forModel(): JsonObject = buildJsonObject {
         put("type", "function")
         put("function", buildJsonObject { put("name", name); put("description", description); put("parameters", schema) })

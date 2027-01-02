@@ -504,7 +504,7 @@ def main():
     assert self_signing in after['device_keys'][BOT][devices()[0]]['signatures'][BOT]
     errol.say(room, 'With new keys')
     errol.hear('You said: With new keys')
-    found = inside_data('grep -rlE "sk-very-secret|Morning brief|With new keys" /data; ls -d /data/matrix 2>/dev/null; stat -c %u /data/people')
+    found = inside_data('grep -rslE "sk-very-secret|Morning brief|With new keys" /data; ls -d /data/matrix 2>/dev/null; stat -c %u /data/people')
     assert found == '10095', found
 
     step('With the key only on their devices')
@@ -520,7 +520,9 @@ def main():
     assert phone['secret'] not in json.dumps(after)
     errol.say(room, 'Still there?')
     errol.hear('You said: Still there?')
-    assert not inside_data(f'grep -rlE "{phone["secret"]}|{code}|Still there" /data; ls /data/people | grep "[.]"; true')
+    # -s, because a file it's replacing meanwhile is gone by the time grep gets to it.
+    found = inside_data(f'grep -rslE "{phone["secret"]}|{code}|Still there" /data; ls /data/people | grep "[.]"; true')
+    assert not found, found
     restart()
     errol.hear("I've restarted, so I'm locked", 60)
     after = state()
