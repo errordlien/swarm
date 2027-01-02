@@ -6,6 +6,8 @@ import app.swarm.core.Attachment
 import app.swarm.core.Block
 import app.swarm.core.CallState
 import app.swarm.core.ChatException
+import app.swarm.core.CheckItem
+import app.swarm.core.CheckState
 import app.swarm.core.Form
 import app.swarm.core.Conversation
 import app.swarm.core.DiffRow
@@ -23,6 +25,7 @@ import app.swarm.core.artifactName
 import app.swarm.core.away
 import app.swarm.core.channel
 import app.swarm.core.channelsRead
+import app.swarm.core.checklist
 import app.swarm.core.choice
 import app.swarm.core.coordinatorModel
 import app.swarm.core.emojiIn
@@ -43,6 +46,8 @@ import app.swarm.core.obstacle
 import app.swarm.core.parseMarkdown
 import app.swarm.core.parsePatch
 import app.swarm.core.placeFor
+import app.swarm.core.plan
+import app.swarm.core.planning
 import app.swarm.core.refines
 import app.swarm.core.stage
 import app.swarm.core.thread
@@ -163,9 +168,14 @@ internal suspend fun screen(a: Assistant, id: String?): Screen = id?.takeIf { Re
 /** The arguments a comparison shows instead. */
 private val CHANGED = setOf("Content", "Old text", "New text")
 
+internal fun checksView(items: List<CheckItem>) = JsonArray(items.map { buildJsonObject { put("text", it.text); put("state", it.state.name) } })
+
 private fun callView(call: ToolCall) = buildJsonObject {
     put("name", call.name); put("title", visible(call.title)); put("state", call.state.name)
-    toolArguments(call.arguments).firstOrNull()?.second?.replace(Regex("\\s+"), " ")?.take(200)?.let { put("hint", it) }
+    val items = call.checklist()
+    items?.let { put("checklist", checksView(it)); put("hint", "${it.count { i -> i.state == CheckState.DONE }} of ${it.size} done") }
+    call.plan()?.let { put("plan", markdownView(it)) }
+    if (items == null) (call.plan() ?: toolArguments(call.arguments).firstOrNull()?.second)?.replace(Regex("\\s+"), " ")?.take(200)?.let { put("hint", it) }
     call.why?.let { put("why", visible(it)) }
     if (call.asking) { put("asking", true); put("once", call.once); call.always?.let { put("always", visible(it)) }; put("details", callDetails(call)) }
     call.form?.takeIf { call.asking }?.let { put("form", formView(it)) }
@@ -200,6 +210,7 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
         else put("said", if (from == "task") m.text.removePrefix("[").trimEnd().removeSuffix("]").removeSuffix(":") else m.text)
         if (m.research) put("research", true)
         if (m.review) put("review", true)
+        if (m.plan) put("plan", true)
         m.skill?.let { put("skill", it) }
         if (m.refines) put("refines", true)
     } else {
@@ -265,6 +276,8 @@ internal fun JsonObjectBuilder.chats(s: SwarmState, main: String, drawn: Drawn, 
     val path = open.path()
     putJsonObject("open") {
         put("id", open.id)
+        if (open.planning) put("planning", true)
+        open.checklist()?.let { put("checklist", checksView(it)) }
         put("path", JsonArray(path.map { JsonPrimitive(it.id) }))
         // Which of its versions each message is.
         putJsonObject("versions") {

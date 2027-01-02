@@ -56,6 +56,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RateReview
@@ -130,6 +131,9 @@ import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
 import app.swarm.core.artifacts
+import app.swarm.core.checklist
+import app.swarm.core.codes
+import app.swarm.core.planning
 import app.swarm.core.away
 import app.swarm.core.channel
 import app.swarm.core.fromMain
@@ -161,7 +165,9 @@ private val ReadingWidth = 768.dp
 /** With [more] on lines of its own. */
 internal fun String.adding(more: String) = if (more.isEmpty()) this else if (isBlank()) more else "${trimEnd()}\n\n$more"
 
-data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false, val review: Boolean = false, /** The skill to use, by id. */ val skill: String? = null)
+data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false, val review: Boolean = false, /** The skill to use, by id. */ val skill: String? = null, /** Whether to approve a plan first, or null for however the chat is now. */ val plan: Boolean? = null) {
+    fun plans(state: SwarmState) = (plan ?: (state.open?.planning == true)) && state.codes(1)
+}
 
 @Composable
 fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: (SettingsPage?) -> Unit, onProject: (String) -> Unit) {
@@ -211,7 +217,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                         draft, state, swarm, platform, starts, { onSettings(SettingsPage.MODELS) }, { onSettings(SettingsPage.SKILLS) }, change,
                         onSend = {
                             val now = drafts[place] ?: Draft()
-                            if (swarm.begin(now.text, now.files, now.research && state.searches, now.review, now.skill)) drafts.remove(place)
+                            if (swarm.begin(now.text, now.files, now.research && state.searches, now.review, now.skill, now.plans(state))) drafts.remove(place)
                         },
                     )
                     if (centred) Box(Modifier.weight(1f)) { if (draft == Draft()) Starters(state, swarm, platform, start) }
@@ -425,6 +431,7 @@ private fun UserMessage(chat: Conversation, message: Message, skill: String?, bu
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (message.plan) Text("Plan first", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             if (message.research || message.review) Text(if (message.research) "Research" else "Code review", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             skill?.let { Text(it, Modifier.padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
             Versions(chat, message, busy, swarm)
@@ -465,7 +472,7 @@ private fun Reply(chat: Conversation, message: Message, corrected: Boolean, stat
             step.calls.forEachIndexed { i, call ->
                 val thread = if (chat.isCoordinator && call.name == "start_thread") call.thread()?.let(state.chats::get) else null
                 val idea = if (chat.isCoordinator) call.channel() else null
-                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call, if (at to i == lastBrowser) ({ watching = call.browser }) else null, { platform.openUrl(it) }) { answer, filled -> swarm.answer(message, at, i, answer, filled) }
+                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call, platform, if (at to i == lastBrowser) ({ watching = call.browser }) else null) { answer, filled -> swarm.answer(message, at, i, answer, filled) }
                 call.files.forEach { MadeFile(it, swarm, platform, state.arrived) }
             }
         }
@@ -590,6 +597,7 @@ internal fun Composer(
     var offering by remember { mutableStateOf(false) }
     val skills = state.skills.filter { it.on }
     val researching = draft.research && state.searches
+    val planning = draft.plans(state)
     var problem by remember { mutableStateOf<String?>(null) }
     val shape = RoundedCornerShape(24.dp)
     val cursor = remember { FocusRequester() }
@@ -608,6 +616,7 @@ internal fun Composer(
     ) {
         if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { it.copy(files = it.files - gone) } }
         state.open?.takeIf { it.isCoordinator && state.onTeam(it) }?.let { TeamStrip(it, state, swarm) }
+        remember(state.open) { state.open?.checklist() }?.let { Checklist(it, state.openId.orEmpty()) }
         state.folder?.let { folder ->
             Tag(Icons.Outlined.FolderOpen, "Working in $folder" + state.folderDevice?.let { " on ${it.name}" }.orEmpty(), "Stop working in this folder", !state.replying) { swarm.workIn(null) }
         }
@@ -632,6 +641,7 @@ internal fun Composer(
         if (researching || draft.review) {
             Tag(if (researching) Icons.Outlined.TravelExplore else Icons.Outlined.RateReview, if (researching) "Research" else "Code review", "An ordinary answer instead") { onChange { it.copy(research = false, review = false) } }
         }
+        if (planning) Tag(Icons.Outlined.Map, "Plan first", "Go ahead without a plan") { onChange { it.copy(plan = false) } }
         draft.skill?.let { id -> skills.firstOrNull { it.id == id } }?.let { skill ->
             Tag(Icons.Outlined.School, skill.name, "Don't use this skill") { onChange { it.copy(skill = null) } }
         }
@@ -648,7 +658,7 @@ internal fun Composer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { field ->
                 Box {
-                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.replying) "Add something, or change course" else if (state.open?.messages.isNullOrEmpty()) hint else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (draft.text.isEmpty()) Text(if (researching) "What should be researched?" else if (draft.review) "Paste a pull request's link or code, or say what to review" else if (state.replying) "Add something, or change course" else if (planning) "What should be planned?" else if (state.open?.messages.isNullOrEmpty()) hint else "Reply", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     field()
                 }
             },
@@ -675,7 +685,7 @@ internal fun Composer(
                 Box(
                     Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(role = ButtonRole.Button) { ways = true },
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.Add, "Add files, a folder, research, a code review or a skill", Modifier.size(20.dp)) }
+                ) { Icon(Icons.Outlined.Add, "Add files, a folder, research, a code review, a plan or a skill", Modifier.size(20.dp)) }
                 DropdownMenu(ways, { ways = false }) {
                     DropdownMenuItem({ Choice("Attach files", "Pictures, documents, text and code") }, { ways = false; attach() }, leadingIcon = { Icon(Icons.Outlined.AttachFile, null) })
                     if (away.isNotEmpty() || platform.isDesktop) DropdownMenuItem(
@@ -689,6 +699,10 @@ internal fun Composer(
                     DropdownMenuItem(
                         { Choice("Review code", "A pull request, a folder's changes or code you paste") },
                         { onChange { it.copy(research = false, review = true, skill = null) }; ways = false }, leadingIcon = { Icon(Icons.Outlined.RateReview, null) },
+                    )
+                    DropdownMenuItem(
+                        { Choice("Plan first", if (state.codes(1)) "See and approve a plan before anything is changed" else "Your server needs a newer Swarm for this") },
+                        { onChange { it.copy(plan = true) }; ways = false }, enabled = state.codes(1), leadingIcon = { Icon(Icons.Outlined.Map, null) },
                     )
                     DropdownMenuItem({ Choice("Use a skill", "Instructions for a kind of job, like changing code") }, { ways = false; learning = true }, leadingIcon = { Icon(Icons.Outlined.School, null) })
                     if (state.settings.servers.any { it.on }) DropdownMenuItem({ Choice("From a service", "Prompts and files your services have ready") }, { ways = false; offering = true }, leadingIcon = { Icon(Icons.Outlined.Extension, null) })

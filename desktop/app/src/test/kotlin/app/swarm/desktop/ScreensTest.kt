@@ -249,7 +249,7 @@ class ScreensTest {
         window("browser-stepped-in-phone", 400, 860, false, typing.messages.last(), true)
         window("browser-hand-over-phone", 400, 860, true, over.messages.last(), false)
         window("browser-watching", 1180, 800, true, typing.messages.last(), false)
-        fun asks(name: String, chat: Conversation, dark: Boolean) = draw(name, 400, 860, dark, null) { ToolView(chat.messages.last().steps.last().calls.single(), {}) { _, _ -> } }
+        fun asks(name: String, chat: Conversation, dark: Boolean) = draw(name, 400, 860, dark, null) { ToolView(chat.messages.last().steps.last().calls.single(), DesktopPlatform(), {}) { _, _ -> } }
         asks("browser-typing", typing, false)
         asks("browser-over-to-you", over, true)
         draw("browser-settings", 1180, 1500, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)
@@ -659,10 +659,19 @@ class ScreensTest {
         val asks = ToolCall("2", "jobs_send", "Jobs: Send a job", "{}", CallState.WAITING, asking = true, form = form)
         store.saveChat(Conversation("jobs", "Jobs", 1, 1, listOf(Message("a", null, Role.USER, "Send job 7", createdAt = 1), Message("b", "a", Role.ASSISTANT, "", steps = listOf(Step(calls = listOf(shown))), createdAt = 2)), "b"))
         draw("screen-card", 1180, 700, dark = true, open = "jobs")
-        draw("form", 400, 860, dark = false, null) { ToolView(asks, {}) { _, _ -> } }
-        draw("form-page", 400, 400, dark = true, null) { ToolView(asks.copy(form = Form("Jobs", "Sign in first.", url = "https://jobs.example/sign-in")), {}) { _, _ -> } }
+        draw("form", 400, 860, dark = false, null) { ToolView(asks, DesktopPlatform()) { _, _ -> } }
+        draw("form-page", 400, 400, dark = true, null) { ToolView(asks.copy(form = Form("Jobs", "Sign in first.", url = "https://jobs.example/sign-in")), DesktopPlatform()) { _, _ -> } }
         var swarm: SwarmController? = null
         draw("program", 700, 860, dark = true, open = null, before = { swarm = it }) { ProgramDialog(null, swarm!!.state.value, swarm!!, DesktopPlatform()) {} }
+    }
+
+    @Test fun `draws a plan and a checklist`() {
+        val list = ToolCall("1", "update_checklist", "Update the checklist", """{"items":[{"text":"Read how quotes are added up","state":"done"},{"text":"Add GST to the total","state":"doing"},{"text":"Run the tests","state":"todo"}]}""", CallState.DONE, result = "ok")
+        val plan = ToolCall("2", "propose_plan", "Approve this plan", """{"plan":"## Add GST to quotes\n\n1. Change `total` in `src/Quote.kt`\n2. Add a **test** for it\n\nI'm unsure whether old quotes should change too."}""", CallState.WAITING, asking = true, once = true)
+        ChatStore(folder.root).saveChat(Conversation("plan", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", plan = true, createdAt = 1), Message("b", "a", Role.ASSISTANT, "I'm on it.", steps = listOf(Step(calls = listOf(list))), createdAt = 2)), "b"))
+        draw("checklist-wide", 1180, 800, dark = true, open = "plan")
+        draw("checklist-phone", 400, 800, dark = false, open = "plan")
+        draw("plan-phone", 400, 500, dark = false, open = null) { ToolView(plan, DesktopPlatform()) { _, _ -> } }
     }
 
     @Test fun `draws changes to code`() {

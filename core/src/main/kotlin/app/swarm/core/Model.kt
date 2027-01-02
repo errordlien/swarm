@@ -176,6 +176,8 @@ data class Message(
     val research: Boolean = false,
     /** The person wants a code review. */
     val review: Boolean = false,
+    /** The person wants to approve a plan before anything is changed. */
+    val plan: Boolean = false,
     /** The [Skill] the person picked for this, by id. */
     val skill: String? = null,
     /** What wrote it, for replies. */

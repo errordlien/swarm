@@ -588,11 +588,11 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 val files = b.list("files").orEmpty().map { json.decodeFromJsonElement(Attachment.serializer(), it) }
                 if (files.any { !FILE_ID.matches(it.id) }) throw Stop(400, "That isn't a file.")
                 val text = b.text("text").orEmpty().take(200_000)
-                val plain = b.flag("research") != true && b.flag("review") != true && b.text("skill") == null
+                val plain = b.flag("research") != true && b.flag("review") != true && b.flag("plan") != true && b.text("skill") == null
                 here {
                     // The chat that's also in Matrix has its own way of answering, with tasks and what was said there.
                     if (state.value.openId == a.person.value.chatId && plain && state.value.model != null) { if (text.isNotBlank() || files.isNotEmpty()) a.type(text, files) }
-                    else if (!begin(text, files, b.flag("research") == true, b.flag("review") == true, b.text("skill")) && state.value.alert == null) throw ChatException("That couldn't be sent. Try again.")
+                    else if (!begin(text, files, b.flag("research") == true, b.flag("review") == true, b.text("skill"), b.flag("plan") == true) && state.value.alert == null) throw ChatException("That couldn't be sent. Try again.")
                 }
             }
             "edit" -> here { if (!edit(message(state.value.open ?: throw ChatException("That chat is gone.")), need("text"), ours()) && state.value.alert == null) throw ChatException("That couldn't be sent. Wait for the reply to end.") }

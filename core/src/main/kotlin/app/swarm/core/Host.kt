@@ -68,7 +68,7 @@ internal class Host(
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, skills = true, browser = trusted(device) && browser() != null, lends = true, home = home)
+        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, skills = true, browser = trusted(device) && browser() != null, lends = true, home = home, coding = CODING)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {

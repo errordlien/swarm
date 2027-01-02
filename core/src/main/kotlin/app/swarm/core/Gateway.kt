@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** A tool on another device, as the model and the person get to see it. */
 @Serializable
-internal data class FarTool(val name: String, val title: String, val description: String, val schema: JsonObject, val asks: Boolean, val extra: Boolean = false, /** It can be handed secrets. */ val takes: Boolean = false, /** The tool server it's from, if any. */ val server: String? = null)
+internal data class FarTool(val name: String, val title: String, val description: String, val schema: JsonObject, val asks: Boolean, val extra: Boolean = false, /** It can be handed secrets. */ val takes: Boolean = false, /** The tool server it's from, if any. */ val server: String? = null, val reads: Boolean = false)
 
 /** What the lending device makes of one call, before it's made. */
 @Serializable
@@ -135,7 +135,7 @@ internal class Lender(
         var tools = emptyList<Pair<Tool, String?>>()
         // A tool server may take its time.
         alive(wire) { tools = tools(device, ask.place) }
-        wire.send(Told.Kit(tools.map { (tool, server) -> FarTool(tool.name, tool.title, tool.description, tool.schema, tool.asks, tool.extra, takes = server == null && tool.name == "run_command", server) }, networks(device)))
+        wire.send(Told.Kit(tools.map { (tool, server) -> FarTool(tool.name, tool.title, tool.description, tool.schema, tool.asks, tool.extra, takes = server == null && tool.name == "run_command", server, tool.reads) }, networks(device)))
     }
 
     private suspend fun tool(device: String, place: FarPlace, name: String, secrets: Map<String, String> = emptyMap()) =
@@ -308,11 +308,12 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
             before = { look?.before },
             doubt = { _, _ -> if (secrets != null) secrets else if (look?.fine == true) null else Doubt(look?.why, look?.once == true, look?.coversAll?.map { "$device $it" }, look?.always, look?.instead) },
             looks = look?.fine == true && secrets == null,
+            reads = far.reads,
             ready = null,
             run = ::use,
         )
         val plain = tool(null)
-        return Tool(plain.name, plain.title, plain.description, plain.schema, extra = plain.extra, ready = { arguments, outside, web ->
+        return Tool(plain.name, plain.title, plain.description, plain.schema, extra = plain.extra, reads = plain.reads, ready = { arguments, outside, web ->
             var look: FarLook? = null
             talk(device, Ask.Look(place, far.name, if (vault == null) arguments else arguments.without("secrets"), outside, alone, web)) { wire -> look = (wire.next(device) as? Told.Look ?: throw odd()).look }
             val doubt = vault?.doubt(arguments)

@@ -78,6 +78,8 @@ data class Device(
     val lends: Boolean = false,
     /** It does all the work of the chats it shares, as a server does, and this one only shows them. See [Home]. */
     val home: Boolean = false,
+    /** What its Swarm can do for work on code. See [CODING]. */
+    val coding: Int = 0,
 )
 
 /** One of the person's devices as their Matrix account lists it, encrypted. Whoever is on the list gets linked. */
@@ -165,7 +167,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false, val lends: Boolean = false, val home: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false, val lends: Boolean = false, val home: Boolean = false, val coding: Int = 0) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */
