@@ -83,7 +83,8 @@ class GatewayTest {
         val done = server.settled()
         assertEquals("done" to MessageState.DONE, done.text to done.state)
         assertTrue("fine" in done.steps[1].calls.single().result!!)
-        assertEquals("ham", File(work, "out.txt").readText().trim())
+        // PowerShell writes it in UTF-16.
+        assertEquals("ham", File(work, "out.txt").readText().filter(Char::isLetter))
         val sent = model.takeRequest()
         // The key never left the PC.
         assertEquals("Bearer pc-key", sent.headers["Authorization"])
