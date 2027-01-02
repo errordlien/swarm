@@ -28,6 +28,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
@@ -72,6 +74,8 @@ data class Device(
     val browser: Boolean = false,
     /** It may work in folders here, and use the browser. One that linked by itself may not until the person says so. */
     val folderAccess: Boolean = true,
+    /** Its Swarm is new enough to lend its models and tools to one that does the work: see [Lender]. */
+    val lends: Boolean = false,
 )
 
 /** One of the person's devices as their Matrix account lists it, encrypted. Whoever is on the list gets linked. */
@@ -87,7 +91,7 @@ data class DeviceChoice(val chats: Boolean, val folderAccess: Boolean, val auto:
 internal sealed interface Ask {
     /** Link up, with the secret from the other device's code. */
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
-    @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false, /** What this device can run. Null from an older Swarm. */ val offers: List<Offer>? = null, val browser: Boolean = false) : Ask
+    @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false, /** What this device can run. Null from an older Swarm. */ val offers: List<Offer>? = null, val browser: Boolean = false, val lends: Boolean = false) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
     @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false, val skills: List<Skill> = emptyList()) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
@@ -107,6 +111,16 @@ internal sealed interface Ask {
     @Serializable data object Browse : Ask
     /** The person is using a reply's browser themselves, so it has to wait, or they're done. */
     @Serializable data class Hold(val messageId: String, val on: Boolean) : Ask
+    /** One turn of a model there: [Told.Said] and the like, then [Told.Ran] or [Told.Failed]. */
+    @Serializable data class Chat(val providerId: String, val model: String, val messages: JsonArray, val tools: JsonArray, val withLooks: Boolean = false) : Ask
+    /** How much that model takes at once. */
+    @Serializable data class Room(val providerId: String, val model: String) : Ask
+    /** Which tools there are for [place]. */
+    @Serializable data class Kit(val place: FarPlace) : Ask
+    /** What to ask the person about a call of one of those, if anything. */
+    @Serializable data class Look(val place: FarPlace, val tool: String, val arguments: JsonObject, val outside: Boolean, val alone: Boolean) : Ask
+    /** Use it. The person has been asked, if they had to be. */
+    @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject) : Ask
     /** Whether an [Code] would get anywhere now. */
     @Serializable data object Ready : Ask
     /** Something with the files in a linked folder. A [size] means that much content comes next. [passOn]: ask the device that holds it, if this one doesn't. */
@@ -121,7 +135,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false, val lends: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */
@@ -134,6 +148,17 @@ internal sealed interface Told {
     @Serializable data class Folder(val entries: List<FolderEntry> = emptyList(), val version: String? = null, val size: Int? = null, val hits: List<String> = emptyList(), val more: Boolean = false) : Told
     /** What came of an [Ask.Code] comes next. Until then it says [Ok] now and again. */
     @Serializable data object Ran : Told
+    /** The next words from the model of an [Ask.Chat]. */
+    @Serializable data class Said(val text: String, val thinking: Boolean = false, val field: String? = null) : Told
+    @Serializable data class Wants(val calls: List<ToolCall>) : Told
+    @Serializable data class Cost(val tokens: Long) : Told
+    @Serializable data class End(val reason: String?) : Told
+    @Serializable data class Failed(val trouble: Trouble, val message: String, val certain: Boolean = false, val limit: Int? = null) : Told
+    @Serializable data class Room(val tokens: Int?) : Told
+    @Serializable data class Kit(val tools: List<FarTool>) : Told
+    @Serializable data class Look(val look: FarLook) : Told
+    /** What came of an [Ask.Use]. Its [files] come next, one frame each. */
+    @Serializable data class Used(val text: String, val failed: Boolean, val files: List<FarFile> = emptyList()) : Told
     @Serializable data object Ok : Told
     /** Asking again won't help. */
     @Serializable data class No(val reason: String) : Told

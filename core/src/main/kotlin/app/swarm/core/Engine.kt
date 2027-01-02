@@ -67,6 +67,10 @@ internal data class Work(
     val browser: Boolean = true,
     /** Those that are on. */
     val skills: List<Skill> = emptyList(),
+    /** Set if the model is on another device. [provider] then only stands for the one there. */
+    val far: FarModel? = null,
+    /** Tools that other devices lend for this, given the tool servers this one has itself, and who couldn't be asked. */
+    val lent: (suspend (Set<String>) -> Pair<List<Tool>, List<String>>)? = null,
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -221,7 +225,7 @@ internal class Engine(
                                 if (++ticks % SAVE_EVERY == 0) checkpoint()
                             }
                         }
-                        client.chat(provider, key, model.model, veiled(messages), tools.map { it.forModel() }, withLooks = sees && looks.isNotEmpty()).collect { event ->
+                        ask(work, veiled(messages), tools.map { it.forModel() }, withLooks = sees && looks.isNotEmpty()).collect { event ->
                             when (event) {
                                 is ChatEvent.Text -> synchronized(lock) { text.append(event.text) }
                                 is ChatEvent.Reasoning -> synchronized(lock) { reasoning.append(event.text); reasoningField = event.field }
@@ -299,6 +303,9 @@ internal class Engine(
         }
     }
 
+    private fun ask(work: Work, messages: List<JsonObject>, tools: List<JsonObject> = emptyList(), withLooks: Boolean = false) =
+        work.far?.chat(messages, tools, withLooks) ?: client.chat(work.provider, work.key, work.model.model, messages, tools, withLooks)
+
     /** Wherever a secret got into the chat from, like a file a command wrote, it goes no further. */
     private fun veiled(messages: List<JsonObject>) = vault?.veil?.let { veil -> messages.map(veil::hide) } ?: messages
 
@@ -362,7 +369,7 @@ internal class Engine(
             sent = size(messages)
             if (!looked && (!work.provider.home || sent > SURELY_FITS)) {
                 looked = true
-                window = rooms.of(work.provider, work.key, work.model.model)
+                window = rooms.of(work.provider, work.key, work.model.model, work.far)
             }
             val window = window ?: return Packed(messages, offered)
             if (docsIn(window) < docRoom || skillsIn(window) < skillRoom) {
@@ -472,7 +479,7 @@ internal class Engine(
             val answer = StringBuilder()
             var written = 0
             var used: Long? = null
-            client.chat(work.provider, work.key, work.model.model, veiled(messages)).collect { event ->
+            ask(work, veiled(messages)).collect { event ->
                 when (event) {
                     is ChatEvent.Text -> { answer.append(event.text); written += event.text.length }
                     is ChatEvent.Reasoning -> written += event.text.length
@@ -514,10 +521,11 @@ internal class Engine(
             set { it.copy(state = if (result.failed) CallState.FAILED else CallState.DONE, result = shorten(vault?.veil?.hide(result.text) ?: result.text)) }
             return result.looks.ifEmpty { null }
         }
-        val tool = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
+        val named = tools.firstOrNull { it.name == call.name } ?: return done(ToolResult("There's no tool called ${call.name}.", failed = true))
         val arguments = parse(call.arguments) as? JsonObject ?: return done(ToolResult("The arguments weren't a valid JSON object.", failed = true))
         cutIn(arguments)?.let { return done(ToolResult("Nothing was done. This has \"$it\" in it, where Swarm shortened something you read, so the part in between would be lost. Get the missing part first, or change only the lines that need it instead of sending the whole text.", failed = true)) }
         if (Veil.MARK in call.arguments) return done(ToolResult("Nothing was done. This has \"${Veil.MARK}\" in it, where Swarm hid a secret you weren't shown. Change only the lines that need it, and leave those alone.", failed = true))
+        val tool = try { named.ready?.invoke(arguments, outside) ?: named } catch (e: ChatException) { return done(ToolResult(e.message!!, failed = true)) }
         tool.about(arguments)?.let { about -> set { it.copy(about = about) } }
         tool.browser()?.let { place -> set { it.copy(browser = place) } }
         tool.before(arguments)?.let { before -> set { it.copy(before = vault?.veil?.hide(before) ?: before) } }
@@ -558,7 +566,9 @@ internal class Engine(
     }
 
     /** Why to ask about this call, or null to go ahead. */
-    private suspend fun doubtOf(work: Work, tool: Tool, arguments: JsonObject, outside: Boolean): Doubt? {
+    private suspend fun doubtOf(work: Work, tool: Tool, arguments: JsonObject, outside: Boolean): Doubt? = doubt(tool, arguments, outside, work.alone != null)
+
+    internal suspend fun doubt(tool: Tool, arguments: JsonObject, outside: Boolean, alone: Boolean): Doubt? {
         if (tool.wary && outside) return Doubt()
         if (tool.known(arguments)) return null
         val look = tool.doubt ?: return if (tool.asks) Doubt() else null
@@ -568,7 +578,7 @@ internal class Engine(
         }
         if (!tool.asks) return doubt?.takeIf { it.once }
         // With nobody watching, a wrong guess about what's routine would go unnoticed.
-        val routine = settings().routine && (work.alone == null || tool.looks)
+        val routine = settings().routine && (!alone || tool.looks)
         return if (routine || doubt?.once == true) doubt else Doubt(doubt?.why)
     }
 
@@ -617,13 +627,14 @@ internal class Engine(
     }
 
     /** So the model can say what's missing and where to connect it, rather than that it can't be done. */
-    private fun aboutServices(servers: List<ToolServer>, without: List<String>, leftOut: Int): String {
+    private fun aboutServices(servers: List<ToolServer>, without: List<String>, away: List<String>, leftOut: Int): String {
         val have = servers.mapNotNull { it.preset }.toSet()
         // Only a few, as this goes along with every message, also to small models.
         val others = serverPresets.filter { it.id in COMMON && it.id !in have }.joinToString { if (it.mailboxes) "${it.name} (Outlook mail, calendar, OneDrive)" else it.name }
         return listOfNotNull(
             "This reply runs on \"${visible(device()).take(60)}\" and can only use services connected on that device.",
             if (without.isEmpty()) null else "No tools from: ${without.joinToString()}.",
+            if (away.isEmpty()) null else "Not answering, so nothing on them can be used now: ${away.joinToString { visible(it).take(60) }}.",
             if (others.isEmpty()) null else "Not set up: $others and others.",
             if (leftOut == 0) null else "$leftOut tools were left out, as there are too many. Turning some off makes room.",
             "If you need one, say which, why it's missing, and that it's connected in Swarm on that device, in Settings under Tools.",
@@ -676,19 +687,49 @@ internal class Engine(
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
         val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS + USE_SKILL).toHashSet()) { it.name }
         val (connected, without) = services(settings.servers)
-        connected.forEach { server ->
-            // Taken now, so a key typed in later can't go to an address it wasn't meant for.
-            val key = key(server.id)
-            (builtIns[server.url]?.offer(server.offered, server.mailboxes) ?: server.offered).forEach { offered ->
-                val base = "${server.name}_${offered.name}".replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(60)
-                val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first(names::add)
-                // OpenAI turns down a schema with no "properties" at all.
-                val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-                tools += Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || work.alone != null, doubt = doubtAbout(server, key, offered), covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() }) { callServer(server, key, offered, it) }
-            }
-        }
-        return Kit(tools.take(MAX_TOOLS), aboutServices(settings.servers, without, (tools.size - MAX_TOOLS).coerceAtLeast(0)))
+        tools += connected.flatMap { offeredBy(it, names, work.alone != null) }
+        // Last, so what's here itself keeps its name.
+        val (lent, away) = work.lent?.invoke(connected.mapTo(HashSet()) { it.id }) ?: (emptyList<Tool>() to emptyList())
+        lent.forEach { tool -> tools += tool.named(free(tool.name, names)) }
+        return Kit(tools.take(MAX_TOOLS), aboutServices(settings.servers, without, away, (tools.size - MAX_TOOLS).coerceAtLeast(0)))
     }
+
+    private fun free(base: String, names: MutableSet<String>) = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first(names::add)
+
+    /** A tool server's tools, under names that aren't in [names] yet. */
+    private fun offeredBy(server: ToolServer, names: MutableSet<String>, alone: Boolean): List<Tool> {
+        // Taken now, so a key typed in later can't go to an address it wasn't meant for.
+        val key = key(server.id)
+        return (builtIns[server.url]?.offer(server.offered, server.mailboxes) ?: server.offered).map { offered ->
+            val name = free("${server.name}_${offered.name}".replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(60), names)
+            // OpenAI turns down a schema with no "properties" at all.
+            val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
+            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = doubtAbout(server, key, offered), covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() }) { callServer(server, key, offered, it) }
+        }
+    }
+
+    /**
+     * This device's tools for work that another one does: commands in these
+     * folders, and tool servers that only it can reach. Each comes with the id
+     * of its tool server, if it's from one.
+     */
+    internal suspend fun lent(folders: List<Mount>, servers: Boolean): List<Pair<Tool, String?>> {
+        val vault = vault?.takeIf { it.on }
+        val tools = mutableListOf<Pair<Tool, String?>>()
+        if (computer != null && folders.isNotEmpty()) {
+            tools += commandTool(folders, vault = vault) to null
+            if (vault != null) tools += vault.findTool() to null
+        }
+        if (servers) {
+            val names = tools.mapTo(HashSet()) { it.first.name }
+            // The internet looks the same from anywhere, so only what's here or on the network here.
+            services(settings().servers.filter { s -> s.url.toHttpUrlOrNull()?.let { isLocalHost(it.host) } == true }).first.forEach { server -> tools += offeredBy(server, names, alone = false).map { it to server.id } }
+        }
+        return tools
+    }
+
+    /** [text] without the secrets that were used here. */
+    internal fun hide(text: String): String = vault?.veil?.hide(text) ?: text
 
     /** How calls to a server that Swarm knows are looked at. */
     private fun doubtAbout(server: ToolServer, key: String?, tool: ServerTool): (suspend (JsonObject, Boolean) -> Doubt?)? {

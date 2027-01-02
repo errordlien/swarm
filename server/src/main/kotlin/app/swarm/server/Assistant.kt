@@ -132,7 +132,7 @@ class Assistant(
     val doors = Doors(returnTo)
     val swarm = SwarmController(
         ChatStore(folder, sealed::file), sealed.file("keys"), scope, now = now, usualName = "My server",
-        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom, passwords = passwords,
+        tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom, passwords = passwords, leads = true,
     )
 
     val zone: ZoneId get() = person.value.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: usualZone

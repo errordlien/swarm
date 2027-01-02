@@ -1,0 +1,265 @@
+package app.swarm.core
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.atomic.AtomicInteger
+
+/*
+ * What one device lends another that does the work: single turns of a model
+ * it can reach, and its own tools. The chat, the loop around the model and the
+ * questions to the person all stay with the device that does the work.
+ */
+
+/** A tool on another device, as the model and the person get to see it. */
+@Serializable
+internal data class FarTool(val name: String, val title: String, val description: String, val schema: JsonObject, val asks: Boolean, val extra: Boolean = false, /** The tool server it's from, if any. */ val server: String? = null)
+
+/** What the lending device makes of one call, before it's made. */
+@Serializable
+internal data class FarLook(
+    val about: String? = null, val covers: String = "", val before: String? = null,
+    /** Nothing has to be asked about. */
+    val fine: Boolean = false,
+    val why: String? = null, val once: Boolean = false, val coversAll: List<String>? = null, val always: String? = null, val instead: String? = null,
+)
+
+/** Which of a device's tools are meant. [folders] are the ones to run commands in: a name for the model, and what the folder is known by. */
+@Serializable
+internal data class FarPlace(val folders: Map<String, String> = emptyMap(), val servers: Boolean = false)
+
+/** A file that follows an answer, or a picture only for the model. */
+@Serializable
+internal data class FarFile(val name: String, val mime: String, val look: Boolean = false)
+
+/** The ways a model can fail that the other end can do something about. */
+@Serializable
+internal enum class Trouble { OTHER, NO_TOOLS, NO_PICTURES, NO_SYSTEM, TOO_LONG, CRASHED }
+
+/** What a chat's folder on a device is known by there. Project folders go by their own ids. */
+internal const val PICKED = "picked:"
+
+/** A model on another device, one turn at a time. */
+internal interface FarModel {
+    fun chat(messages: List<JsonObject>, tools: List<JsonObject>, withLooks: Boolean): Flow<ChatEvent>
+    /** How much it takes at once, if that's known there. */
+    suspend fun room(): Int?
+}
+
+/** The lending side. Whoever asks has been checked already. */
+internal class Lender(
+    private val client: ChatClient,
+    private val engine: Engine,
+    private val settings: () -> Settings,
+    private val key: (String) -> String?,
+    /** The folder on this device that goes by this, if commands may run there for the one who asks. */
+    private val folder: (device: String, id: String) -> Mount?,
+    private val onBusy: () -> Unit,
+) {
+    private val count = AtomicInteger()
+    val busy: Int get() = count.get()
+
+    private suspend fun <T> working(what: suspend () -> T): T {
+        count.incrementAndGet()
+        onBusy()
+        try { return what() } finally { count.decrementAndGet(); onBusy() }
+    }
+
+    /** Says it's still there every few seconds. That also finds out when nobody is listening any more, which ends the work. */
+    private suspend fun alive(wire: Wire, turn: Mutex = Mutex(), work: suspend CoroutineScope.() -> Unit) = coroutineScope {
+        val saying = launch { while (true) { delay(BEAT_MS); turn.withLock { wire.send(Told.Ok) } } }
+        work()
+        saying.cancelAndJoin()
+    }
+
+    suspend fun chat(ask: Ask.Chat, wire: Wire) = working {
+        val provider = settings().provider(ask.providerId) ?: return@working wire.send(Told.No("That model isn't set up on this device any more."))
+        val turn = Mutex()
+        alive(wire, turn) {
+            suspend fun say(told: Told) = turn.withLock { wire.send(told) }
+            try {
+                client.chat(provider, key(provider.id), ask.model, ask.messages.filterIsInstance<JsonObject>(), ask.tools.filterIsInstance<JsonObject>(), ask.withLooks).collect { event ->
+                    say(when (event) {
+                        is ChatEvent.Text -> Told.Said(event.text)
+                        is ChatEvent.Reasoning -> Told.Said(event.text, thinking = true, field = event.field)
+                        is ChatEvent.Calls -> Told.Wants(event.calls)
+                        is ChatEvent.Used -> Told.Cost(event.tokens)
+                        is ChatEvent.Finished -> Told.End(event.reason)
+                    })
+                }
+                say(Told.Ran)
+            } catch (e: ChatException) {
+                say(when (e) {
+                    is NoToolsException -> Told.Failed(Trouble.NO_TOOLS, e.message!!, certain = e.certain)
+                    is NoPicturesException -> Told.Failed(Trouble.NO_PICTURES, e.message!!, certain = e.certain)
+                    is NoSystemException -> Told.Failed(Trouble.NO_SYSTEM, e.message!!)
+                    is TooLongException -> Told.Failed(Trouble.TOO_LONG, e.message!!, limit = e.limit)
+                    is CrashedException -> Told.Failed(Trouble.CRASHED, e.message!!)
+                    else -> Told.Failed(Trouble.OTHER, e.message!!)
+                })
+            }
+        }
+    }
+
+    suspend fun room(ask: Ask.Room, wire: Wire) {
+        val provider = settings().provider(ask.providerId) ?: return wire.send(Told.No("That model isn't set up on this device any more."))
+        var room: Int? = null
+        // It may have to load the model first.
+        alive(wire) { room = engine.rooms.of(provider, key(provider.id), ask.model) }
+        wire.send(Told.Room(room))
+    }
+
+    private suspend fun tools(device: String, place: FarPlace): List<Pair<Tool, String?>> =
+        engine.lent(place.folders.mapNotNull { (name, id) -> folder(device, id)?.let { Mount(visible(name).take(80), it.where, id, readOnly = false, it.files, it.folder) } }, place.servers)
+
+    suspend fun kit(device: String, ask: Ask.Kit, wire: Wire) =
+        wire.send(Told.Kit(tools(device, ask.place).map { (tool, server) -> FarTool(tool.name, tool.title, tool.description, tool.schema, tool.asks, tool.extra, server) }))
+
+    private suspend fun tool(device: String, place: FarPlace, name: String) =
+        tools(device, place).firstOrNull { it.first.name == name }?.first ?: throw ChatException("That tool isn't there any more, or this device doesn't allow it.")
+
+    suspend fun look(device: String, ask: Ask.Look, wire: Wire) {
+        val tool = tool(device, ask.place, ask.tool)
+        val doubt = engine.doubt(tool, ask.arguments, ask.outside, ask.alone)
+        wire.send(Told.Look(FarLook(tool.about(ask.arguments), tool.covers(ask.arguments), tool.before(ask.arguments)?.let(engine::hide), fine = doubt == null, why = doubt?.why, once = doubt?.once == true, coversAll = doubt?.covers, always = doubt?.always, instead = doubt?.instead)))
+    }
+
+    suspend fun use(device: String, ask: Ask.Use, wire: Wire) = working {
+        val tool = tool(device, ask.place, ask.tool)
+        var result: ToolResult? = null
+        alive(wire) {
+            result = try { tool.run(ask.arguments) } catch (e: ChatException) { ToolResult(e.message!!, failed = true) }
+        }
+        val done = result!!
+        wire.send(Told.Used(engine.hide(done.text), done.failed, done.files.map { FarFile(it.name, it.mime) } + done.looks.map { FarFile(it.name, it.mime, look = true) }))
+        done.files.forEach { wire.send(it.bytes) }
+        done.looks.forEach { wire.send(it.bytes) }
+    }
+
+    companion object { const val BEAT_MS = 3_000L }
+}
+
+/** The borrowing side: [call] asks a device something, and hangs up when it returns. */
+internal class Borrower(private val call: suspend (device: String, talk: suspend (Wire) -> Unit) -> Unit, private val nameOf: (String) -> String) {
+    private fun odd() = ChatException("That device gave an odd answer.")
+
+    /** The next thing it says besides that it's still there. */
+    private suspend fun Wire.next(device: String): Told {
+        while (true) {
+            val told = withTimeoutOrNull(SILENT_MS) { told() } ?: throw ChatException("${nameOf(device)} stopped answering. Is Swarm still open there?")
+            if (told is Told.No) throw ChatException(told.reason)
+            if (told != Told.Ok) return told
+        }
+    }
+
+    private suspend fun talk(device: String, ask: Ask, then: suspend (Wire) -> Unit) = try {
+        call(device) { wire ->
+            wire.send(ask)
+            // Hanging up is what stops it there, if the person stopped it here.
+            try { then(wire) } finally { withContext(NonCancellable) { runCatching { wire.close() } } }
+        }
+    } catch (e: UnreachableException) {
+        throw ChatException("Can't reach ${nameOf(device)}. Open Swarm there, then try again.", e)
+    }
+
+    fun model(device: String, providerId: String, model: String) = object : FarModel {
+        override fun chat(messages: List<JsonObject>, tools: List<JsonObject>, withLooks: Boolean): Flow<ChatEvent> = flow {
+            var failed: ChatException? = null
+            val events = kotlinx.coroutines.channels.Channel<ChatEvent>(kotlinx.coroutines.channels.Channel.BUFFERED)
+            coroutineScope {
+                launch {
+                    try {
+                        talk(device, Ask.Chat(providerId, model, JsonArray(messages), JsonArray(tools), withLooks)) { wire ->
+                            while (true) when (val told = wire.next(device)) {
+                                is Told.Said -> events.send(if (told.thinking) ChatEvent.Reasoning(told.text, told.field) else ChatEvent.Text(told.text))
+                                is Told.Wants -> events.send(ChatEvent.Calls(told.calls))
+                                is Told.Cost -> events.send(ChatEvent.Used(told.tokens))
+                                is Told.End -> events.send(ChatEvent.Finished(told.reason))
+                                Told.Ran -> return@talk
+                                is Told.Failed -> throw told.exception()
+                                else -> throw odd()
+                            }
+                        }
+                    } catch (e: ChatException) { failed = e } finally { events.close() }
+                }
+                for (event in events) emit(event)
+            }
+            failed?.let { throw it }
+        }
+
+        override suspend fun room(): Int? = try {
+            var room: Int? = null
+            talk(device, Ask.Room(providerId, model)) { wire -> room = (wire.next(device) as? Told.Room ?: throw odd()).tokens }
+            room
+        } catch (_: ChatException) { null }
+    }
+
+    private fun Told.Failed.exception() = when (trouble) {
+        Trouble.NO_TOOLS -> NoToolsException(message, certain)
+        Trouble.NO_PICTURES -> NoPicturesException(message, certain)
+        Trouble.NO_SYSTEM -> NoSystemException(message)
+        Trouble.TOO_LONG -> TooLongException(message, limit)
+        Trouble.CRASHED -> CrashedException(message)
+        Trouble.OTHER -> ChatException(message)
+    }
+
+    /** What [device] lends for [place]. [without] are tool servers that aren't needed from there. Throws a [ChatException] if it can't be asked. */
+    suspend fun tools(device: String, place: FarPlace, alone: Boolean, without: Set<String>): List<Tool> {
+        var kit = emptyList<FarTool>()
+        talk(device, Ask.Kit(place)) { wire -> kit = (wire.next(device) as? Told.Kit ?: throw odd()).tools }
+        return kit.filter { it.server !in without }.take(MOST_TOOLS).map { far(device, place, it, alone) }
+    }
+
+    private fun far(device: String, place: FarPlace, far: FarTool, alone: Boolean): Tool {
+        val title = visible(far.title).take(120)
+        suspend fun use(arguments: JsonObject): ToolResult {
+            var result: ToolResult? = null
+            talk(device, Ask.Use(place, far.name, arguments)) { wire ->
+                val used = wire.next(device) as? Told.Used ?: throw odd()
+                if (used.files.size > MOST_FILES) throw odd()
+                val came = used.files.map { it to wire.read(SwarmController.MAX_FILE.toInt()) }
+                result = ToolResult(used.text, used.failed, came.filter { !it.first.look }.map { (f, bytes) -> MadeFile(f.name, f.mime, bytes) }, looks = came.filter { it.first.look }.map { (f, bytes) -> Look(f.name, f.mime, bytes) })
+            }
+            return result!!
+        }
+        fun tool(look: FarLook?) = Tool(
+            far.name, title, far.description, far.schema,
+            // What it's allowed there by itself has been looked at there, so what comes back from that counts.
+            asks = look == null || !look.fine,
+            extra = far.extra,
+            covers = { "$device ${look?.covers.orEmpty()}" },
+            about = { listOfNotNull(look?.about, "On ${nameOf(device)}").joinToString("\n") },
+            before = { look?.before },
+            doubt = { _, _ -> if (look?.fine == true) null else Doubt(look?.why, look?.once == true, look?.coversAll?.map { "$device $it" }, look?.always, look?.instead) },
+            looks = look?.fine == true,
+            ready = null,
+            run = ::use,
+        )
+        val plain = tool(null)
+        return Tool(plain.name, plain.title, plain.description, plain.schema, extra = plain.extra, ready = { arguments, outside ->
+            var look: FarLook? = null
+            talk(device, Ask.Look(place, far.name, arguments, outside, alone)) { wire -> look = (wire.next(device) as? Told.Look ?: throw odd()).look }
+            tool(look)
+        }, run = ::use)
+    }
+
+    private companion object {
+        /** Several times as long as a device goes without saying something. */
+        const val SILENT_MS = 30_000L
+        const val MOST_TOOLS = 128
+        const val MOST_FILES = 40
+    }
+}

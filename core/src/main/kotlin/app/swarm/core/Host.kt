@@ -46,21 +46,25 @@ internal class Host(
     /** The browser on this computer, if linked devices may use it. */
     private val browser: () -> PcBrowser?,
     private val hold: (String, Boolean) -> Unit,
+    client: ChatClient,
     /** How many replies are being written for other devices. */
     private val onBusy: (Int) -> Unit,
 ) {
     private class Running(val device: String, val chatId: String, val folder: String?, /** Whether it can use any folder here. */ val inFolders: Boolean, val now: MutableStateFlow<Message>, val job: Job)
     /** Lines to the browser here, by which device has them. */
     private val browsing = ConcurrentHashMap<Job, String>()
+    /** Tools of this device at work for another, by which one. */
+    private val lending = ConcurrentHashMap<Job, String>()
     /** Runs of code for other devices. */
     private val coding: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private val running = ConcurrentHashMap<String, Running>()
+    private val lender: Lender = Lender(client, engine, settings, key, { device, id -> if (trusted(device)) folders.forCommands(id) else null }, ::busy)
     /** Replies told to stop, in case that got here before the reply itself. */
     private val stopped: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, skills = true, browser = trusted(device) && browser() != null)
+        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, skills = true, browser = trusted(device) && browser() != null, lends = true)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -80,8 +84,21 @@ internal class Host(
             is Ask.Hold -> mine(device, ask.messageId)?.let { hold("$device/${it.chatId}", ask.on); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Ready -> wire.send(if (box()?.ready() == true) Told.Ok else Told.No(NO_BOX))
             is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File -> Unit
+            is Ask.Chat -> lender.chat(ask, wire)
+            is Ask.Room -> lender.room(ask, wire)
+            is Ask.Kit -> if (trusted(device)) lender.kit(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))
+            is Ask.Look -> if (trusted(device)) lender.look(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))
+            is Ask.Use -> if (trusted(device)) lending(device) { lender.use(device, ask, wire) } else wire.send(Told.No(NO_FOLDERS))
             is Ask.Folder -> if (trusted(device)) folders.serve(ask, wire) else wire.send(Told.No(NO_FOLDERS))
         }
+    }
+
+    /** Until the device that asked may not use this one any more. */
+    private suspend fun lending(device: String, work: suspend () -> Unit) = coroutineScope {
+        val me = coroutineContext.job
+        lending[me] = device
+        me.invokeOnCompletion { lending -= me }
+        work()
     }
 
     /** Stops if the device that asked is gone, as then saying so fails. */
@@ -177,7 +194,7 @@ internal class Host(
 
     /** One at a time, so an older count can't land on top of a newer one. */
     @Synchronized
-    private fun busy() = onBusy(running.values.count { it.job.isActive || it.now.value.state == MessageState.STREAMING })
+    private fun busy() { onBusy(running.values.count { it.job.isActive || it.now.value.state == MessageState.STREAMING } + lender.busy) }
 
     private suspend fun follow(it: Running, wire: Wire) {
         var sent: Message? = null
@@ -197,18 +214,20 @@ internal class Host(
     }
 
     /** Stops everything a device asked for, once it's no longer linked. */
-    fun drop(device: String) { running.values.filter { it.device == device }.forEach { it.job.cancel(CancellationException("Unlinked")) }; dropBrowser(device) }
+    fun drop(device: String) { running.values.filter { it.device == device }.forEach { it.job.cancel(CancellationException("Unlinked")) }; dropLent(device); dropBrowser(device) }
 
     private fun dropBrowser(device: String?) = browsing.filterValues { device == null || it == device }.keys.forEach { it.cancel() }
 
     /** Stops what a device has working in folders, once it may not. The rest carries on. */
-    fun dropFolders(device: String) { running.values.filter { it.device == device && it.inFolders }.forEach { it.job.cancel() }; dropBrowser(device) }
+    fun dropFolders(device: String) { running.values.filter { it.device == device && it.inFolders }.forEach { it.job.cancel() }; dropLent(device); dropBrowser(device) }
+
+    private fun dropLent(device: String) = lending.filterValues { it == device }.keys.forEach { it.cancel() }
 
     /** Stops whatever is working in a folder that's no longer shared. */
-    fun dropFolder(folder: String) = running.values.filter { it.folder == folder }.forEach { it.job.cancel() }
+    fun dropFolder(folder: String) = running.values.filter { it.folder == folder }.forEach { it.job.cancel() }.also { lending.keys.forEach { it.cancel() } }
 
     /** Stops everything, running commands included, before the app closes. */
-    suspend fun stop() { stopCode(); dropBrowser(null); running.values.map { it.job }.forEach { it.cancelAndJoin() } }
+    suspend fun stop() { lending.keys.forEach { it.cancelAndJoin() }; stopCode(); dropBrowser(null); running.values.map { it.job }.forEach { it.cancelAndJoin() } }
 
     /** Ends the code that runs here for other devices. */
     suspend fun stopCode() = coding.toList().forEach { it.cancelAndJoin() }

@@ -38,9 +38,9 @@ internal class Rooms(
     private val said = ConcurrentHashMap<Pair<String, String>, Int>()
 
     /** Null when nobody has said, and it may be plenty. */
-    suspend fun of(provider: Provider, key: String?, model: String): Int? {
+    suspend fun of(provider: Provider, key: String?, model: String, far: FarModel? = null): Int? {
         val place = provider.baseUrl to model
-        val now = if (provider.home && asks) ask(provider, key, model) else null
+        val now = if (far != null) far.room() else if (provider.home && asks) ask(provider, key, model) else null
         if (now == null) said -= place else said[place] = now
         // The person may have given it more room since.
         val limit = learned[place]?.takeIf { it.said == now }?.limit
