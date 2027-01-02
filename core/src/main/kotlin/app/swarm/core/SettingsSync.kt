@@ -516,7 +516,7 @@ internal class SettingsSync(
      */
     private fun MutableMap<String, JsonElement>.work(s: Settings) {
         val me = host.ownDevice()
-        fun ref(it: ModelRef) = buildJsonObject { put("provider", it.providerId); put("model", it.model); (it.device ?: me)?.let { at -> put("device", at) } }
+        fun ref(it: ModelRef) = buildJsonObject { put("provider", it.providerId); put("model", it.model); (it.device ?: me)?.let { at -> put("device", at) }; if (it.effort.isNotEmpty()) put("effort", it.effort) }
         val usual = Settings()
         if (!s.routine) put(WORK + "routine", JsonPrimitive(false))
         if (!s.serverTools) put(WORK + "serverTools", JsonPrimitive(false))
@@ -530,7 +530,7 @@ internal class SettingsSync(
 
     private fun Settings.working(what: String, value: JsonElement?): Settings {
         val me = host.ownDevice()
-        fun ref(it: JsonElement?) = (it as? JsonObject)?.let { o -> ModelRef(o.text("provider") ?: return@let null, o.text("model") ?: return@let null, o.text("device")?.takeIf { at -> at != me }) }
+        fun ref(it: JsonElement?) = (it as? JsonObject)?.let { o -> ModelRef(o.text("provider") ?: return@let null, o.text("model") ?: return@let null, o.text("device")?.takeIf { at -> at != me }, o.text("effort").orEmpty()) }
         val on = (value as? JsonPrimitive)?.booleanOrNull
         val parts = value as? JsonObject
         fun number(name: String) = (parts?.get(name) as? JsonPrimitive)?.longOrNull?.toInt()

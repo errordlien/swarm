@@ -55,7 +55,7 @@ class TeamTest {
         body = calls.mapIndexed { i, (name, args) -> "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":$i,\"id\":\"c$i\",\"function\":{\"name\":\"$name\",\"arguments\":${JsonPrimitive(args)}}}]}}]}\n\n" }.joinToString("") +
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"total_tokens\":100}}\n\ndata: [DONE]\n\n",
     )
-    private fun start(title: String, task: String) = "start_thread" to "{\"title\":\"$title\",\"task\":\"$task\"}"
+    private fun start(title: String, task: String, effort: String? = null) = "start_thread" to "{\"title\":\"$title\",\"task\":\"$task\"${effort?.let { ",\"effort\":\"$it\"" }.orEmpty()}}"
     private suspend fun until(test: (SwarmState) -> Boolean) = withTimeout(15_000) { swarm.state.first(test) }
     private fun lead() = swarm.state.value.coordinator(project.id)!!
     private fun threads() = swarm.state.value.threads(project.id)
@@ -215,8 +215,54 @@ class TeamTest {
         assertEquals(Stage.IDLE, beds().second)
     }
 
+    @Test fun `a project has a model for its coordinator and one for its threads`() = runBlocking {
+        fun ref(model: String, effort: String = "") = ModelRef(provider.value.id, model, effort = effort)
+        fun used(said: String) = asked.map { parse(it) as JsonObject }.last { body -> said in (body["messages"] as JsonArray).last().toString() }
+        script["Go"] = { uses(start("One", "Work 1"), start("Two", "Work 2", effort = "low")) }
+        script["Work"] = { says("done") }
+        swarm.setCoordinatorModel(project.id, ref("big", "high"))
+        swarm.setThreadDefault(project.id, ref("small"))
+        until { it.project(project.id)!!.picks.size == 2 }
+        swarm.send("Go")
+        until { it.threads(project.id).size == 2 }
+        quiet()
+        assertEquals("big" to "high", used("Go").run { text("model") to text("reasoning_effort") })
+        assertEquals("small" to null, used("Work 1").run { text("model") to text("reasoning_effort") })
+        assertEquals("small" to "low", used("Work 2").run { text("model") to text("reasoning_effort") })
+        val (one, two) = threads().sortedBy { it.title }
+        assertEquals(true to false, one.follows to two.follows)
+
+        // One that follows goes along with a change, and one with its own doesn't.
+        swarm.setThreadDefault(project.id, null)
+        assertEquals("big", swarm.state.value.modelOf(one)?.model)
+        assertEquals("small", swarm.state.value.modelOf(two)?.model)
+        swarm.setThreadModel(two.id, null)
+        assertEquals("big", swarm.state.value.run { modelOf(chats.getValue(two.id)) }?.model)
+        // Picking in a thread gives it its own. In the coordinator's chat it changes the project's.
+        swarm.open(one.id)
+        swarm.pickModel(ref("mine"))
+        assertEquals("mine", swarm.state.value.model?.model)
+        swarm.open(lead().id)
+        swarm.pickModel(ref("other"))
+        assertEquals("other", swarm.state.value.run { coordinatorModel(project(this@TeamTest.project.id)!!) }?.model)
+        assertEquals("mine" to "other", swarm.state.value.run { modelOf(chats.getValue(one.id))?.model to modelOf(chats.getValue(two.id))?.model })
+        // Another to pick from isn't the usual one.
+        swarm.setThreadModels(project.id, listOf(ref("quick")))
+        assertEquals("other", swarm.state.value.run { threadPick(project(this@TeamTest.project.id)!!) ?: coordinatorModel(project(this@TeamTest.project.id)!!) }?.model)
+        // An older Swarm leaves both out, which isn't a choice.
+        val now = swarm.state.value.chats.getValue(two.id)
+        assertTrue(ChatSync.join(now, now.copy(follows = false, followsAt = 0, changedAt = now.changed + 1)).follows)
+    }
+
+    @Test fun `adding a model to pick from leaves the usual one for threads alone`() {
+        fun usual() = swarm.state.value.run { threadDefault(project(this@TeamTest.project.id)!!) }?.model
+        swarm.setThreadModels(project.id, listOf(ModelRef(provider.value.id, "quick")))
+        assertEquals("m1", usual())
+    }
+
     @Test fun `runs only so many at once`() = runBlocking {
-        swarm.setThreadModels(project.id, listOf(ModelRef(provider.value.id, "m2")))
+        swarm.setThreadDefault(project.id, ModelRef(provider.value.id, "m2"))
+        until { it.project(project.id)!!.picks.isNotEmpty() }
         swarm.limitThreads(auto = false, most = 2)
         script["Go"] = { uses(*(1..5).map { start("T$it", "Work $it") }.toTypedArray()) }
         val running = AtomicInteger()

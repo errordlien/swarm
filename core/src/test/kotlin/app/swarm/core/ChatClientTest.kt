@@ -75,6 +75,25 @@ class ChatClientTest {
         assertEquals(10, server.requestCount)
     }
 
+    @Test fun `says how hard to think, and does without where that isn't known`() {
+        val client = ChatClient()
+        val provider = Provider(name = "x", baseUrl = server.url("/v1").toString())
+        fun ask(effort: String) = runBlocking { client.chat(provider, null, "m", emptyList(), effort = effort).toList() }
+        fun no() = server.enqueue(MockResponse(code = 400, body = "{\"error\":{\"message\":\"Unrecognized request argument supplied: reasoning_effort\"}}"))
+        fun yes() = reply("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        fun sent() = Regex("\"reasoning_effort\":\"(\\w+)\"").find(server.takeRequest().body!!.utf8())?.groupValues?.get(1)
+        no(); no(); yes()
+        assertEquals(ChatEvent.Text("Hi"), ask("xhigh").first())
+        assertEquals(listOf("xhigh", "high", null), List(3) { sent() })
+        // It remembers.
+        yes()
+        ask("xhigh")
+        assertEquals(null, sent())
+        yes()
+        ask("low")
+        assertEquals("low", sent())
+    }
+
     @Test fun `follows a move on the same server, but takes nothing elsewhere`() {
         fun moved(code: Int, to: String) = server.enqueue(MockResponse.Builder().code(code).setHeader("Location", to).build())
         moved(307, "/v2/chat/completions?a=b")
