@@ -20,8 +20,8 @@ const benches = new Map()
 const bench = (id = state.open.id) => { if (!benches.has(id)) benches.set(id, { part: null, notes: [], writing: null, unfolded: new Set(), seen: new Map(), changes: null, place: null, path: '', file: null }); return benches.get(id) }
 /** Whether there's something in one that would be lost. */
 const unsavedCode = () => [...benches.values()].some(b => b.notes.length || b.writing?.text || (b.file && b.file.text !== b.file.saved))
-const CODE_PARTS = { changes: 'Changes', files: 'Files', pulls: 'Pull requests' }
-const codeParts = () => [...state.open?.files ? ['changes', 'files'] : [], ...state.open?.pulls ? ['pulls'] : []]
+const CODE_PARTS = { changes: 'Changes', files: 'Files', terminal: 'Terminal', pulls: 'Pull requests' }
+const codeParts = () => [...state.open?.files ? ['changes', 'files', 'terminal'] : [], ...state.open?.pulls ? ['pulls'] : []]
 
 const MARKS = { bad: 'error_outline', good: 'check_circle', waits: 'schedule' }
 const RESULTS = { PASSED: ['check_circle', 'Passed', 'good'], FAILED: ['error_outline', 'Failed', 'bad'], WAITING: ['schedule', 'Running', 'waits'], SKIPPED: ['block', 'Skipped', 'waits'] }
@@ -220,8 +220,8 @@ function codePanel() {
     if (!fresh && (part !== 'pulls' || (!force && pulls === pulled))) return
     const top = fresh ? 0 : panel.lastChild?.scrollTop || 0
     shown = is; did = now; pulls = pulled
-    const [body, load] = part === 'changes' ? changesView(O.id) : part === 'files' ? filesView(O.id) : [[h('.code-body', {}, O.pulls.map(p => pullCard(O.id, p)))], null]
-    again = load || again
+    const [body, load] = part === 'changes' ? changesView(O.id) : part === 'files' ? filesView(O.id) : part === 'terminal' ? terminalView(O.id) : [[h('.code-body', {}, O.pulls.map(p => pullCard(O.id, p)))], null]
+    again = load || (() => {})
     panel.replaceChildren(...tidy([h('.row.head.one', {}, parts.length > 1 ? h('.choices.grow', {}, parts.map(p => h('button', { type: 'button', 'aria-pressed': String(p === part), onclick: () => { b.part = p; drawCode(true) } }, CODE_PARTS[p]))) : h('h2.grow', {}, CODE_PARTS[part]), load && press('refresh', 'Look again', () => again()), press('close', 'Close', closeCode)), body]))
     panel.lastChild.scrollTop = top
   }

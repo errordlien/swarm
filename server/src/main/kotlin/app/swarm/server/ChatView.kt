@@ -73,6 +73,7 @@ import app.swarm.core.thread
 import app.swarm.core.toolArguments
 import app.swarm.core.worksInFiles
 import app.swarm.core.PanelAnswer
+import app.swarm.core.TermRun
 import app.swarm.core.compare
 import app.swarm.core.undoOffer
 import app.swarm.core.visible
@@ -287,8 +288,27 @@ internal fun benchView(answer: PanelAnswer, path: String): JsonObject = buildJso
         is PanelAnswer.Folder -> { putAll("entries", answer.entries.map { e -> buildJsonObject { put("name", e.name); if (e.folder) put("folder", true) } }); if (answer.more > 0) put("more", answer.more) }
         is PanelAnswer.File -> { put("text", answer.text); put("version", answer.version); put("inks", if (answer.text.length > MOST_COLOURED) JsonArray(emptyList()) else codeView(answer.text, path.substringAfterLast('.', ""))) }
         is PanelAnswer.Saved -> put("version", answer.version)
+        is PanelAnswer.Runs -> {
+            putAll("places", answer.places.map { p -> buildJsonObject { put("key", p.key); put("name", visible(p.name)); if (p.repository) put("repository", true) } })
+            putAll("runs", answer.runs.map(::runView))
+            answer.without?.let { put("without", it) }
+            answer.trouble?.let { put("trouble", visible(it)) }
+            answer.app?.let { app -> putJsonObject("app") { put("command", app.command); put("port", app.port) } }
+            if (answer.shows) put("shows", true)
+        }
+        is PanelAnswer.Started -> put("run", runView(answer.run))
+        is PanelAnswer.Output -> { put("text", visible(answer.text)); put("upTo", answer.upTo) }
+        is PanelAnswer.Shown -> put("place", answer.place)
         PanelAnswer.Done -> Unit
     }
+}
+
+private fun runView(r: TermRun) = buildJsonObject {
+    put("id", r.id); put("key", r.key); put("command", visible(r.command)); put("by", r.by.name); put("at", r.at)
+    if (r.running) put("running", true)
+    r.exit?.let { put("exit", it) }
+    r.note?.let { put("note", visible(it)) }
+    r.port?.let { put("port", it) }
 }
 internal const val MOST_COLOURED = 60_000
 

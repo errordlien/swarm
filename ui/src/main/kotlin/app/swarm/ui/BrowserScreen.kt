@@ -98,13 +98,14 @@ import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.isPreview
 import app.swarm.core.nameOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /** Where a browser is, in the middle of a sentence. */
-fun SwarmState.browserOn(place: String): String = when (place) { HERE -> "this PC"; BrowserPlace.HONEYCOMB -> "your Honeycomb"; else -> nameOf(place) }
+fun SwarmState.browserOn(place: String): String = when (place) { HERE -> "this PC"; BrowserPlace.HONEYCOMB -> "your Honeycomb"; else -> if (isPreview(place)) "this chat's workspace" else nameOf(place) }
 
 /** The browser at [place] as it happens. With a [chat], it's the one that its AI uses, and the person can step in. */
 @Composable
@@ -138,7 +139,7 @@ fun BrowserPage(
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Browser on ${state.browserOn(place)}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(if (isPreview(place)) "Your app" else "Browser on ${state.browserOn(place)}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 IconButton(onClose) { Icon(Icons.Outlined.Close, "Close") }
             }
             if (seen.tabs.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -159,7 +160,7 @@ fun BrowserPage(
                 Text(
                     when {
                         why != null -> why
-                        reply == null -> "What you do here goes straight to the browser. The AI doesn't see what you type."
+                        reply == null -> if (isPreview(place)) "This is the app as it runs in this chat's workspace. What you do here goes straight to it." else "What you do here goes straight to the browser. The AI doesn't see what you type."
                         held -> "The AI waits while you use the browser. It doesn't see what you type, but it can read the page afterwards, apart from passwords, codes and card details."
                         else -> "The AI is using the browser."
                     },

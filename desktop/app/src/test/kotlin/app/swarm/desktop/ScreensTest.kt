@@ -1,5 +1,10 @@
 package app.swarm.desktop
 
+import app.swarm.core.AppCommand
+import app.swarm.core.BuildSetup
+import app.swarm.core.RunBy
+import app.swarm.core.TermRun
+import app.swarm.ui.BuildSettings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -805,6 +810,12 @@ class ScreensTest {
             when (asked) {
                 is PanelAsk.Changes -> PanelAnswer.Changes(listOf(WorkPlace("k", "quotes", "github.com/acme/quotes", repository = true)), listOf(file, ChangedFile("k", "src/main/kotlin/QuoteTest.kt", EditKind.MADE, 12, 0), ChangedFile("k", "old.png", EditKind.DELETED)))
                 is PanelAsk.Change -> PanelAnswer.Change(was, now)
+                PanelAsk.Runs -> PanelAnswer.Runs(
+                    listOf(WorkPlace("k", "quotes", "github.com/acme/quotes", repository = true), WorkPlace("f", "Plans", "D:\\Plans on My PC")),
+                    listOf(TermRun("1", "k", "npm ci", RunBy.SETUP, running = false, exit = 0), TermRun("2", "k", "npm test", RunBy.AI, running = false, exit = 1, note = "It tried to reach sites it isn't allowed: example.com."), TermRun("3", "k", "npm run dev", RunBy.APP, port = 5173), TermRun("4", "f", "git status", RunBy.PERSON, running = false, exit = 0)),
+                    app = AppCommand("npm run dev", 5173, "quotes"), shows = true,
+                )
+                is PanelAsk.Output -> PanelAnswer.Output(if (asked.id == "3") "VITE v7.1.2  ready in 312 ms\n\n  Local:   http://localhost:5173/\n" else "On branch main\nnothing to commit, working tree clean\n", 60, TermRun(asked.id, "k", "", RunBy.AI))
                 else -> PanelAnswer.Folder(listOf(FolderEntry("docs", true), FolderEntry("src", true), FolderEntry("README.md", false), FolderEntry("run.sh", false)))
             }
         }
@@ -814,6 +825,9 @@ class ScreensTest {
         fun panel(name: String, desk: CodeDesk, dark: Boolean) = draw(name, 560, 760, dark, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!.state.value, swarm!!, DesktopPlatform(), desk, answers) {} }
         panel("desk-changes", desk(CodePart.CHANGES), dark = true)
         panel("desk-files", desk(CodePart.FILES), dark = false)
+        panel("desk-terminal", desk(CodePart.TERMINAL), dark = true)
+        val built = Project(name = "Quotes", repos = "acme/quotes", secrets = listOf("API_KEY"), build = BuildSetup("npm ci", listOf("java"), listOf("registry.npmjs.org")))
+        draw("desk-build", 560, 1000, dark = false, open = null, before = { swarm = it }) { androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) { BuildSettings(built, swarm!!) } }
         panel("desk-editor", desk(CodePart.FILES).apply { this.file = OpenFile("k", "src/Quote.kt", now + "\n", now, "1") }, dark = true)
     }
 

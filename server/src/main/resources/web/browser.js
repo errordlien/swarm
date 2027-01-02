@@ -12,7 +12,7 @@ const KEYS = new Set(['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'ArrowLef
 async function browserWindow(place, chat) {
   let id
   try { ({ id } = await here('browser/open', { place, chat })) } catch (e) { return tell(e.message) }
-  const name = place === 'honeycomb' ? 'your Honeycomb' : state.devices.find(d => d.id === place)?.name || 'a device'
+  const app = place.startsWith('preview:'), name = place === 'honeycomb' ? 'your Honeycomb' : state.devices.find(d => d.id === place)?.name || 'a device'
   let n = 0, seen = { tabs: [] }, over = false, size = null, zoom = 1, left = 0, top = 0
 
   // One after the other, as the order matters. Of moves only the newest does.
@@ -42,7 +42,7 @@ async function browserWindow(place, chat) {
   typing.setAttribute('autocorrect', 'off')
   const type = h('label.browser-type', {}, icon('keyboard', 18), h('span.grow', {}, h('span', {}, 'Tap a field on the page, then type here'), typing))
   const words = h('p', { role: 'status' }), buttons = h('.row', {}), question = h('form.browser-asks', { hidden: true })
-  const box = h('dialog.browser', { 'aria-label': `Browser on ${name}` }, h('.row.flat.browser-top', {}, h('b.grow.one', {}, `Browser on ${name}`), press('close', 'Close', () => close())), tabs, bar, view, question, type, h('.browser-foot', {}, words, buttons))
+  const box = h('dialog.browser', { 'aria-label': app ? 'Your app' : `Browser on ${name}` }, h('.row.flat.browser-top', {}, h('b.grow.one', {}, app ? 'Your app' : `Browser on ${name}`), press('close', 'Close', () => close())), tabs, bar, view, question, type, h('.browser-foot', {}, words, buttons))
   document.body.append(box)
   box.addEventListener('cancel', e => { e.preventDefault(); close() })
   box.showModal()

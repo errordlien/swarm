@@ -96,6 +96,7 @@ import app.swarm.core.PullCheck
 import app.swarm.core.PullState
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.TERMINAL
 import app.swarm.core.codes
 import app.swarm.core.compare
 import app.swarm.core.pullsShown
@@ -121,16 +122,18 @@ internal class CodeDesk {
     var place by mutableStateOf<String?>(null)
     var path by mutableStateOf("")
     var file by mutableStateOf<OpenFile?>(null)
+    val term = TermDesk()
 }
 
 internal data class OpenFile(val key: String, val path: String, val text: String, /** As it was read or last saved. */ val saved: String, val version: String) { val changed get() = text != saved }
 
-internal enum class CodePart(val title: String) { CHANGES("Changes"), FILES("Files"), PULLS("Pull requests") }
+internal enum class CodePart(val title: String) { CHANGES("Changes"), FILES("Files"), TERMINAL("Terminal"), PULLS("Pull requests") }
 
 /** What there is to show beside this chat, or nothing. */
 internal fun codeParts(chat: Conversation, state: SwarmState): List<CodePart> = CodePart.entries.filter {
     when (it) {
         CodePart.CHANGES, CodePart.FILES -> state.worksInFiles(chat)
+        CodePart.TERMINAL -> state.worksInFiles(chat) && state.codes(TERMINAL)
         CodePart.PULLS -> chat.pulls.isNotEmpty() && state.codes(PULLS)
     }
 }
@@ -146,7 +149,7 @@ internal fun CodePanel(chat: Conversation, state: SwarmState, swarm: SwarmContro
             Box(Modifier.weight(1f)) {
                 if (parts.size > 1) Choices(parts.map { it.title }, parts.indexOf(part), Modifier.horizontalScroll(rememberScrollState())) { desk.part = parts[it] } else Text(part.title, style = MaterialTheme.typography.titleMedium)
             }
-            if (part != CodePart.PULLS) IconButton({ again++ }) { Icon(Icons.Outlined.Refresh, "Look again") }
+            if (part == CodePart.CHANGES || part == CodePart.FILES) IconButton({ again++ }) { Icon(Icons.Outlined.Refresh, "Look again") }
             IconButton(onClose) { Icon(Icons.Outlined.Close, "Close") }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -155,6 +158,7 @@ internal fun CodePanel(chat: Conversation, state: SwarmState, swarm: SwarmContro
                 CodePart.PULLS -> PullList(chat, swarm, platform)
                 CodePart.CHANGES -> Changes(chat, desk, again, ask)
                 CodePart.FILES -> Files(chat, platform, desk, again, ask)
+                CodePart.TERMINAL -> Terminal(chat, state, swarm, platform, desk.term, again, ask)
             }
         }
         if (desk.notes.isNotEmpty() && part == CodePart.CHANGES) {

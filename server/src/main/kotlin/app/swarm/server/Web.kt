@@ -635,6 +635,12 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "bench/folder" -> return benchView(swarm.panel(chat().id, PanelAsk.Folder(raw("key"), b.text("path").orEmpty())), "")
             "bench/file" -> return benchView(swarm.panel(chat().id, PanelAsk.File(raw("key"), raw("path"))), raw("path"))
             "bench/save" -> return benchView(swarm.panel(chat().id, PanelAsk.Save(raw("key"), raw("path"), b.text("text").orEmpty(), b.text("over"))), "")
+            "bench/runs" -> return benchView(swarm.panel(chat().id, PanelAsk.Runs), "")
+            "bench/run" -> return benchView(swarm.panel(chat().id, PanelAsk.Run(raw("key"), raw("command"), b.text("at"))), "")
+            "bench/start" -> return benchView(swarm.panel(chat().id, PanelAsk.Start(raw("key"), raw("command"), (b.number("port") ?: 0).coerceIn(0, 99_999).toInt())), "")
+            "bench/output" -> return benchView(swarm.panel(chat().id, PanelAsk.Output(raw("run"), b.number("from") ?: 0)), "")
+            "bench/stop" -> return benchView(swarm.panel(chat().id, PanelAsk.Stop(raw("run"))), "")
+            "bench/show" -> return benchView(swarm.panel(chat().id, PanelAsk.Show(raw("run"))), "")
             "bench/inks" -> return buildJsonObject { put("inks", codeView(b.text("text").orEmpty().take(MOST_COLOURED), raw("path").substringAfterLast('.', ""))) }
             "bench/send" -> here {
                 if (state.value.openId != chat().id) throw ChatException("That chat isn't open any more.")
@@ -841,7 +847,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         /** In front of the cookie of someone who has gone to the homeserver to sign in. */
         const val TRYING = "try_"
         val FILES = mapOf("" to "text/html; charset=utf-8", "swarm.png" to "image/png", "app.css" to "text/css; charset=utf-8") +
-            listOf("app.js", "icons.js", "parts.js", "screen.js", "chat.js", "code.js", "projects.js", "desk.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
+            listOf("app.js", "icons.js", "parts.js", "screen.js", "chat.js", "code.js", "terminal.js", "projects.js", "desk.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
             listOf("regular", "medium", "semibold", "italic", "mono_regular").associate { "font/geist_$it.ttf" to "font/ttf" }
         private fun read(name: String) = Web::class.java.getResourceAsStream(if (name == "swarm.png") "/swarm.png" else if (name == "screen.js") "/screen.js" else "/web/${name.ifEmpty { "index.html" }}")!!.use { it.readBytes() }
         /** Changes with the page, so that one left open knows it's an old one. */

@@ -457,11 +457,11 @@ function settingsTab(id, body, of) {
   const goal = h('input', { maxLength: 200, autocomplete: 'off', placeholder: 'The goal, in a line', oninput() { keep.change({ goal: this.value }) } })
   const repos = h('.parts', {}), memory = h('.card', {}), apart = h('.card', {}), rules = rulesSection(id)
   const group = groupPicker(style.group || '', g => keep.change({ group: g }))
-  const guides = h('.parts', {}), models = h('.parts', {})
-  body.addEventListener('focusout', keep.now)
+  const guides = h('.parts', {}), models = h('.parts', {}), build = buildSection(id)
+  body.addEventListener('focusout', () => { keep.now(); build.keep.now() })
   body.append(row.e, h('label', {}, "What's it for?", goal), part('Instructions'), text, part('Instruction files'), h('p.quiet', {}, 'The ones from Settings count here too. Change one to give this project its own version, turn one off, or add files only this project needs.'), guides,
     part('Standing rules'), h('p.quiet', {}, 'Say something once, and it holds in this project from then on. Those in Main count here too.'), rules.e,
-    part('Repositories'), h('p.quiet', {}, "Each chat and thread here gets its own copy of these from GitHub. It can read and change it, test it in your server's sandbox, and push to a branch of its own for a pull request."), repos, part('Memory'), memory, part('Other projects'), apart,
+    part('Repositories'), h('p.quiet', {}, "Each chat and thread here gets its own copy of these from GitHub. It can read and change it, test it in your server's sandbox, and push to a branch of its own for a pull request."), repos, build.e, part('Memory'), memory, part('Other projects'), apart,
     part('Models'), h('p.quiet', {}, 'A thread can also be given a model of its own, in its chat.'), models,
     part('Sidebar'), group.e, part('Delete'), h('p.quiet', {}, 'Its instructions, documents and files go, on your other devices too. Its chats stay.'),
     h('.row', {}, h('button.danger', { onclick: () => ask({ title: 'Delete this project?', yes: 'Delete', danger: true, body: h('p', {}, 'Its instructions, documents and files will be gone, on your other devices too. Its chats and threads stay, outside any project. Work its coordinator has going stops.'), async work() { await send('project/delete', { id }); go('projects') } }) }, 'Delete project')))
@@ -479,6 +479,7 @@ function settingsTab(id, body, of) {
     memory.replaceChildren(switchRow('Use memory in this project', state.memory ? 'Chats here know what Swarm remembers about you, and can add to it.' : 'Memory is off in Settings, so this makes no difference now.', now.memory, on => send('project/save', { id, memory: on })))
     apart.replaceChildren(switchRow('Keep this project to itself', "Otherwise the coordinators of your projects can read each other's and send each other messages.", now.apart, on => send('project/save', { id, apart: on })))
     rules.update()
+    build.update(now)
     guides.replaceChildren(...tidy(guidesSection(now.guides, id)))
     const pick = what => ref => send('project/model', { ...ref, id, for: what })
     models.replaceChildren(...tidy([h('.card.list', {}, modelRow('Coordinator', m.coordinator, m.coordinatorUsual, pick('coordinator')), modelRow('Threads', m.threads, m.threadsUsual, pick('threads')), modelRow('Watches', m.watches, m.watchesUsual, pick('watches'))),
