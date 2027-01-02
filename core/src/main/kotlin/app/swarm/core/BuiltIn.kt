@@ -3,6 +3,7 @@ package app.swarm.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
+import java.time.ZoneId
 
 /**
  * A service with no MCP server Swarm can use, so Swarm brings the tools itself.
@@ -10,19 +11,23 @@ import okhttp3.OkHttpClient
  * known by its exact address.
  */
 internal interface BuiltIn {
-    /** Checks it answers, and returns its tools. */
-    suspend fun open(access: String?): List<ServerTool>
+    /** Checks it answers, and returns the tools for [server] as the person set it up. */
+    suspend fun open(access: String?, server: ToolServer): List<ServerTool>
 
-    /** [tools] from [open], as models should see them now that the person has named [mailboxes]. */
-    fun offer(tools: List<ServerTool>, mailboxes: List<String>): List<ServerTool> = tools
+    /** [tools] from [open], as models should see them for [server]. */
+    fun offer(tools: List<ServerTool>, server: ToolServer): List<ServerTool> = tools
 
-    /** Checks each of [mailboxes] can be read, or says which can't. */
-    suspend fun check(access: String?, mailboxes: List<String>) {}
+    /** Checks everything the person named for [server] can be reached, or says what can't. */
+    suspend fun check(access: String?, server: ToolServer) {}
 
-    suspend fun call(access: String?, tool: String, args: JsonObject, mailboxes: List<String> = emptyList()): ToolResult
+    /** What the person should know about a call before they say yes to it, such as who a mail goes to. Null if it only looks, or there's nothing to add. */
+    suspend fun doubt(access: String?, server: ToolServer, tool: String, args: JsonObject): Doubt? = null
+
+    /** [files] are those of the chat, for tools that send one on. */
+    suspend fun call(access: String?, tool: String, args: JsonObject, server: ToolServer, files: ChatFiles): ToolResult
 }
 
-internal fun builtIns(http: OkHttpClient, pdf: PdfTools?): Map<String, BuiltIn> = mapOf(Microsoft365.URL to Microsoft365(http, pdf = pdf), TerraformRegistry.URL to TerraformRegistry(http))
+internal fun builtIns(http: OkHttpClient, pdf: PdfTools?, zone: () -> ZoneId): Map<String, BuiltIn> = mapOf(Microsoft365.URL to Microsoft365(http, pdf = pdf, zone = zone), TerraformRegistry.URL to TerraformRegistry(http))
 
 /** Long text a piece at a time, from the `start` the model asks for, so no part of it is out of reach. */
 internal fun piece(text: String, args: JsonObject): ToolResult {
@@ -36,6 +41,11 @@ internal fun piece(text: String, args: JsonObject): ToolResult {
 /** Under what [shorten] allows, with room for the note. */
 private const val PIECE = 29_000
 internal val START = Triple("start?", "integer", "For something long: which character to start from")
+
+internal val KEEP = Triple("keep?", "boolean", "True to put the file itself in the chat instead of reading it, to attach it, save it somewhere else or work on it")
+
+/** A name for a file that came from somewhere else: nothing hidden, and no path. */
+internal fun keptName(name: String): String = visible(name.substringAfterLast('/').substringAfterLast('\\')).trim().trimStart('.').take(150).ifEmpty { "file" }
 
 /** An argument the tool can't do without. */
 internal fun JsonObject.need(name: String): String = text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("It needs \"$name\".")

@@ -76,6 +76,8 @@ data class ToolServer(
     val client: OwnClient? = null,
     /** Only for Microsoft 365: shared mailboxes the person named, as [mailboxes] tidies them. No others can be read. */
     val mailboxes: List<String> = emptyList(),
+    /** Only for Microsoft 365: what it may do there besides reading, as names of [MicrosoftPart]s. */
+    val parts: Set<String> = emptySet(),
     /** What each tool may do, once the person has said. It never goes back to null, so other devices can tell that from an older Swarm leaving it out. */
     val rules: ToolRules? = null,
 ) {
