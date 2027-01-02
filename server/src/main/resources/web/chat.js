@@ -157,13 +157,24 @@ function teamMessage(label, text, id) {
 
 const used = n => !n ? '' : n < 1000 ? 'Under 1k tokens' : n < 1e6 ? `About ${Math.floor(n / 1000)}k tokens` : `About ${Math.floor(n / 1e5) / 10}m tokens`
 
+/** The files a reply changed, and a way back to before it. */
+function editsView(id, edits) {
+  const where = `edits/${id}`, on = opened.has(where), chat = state.open.id, offer = state.open.undo?.[id]
+  const undo = () => ask({ title: offer.title, yes: 'Undo', body: h('div', {}, h('p', {}, offer.words), h('ul.edited', {}, offer.files.map(f => h('li', {}, h('code', {}, f))))), work: async () => { await here('undo', { chat, message: id }) } })
+  return h('.edits', {},
+    h('.row', {}, h('button.checkline', { type: 'button', 'aria-expanded': String(on), title: on ? 'Hide the files' : 'Show the files', onclick() { on ? opened.delete(where) : opened.add(where); this.closest('.edits').replaceWith(editsView(id, edits)) } },
+      icon('difference', 18), h('span.grow', {}, edits.title), icon(on ? 'keyboard_arrow_up' : 'keyboard_arrow_down', 18)),
+    offer && h('button.plain', { type: 'button', onclick: undo, disabled: !!state.chats[chat]?.busy }, 'Undo')),
+    on && h('ul.edited', {}, edits.files.map(f => h('li', {}, h('code', {}, f.name), h('span', { class: f.stuck ? 'small bad' : 'small' }, f.says))), edits.more && h('li.small', {}, `And ${edits.more} more, which can't be undone here.`)))
+}
+
 /** What a message looks like now, and how to bring it up to date. */
 function messageView(id, m, with_) {
   const chat = state.open.id, busy = with_.busy
   if (m.from) {
     if (m.from === 'task') return { e: h('p.quiet.aside', {}, m.said) }
     if (m.from === 'watch') return { e: h('.report', {}, h('.row', {}, icon('visibility', 17), h('b.grow', {}, m.title), h('span.quiet', {}, ago(m.at))), rich(h('.rich', {}), m.text), (m.files || []).map(madeFile), m.steps?.flatMap(s => s.calls).map(c => deskCard(c, chat)), m.question && askCard(m.question, state.open.answers[id], true)) }
-    if (m.from !== 'me') return { e: teamMessage(m.from === 'main' ? 'From Main' : m.from === 'project' ? 'From another project' : state.chats[chat].kind === 'lead' ? 'From a thread' : 'From the coordinator', m.said, id) }
+    if (m.from !== 'me') return { e: teamMessage(m.from === 'github' ? 'From GitHub' : m.from === 'main' ? 'From Main' : m.from === 'project' ? 'From another project' : state.chats[chat].kind === 'lead' ? 'From a thread' : 'From the coordinator', m.said, id) }
     const about = [m.plan && 'Plan first', m.research ? 'Research' : m.review && 'Code review', m.skill && skillName(m.skill)].filter(Boolean)
     return { e: h('.message.mine', {}, m.files && fileChips(m.files), m.said && h('p.bubble', {}, m.said),
       h('.tools', {}, about.map(a => h('span.label', {}, a)), versions(id, busy), h('span.hover', {}, copyButton(() => m.said), press('edit', 'Edit', () => editMessage(id, m.said), { disabled: busy })))) }
@@ -193,9 +204,10 @@ function messageView(id, m, with_) {
     thought.replaceChildren(...tidy([m.reasoning ? thinking(m.reasoning, streaming && !m.text.length, `${id}/end`) : waits && h('p.quiet', {}, 'Waiting for an answer…')]))
     rich(text, m.text, had.m ? had.m.text : [], made(count))
     if (!wasSame || had.m?.question !== m.question) asked.replaceChildren(...tidy(m.question && askCard(m.question, state.open.answers[id])))
-    if (!wasSame || !had.m || had.m.state !== m.state || had.m.notice !== m.notice) {
+    if (!wasSame || !had.m || had.m.state !== m.state || had.m.notice !== m.notice || had.m.edits !== m.edits) {
       const read = !streaming && (m.read || []).filter(c => state.projects[c])
       end.replaceChildren(...tidy([
+        m.edits && editsView(id, m.edits),
         read && read.length > 0 && h('.row.read', {}, h('span.small', {}, 'Looked in'), read.map(c => h('button.chip', { onclick: () => goChannel(c) }, projectIcon(state.projects[c], 20), state.projects[c].name))),
         m.notice && h('p', { class: m.state === 'FAILED' ? 'failed' : 'quiet' }, now.corrected && m.state === 'STOPPED' ? 'You stepped in here.' : m.notice),
         !streaming && h('.tools', {}, versions(id, now.busy), copyButton(() => plainText(m)), press('refresh', 'Try again', act('retry', { message: id }, here), { disabled: now.busy }), h('span.small', {}, used(m.tokens))),
@@ -218,7 +230,7 @@ function plainText(m) {
 /** {spot, newest}: with newest, it moves on to later versions. */
 let madeOpen = null
 let drawMade = () => {}
-const openMade = spot => { madeOpen = { spot, newest: true, first: true }; drawMade(true) }
+const openMade = spot => { madeOpen = { spot, newest: true, first: true }; codeOpen = null; drawCode(); drawMade(true) }
 
 function madePanel() {
   const panel = h('section', { id: 'made', hidden: true, 'aria-label': 'What was made' })
@@ -256,6 +268,63 @@ function madePanel() {
     } catch (e) { if (mine === asked) { madeOpen = null; draw(); if (force) say(e.message) } }
   }
   drawMade = draw
+  return panel
+}
+
+// Code, beside the chat
+
+/** The chat that what's beside it is open for. */
+let codeOpen = null
+let drawCode = () => {}
+const openCode = () => { codeOpen = state.open.id; if (madeOpen) { madeOpen = null; drawMade() } drawCode() }
+const MARKS = { bad: 'error_outline', good: 'check_circle', waits: 'schedule' }
+const RESULTS = { PASSED: ['check_circle', 'Passed', 'good'], FAILED: ['error_outline', 'Failed', 'bad'], WAITING: ['schedule', 'Running', 'waits'], SKIPPED: ['block', 'Skipped', 'waits'] }
+
+/** Above the message box: how the pull requests of this chat are going. */
+const pullStrip = pulls => h('.checkstrip', {}, pulls.filter(p => !p.over).slice(0, 3).reverse().map(p => h('button.checkline.pull', { type: 'button', title: 'Show its checks', onclick: openCode },
+  h('span', { class: `mark-${p.mark}` }, icon(MARKS[p.mark], 18)), h('b', {}, p.short), h('span.grow.dim', {}, p.status), h('span.link', {}, p.ready ? 'Merge' : 'Details'))))
+
+function pullCard(chat, p) {
+  const where = `pull/${p.link}`, on = opened.has(where), problem = h('p.bad', { role: 'alert' }, p.trouble)
+  const pull = act => here('pull', { id: chat, act, repository: p.repository, number: p.number })
+  const press_ = act => async event => {
+    const button = event.currentTarget, was = button.textContent
+    button.disabled = true
+    button.textContent = 'Working…'
+    problem.textContent = ''
+    try { await pull(act) } catch (e) { problem.textContent = e.message } finally { button.disabled = false; button.textContent = was }
+  }
+  const few = 6, some = on || p.checks.length <= few ? p.checks : p.checks.filter(c => c.result === 'FAILED' || c.result === 'WAITING').slice(0, few)
+  const busy = !!state.chats[chat]?.busy
+  return h('section.card.pull-card', {},
+    h('.row.flat.top', {}, h('.grow', {}, h('b', {}, p.title || p.short), h('p.small.about-pull', {}, p.about)), h('a.press', { href: p.link, target: '_blank', rel: 'noopener noreferrer', title: 'Open on GitHub', 'aria-label': 'Open on GitHub' }, icon('open_in_new', 18))),
+    h('.row.flat.status', { class: `mark-${p.mark}` }, icon(MARKS[p.mark], 20), h('b', {}, p.status)),
+    problem,
+    !p.over && h('.row', {},
+      p.ready && h('button.main', { type: 'button', onclick: () => ask({ title: `Merge ${p.short}?`, yes: 'Merge', body: h('p', {}, `${p.title} goes into ${p.base}.`), work: async () => { await pull('MERGE') } }) }, 'Merge'),
+      p.broken && h('button.main', { type: 'button', disabled: busy, onclick: press_('FIX') }, busy ? 'Working on it' : 'Fix it now'),
+      h('button', { type: 'button', onclick: press_('LOOK') }, 'Look again')),
+    some.length > 0 && h('ul.pull-checks', {}, some.map(c => { const [name, says, tone] = RESULTS[c.result]; return h('li', {}, h('span', { class: `mark-${tone}` }, icon(name, 16)), c.link ? h('a.grow', { href: c.link, target: '_blank', rel: 'noopener noreferrer' }, c.name) : h('span.grow', {}, c.name), h('span.small', {}, says)) })),
+    p.checks.length > few && h('button.text', { type: 'button', onclick: () => { on ? opened.delete(where) : opened.add(where); drawCode(true) } }, on ? 'Show fewer' : `Show all ${p.checks.length} checks`),
+    !p.over && [toggle('Fix what comes up', p.fixes, on => pull(on ? 'FIXES' : 'NO_FIXES'), 'Failed checks, conflicts and comments from people who work on it'),
+      toggle("Merge when it's ready", p.merges, on => pull(on ? 'MERGES' : 'NO_MERGES'), 'Once the checks have passed and GitHub allows it')],
+    h('button.text', { type: 'button', onclick: press_('FORGET') }, p.over ? 'Take it off this list' : 'Stop looking after it'))
+}
+
+function codePanel() {
+  const panel = h('section', { id: 'code', hidden: true, 'aria-label': 'Code' })
+  let had = null
+  drawCode = force => {
+    const O = state?.open, on = !!codeOpen && O?.id === codeOpen && !!O.pulls && !madeOpen
+    panel.hidden = !on
+    if (!on) { had = null; panel.replaceChildren(); return }
+    const now = JSON.stringify([O.pulls, !!state.chats[O.id]?.busy])
+    if (!force && had === now) return
+    had = now
+    const top = panel.lastChild?.scrollTop || 0
+    panel.replaceChildren(h('.row.head.one', {}, h('h2.grow', {}, O.pulls.length === 1 ? 'Pull request' : 'Pull requests'), press('close', 'Close', () => { codeOpen = null; drawCode() })), h('.code-body', {}, O.pulls.map(p => pullCard(O.id, p))))
+    panel.lastChild.scrollTop = top
+  }
   return panel
 }
 
@@ -395,6 +464,7 @@ function composer(place, hint, typed, sent) {
     about.replaceChildren(...tidy([
       chat?.kind === 'lead' && teamStrip(P.open, chat),
       state.open?.id === P.open && state.open?.checklist && checkStrip(P.open, state.open.checklist),
+      state.open?.id === P.open && state.open?.pulls?.some(p => !p.over) && pullStrip(state.open.pulls),
       P.folder && tag('folder_open', `Working in ${P.folder}${P.folderOn ? ` on ${P.folderOn}` : ''}`, 'Stop working in this folder', act('folder', {}, here), talking),
       P.obstacle && !talking && h('.row.flat', {}, h('span.grow.bad.small', {}, P.obstacle), h('button.text', { type: 'button', onclick: openModels }, 'Change')),
       project?.folders && h('p.small', { class: away.length ? 'bad' : 'quiet' }, [`Project folders: ${project.folders.map(f => f.name).join(', ')}`, ...away].join('\n')),
@@ -479,7 +549,7 @@ function chatHead() {
 function chatPage() {
   const head = h('div', {}), list = h('.messages', { id: 'chat' }), middle = h('.scroll', { tabIndex: -1 }, list), foot = h('.foot', {}), starters = h('.starters', {})
   const box = composer(() => state.place.open || '', 'Ask anything', () => { starters.hidden = !unused() })
-  const panel = madePanel()
+  const panel = madePanel(), beside = codePanel()
   const column = h('.chat', {}, head, middle, foot)
   const views = new Map()
   let was = null, follow = true, had = {}, tops = 0
@@ -499,7 +569,7 @@ function chatPage() {
     const O = state.open, chat = state.chats[O.id], lead = chat.kind === 'lead'
     const last = O.path.at(-1)
     const around = [chat.busy, lead, state.skills, state.devices, state.projects, state.drafts, state.rules, O.answers]
-    const same = had.around && around.every((a, i) => a === had.around[i]) && had.versions === O.versions && had.corrected === O.corrected
+    const same = had.around && around.every((a, i) => a === had.around[i]) && had.versions === O.versions && had.corrected === O.corrected && had.undo === O.undo
     let at = list.firstChild
     for (const id of O.path) {
       const m = O.messages[id], old = views.get(id)
@@ -507,7 +577,7 @@ function chatPage() {
       const threads = m.steps?.flatMap(s => s.calls).filter(c => c.thread).map(c => state.chats[c.thread]) || []
       const ideas = m.steps?.flatMap(s => s.calls).filter(c => c.channel || m.read).map(c => state.projects[c.channel?.id]?.name) || []
       const desk = m.steps?.flatMap(s => s.calls).filter(c => c.draft || c.rule || c.ideas).map(c => deskNow(c)) || []
-      const key = same && old && old.last === (id === last) && !threads.length && !ideas.length && !desk.length ? old.key : JSON.stringify([!!chat.busy, id === last, corrected, O.versions[id], threads.map(t => t && [t.title, t.state]), ideas, desk, O.answers[id], m.skill && skillName(m.skill), m.device && deviceName(m.device)])
+      const key = same && old && old.last === (id === last) && !threads.length && !ideas.length && !desk.length ? old.key : JSON.stringify([!!chat.busy, id === last, corrected, O.versions[id], O.undo?.[id], threads.map(t => t && [t.title, t.state]), ideas, desk, O.answers[id], m.skill && skillName(m.skill), m.device && deviceName(m.device)])
       const with_ = { key, busy: !!chat.busy, last: id === last, corrected }
       let view = old
       if (!old || old.m !== m || old.key !== key) {
@@ -522,13 +592,13 @@ function chatPage() {
     views.forEach((_, id) => { if (!(id in O.messages)) views.delete(id) })
     // On its way, once this chat is free or there's room for another thread.
     list.append(...waitsFor(O.id).map((text, i) => teamMessage(`${lead ? 'From a thread' : 'From the coordinator'}, waiting its turn`, text, `mail ${i}`)))
-    had = { around, versions: O.versions, corrected: O.corrected }
+    had = { around, versions: O.versions, corrected: O.corrected, undo: O.undo }
   }
   function update() {
     const P = state.place, chat = state.chats[P.open], project = state.projects[chat ? chat.project : P.project]
     const connected = state.providers.length > 0 || state.devices.length > 0
     const at = P.open || `${P.project} ${P.solo} ${P.meeting}`
-    if (was !== at) { was = at; follow = true; views.clear(); had = {}; list.replaceChildren(); madeOpen = null }
+    if (was !== at) { was = at; follow = true; views.clear(); had = {}; list.replaceChildren(); madeOpen = null; codeOpen = null }
     const fresh = !chat && !P.meeting
     column.classList.toggle('fresh', fresh && connected)
     head.replaceChildren(chatHead())
@@ -547,11 +617,12 @@ function chatPage() {
       box.update()
     }
     panel.update = drawMade()
+    drawCode()
     if (follow && chat) down()
     // Seen, as it's on screen.
     if (chat?.kind === 'lead' && project?.unread && document.visibilityState === 'visible') send('read', { id: chat.project }).catch(() => {})
     if (chat?.kind === 'thread' && chat.standing === 'REVIEW' && document.visibilityState === 'visible') send('seen', { id: P.open }).catch(() => {})
   }
-  return [[h('.chat-page', {}, column, panel)], update]
+  return [[h('.chat-page', {}, column, panel, beside)], update]
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') draw() })

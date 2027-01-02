@@ -113,6 +113,8 @@ internal class SmbDrive(private val place: RemotePlace, user: String?, password:
 
     override fun makeFolder(path: List<String>) = said(path) { share.mkdir(full(path)) }
 
+    override fun remove(path: List<String>) = said(path) { share.rm(full(path)) }
+
     override fun put(path: List<String>, bytes: ByteArray) = said(path) {
         val waiting = full(path.dropLast(1) + waitingName(path.last()))
         try {

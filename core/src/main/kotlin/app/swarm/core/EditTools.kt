@@ -73,7 +73,7 @@ internal fun editTools(pdf: PdfTools?, files: ChatFiles, keep: (MadeFile) -> Att
             } catch (e: IOException) {
                 throw ChatException("Nothing was changed, as the file as it is now couldn't be kept in the chat first: ${e.message ?: e::class.simpleName}", e)
             } else null
-            spot.mount.files.write(spot.path, bytes, doc.version)
+            spot.write(bytes, doc.version)
             seen[doc.key] = markOf(bytes)
             kept += doc.key
             return ToolResult("Changed ${spot.shown}.${if (first) " The person can get the file as it was before from the chat." else ""}\n$said", kept = listOfNotNull(old))

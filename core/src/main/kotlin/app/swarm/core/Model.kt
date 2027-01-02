@@ -188,6 +188,10 @@ data class Message(
     val tokens: Long = 0,
     /** The start of the chat in short, if that had to be made for this reply. */
     val recap: Recap? = null,
+    /** The files it changed in folders and repositories. */
+    val edits: List<FileEdit> = emptyList(),
+    /** How many more it changed than are in [edits]. */
+    val moreEdits: Int = 0,
 ) {
     /** Everything the reply said, including between tools. */
     val fullText: String get() = (steps.map { it.text } + text).filter { it.isNotBlank() }.joinToString("\n\n")
@@ -241,6 +245,9 @@ data class Conversation(
     val remindSetAt: Long = 0,
     /** Up to when the person has seen it, on any device. */
     val seenAt: Long = 0,
+    /** The pull requests it looks after, and when that was last written down. */
+    val pulls: List<Pull> = emptyList(),
+    val pullsAt: Long = 0,
 ) {
     /** Whether it's time to come back to this. Whatever happened in it since counts as that. */
     fun reminds(now: Long) = remindAt in updatedAt + 1..now

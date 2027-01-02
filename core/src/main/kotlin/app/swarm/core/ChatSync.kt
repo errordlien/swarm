@@ -223,13 +223,14 @@ internal class ChatSync(
             val titled = if (a.titledAt != b.titledAt) maxOf(a, b, compareBy { it.titledAt }) else newest
             val messages = (a.messages + b.messages).groupBy { it.id }.values
                 // The same message only differs if something went wrong, or an older Swarm dropped the files its tools made. Any choice will do, if both make it.
-                .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxWith(compareBy({ m: Message -> m.files.size }, { m -> json.encodeToString(m) })) } }
+                .map { copies -> copies.distinct().let { if (it.size == 1) it[0] else it.maxWith(compareBy({ m: Message -> m.files.size }, { m -> m.edits.count { it.state == EditState.UNDONE } }, { m -> json.encodeToString(m) })) } }
             val placed = if (a.projectAt != b.projectAt) maxOf(a, b, compareBy { it.projectAt }) else newest
             val tied = if (a.runsOnAt != b.runsOnAt) maxOf(a, b, compareBy { it.runsOnAt }) else newest
             val kept = if (a.archivedAt != b.archivedAt) maxOf(a, b, compareBy { it.archivedAt }) else newest
             val following = if (a.followsAt != b.followsAt) maxOf(a, b, compareBy { it.followsAt }) else newest
             val reminded = if (a.remindSetAt != b.remindSetAt) maxOf(a, b, compareBy { it.remindSetAt }) else newest
-            return newest.copy(remindAt = reminded.remindAt, remindSetAt = reminded.remindSetAt, follows = following.follows, followsAt = following.followsAt, archived = kept.archived, archivedAt = kept.archivedAt, runsOn = tied.runsOn, runsOnAt = tied.runsOnAt, projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt), seenAt = maxOf(a.seenAt, b.seenAt))
+            val pulled = if (a.pullsAt != b.pullsAt) maxOf(a, b, compareBy { it.pullsAt }) else newest
+            return newest.copy(pulls = pulled.pulls, pullsAt = pulled.pullsAt, remindAt = reminded.remindAt, remindSetAt = reminded.remindSetAt, follows = following.follows, followsAt = following.followsAt, archived = kept.archived, archivedAt = kept.archivedAt, runsOn = tied.runsOn, runsOnAt = tied.runsOnAt, projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt), seenAt = maxOf(a.seenAt, b.seenAt))
         }
     }
 }

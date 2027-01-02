@@ -29,6 +29,7 @@ internal interface Drive : Closeable {
     fun makeFolder(path: List<String>)
     /** Puts all of it there or none of it, over what's there already. */
     fun put(path: List<String>, bytes: ByteArray)
+    fun remove(path: List<String>)
 }
 
 /** A folder behind a connection that's opened when it's needed, kept for the next question, and closed after a quiet minute. */
@@ -110,6 +111,11 @@ internal class DriveFiles(private val scope: CoroutineScope, private val connect
         }
         drive.put(parts, bytes)
         drive.file(path)?.version ?: throw missingFile(path)
+    }
+
+    override suspend fun delete(path: String, over: String) = use { drive ->
+        if (drive.file(path)?.version != over) throw ChangedException(path)
+        drive.remove(pathParts(path))
     }
 
     private companion object {

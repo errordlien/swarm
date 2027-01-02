@@ -9,8 +9,10 @@ import app.swarm.core.CheckItem
 import app.swarm.core.CheckState
 import app.swarm.core.Conversation
 import app.swarm.core.DiffRow
+import app.swarm.core.EditState
 import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Message
+import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Project
 import app.swarm.core.Role
@@ -36,11 +38,16 @@ import app.swarm.core.channelsRead
 import app.swarm.core.checklist
 import app.swarm.core.choice
 import app.swarm.core.coordinatorModel
+import app.swarm.core.editsTitle
 import app.swarm.core.emojiIn
 import app.swarm.core.fileChange
 import app.swarm.core.fileName
 import app.swarm.core.fromMain
+import app.swarm.core.fromGitHub
 import app.swarm.core.fromTeam
+import app.swarm.core.Pull
+import app.swarm.core.PullState
+import app.swarm.core.pullsSorted
 import app.swarm.core.fromWatch
 import app.swarm.core.ignoresEffort
 import app.swarm.core.inks
@@ -57,10 +64,13 @@ import app.swarm.core.placeFor
 import app.swarm.core.plan
 import app.swarm.core.planning
 import app.swarm.core.refines
+import app.swarm.core.says
 import app.swarm.core.stage
 import app.swarm.core.thread
 import app.swarm.core.toolArguments
+import app.swarm.core.undoOffer
 import app.swarm.core.visible
+import java.util.IdentityHashMap
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -69,7 +79,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import java.util.IdentityHashMap
 
 /*
  * Chats as a browser tab shows them. The page only ever gets text, and HTML
@@ -189,6 +198,7 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
         m.fromWatch -> "watch"
         m.fromMain -> "main"
         m.fromProject -> "project"
+        m.fromGitHub -> "github"
         m.fromTeam -> "team"
         m.role == Role.USER && m.text.startsWith(Assistant.RAN) -> "task"
         m.role == Role.USER -> "me"
@@ -219,8 +229,24 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
         question(m)
         m.notice?.let { put("notice", it) }
         if (m.tokens > 0) put("tokens", m.tokens)
+        if (m.edits.isNotEmpty() && m.state != MessageState.STREAMING) putJsonObject("edits") {
+            put("title", m.editsTitle())
+            putAll("files", m.edits.map { e -> buildJsonObject { put("name", visible(e.shown)); put("says", visible(e.says())); if (e.why != null && e.state != EditState.UNDONE) put("stuck", true) } })
+            if (m.moreEdits > 0) put("more", m.moreEdits)
+        }
         m.channelsRead().takeIf { it.isNotEmpty() }?.let { put("read", JsonArray(it.map(::JsonPrimitive))) }
     }
+}
+
+private fun pullView(p: Pull) = buildJsonObject {
+    put("repository", p.repository); put("number", p.number); put("short", visible(p.short)); put("title", visible(p.title)); put("about", p.about); put("link", p.link); put("base", visible(p.base)); put("status", p.status)
+    put("mark", if (p.bad) "bad" else if (p.ready || p.state == PullState.MERGED) "good" else "waits")
+    if (p.ready) put("ready", true)
+    if (p.broken) put("broken", true)
+    if (p.over) put("over", true)
+    put("fixes", p.fixes); put("merges", p.merges)
+    p.trouble?.let { put("trouble", visible(it)) }
+    putAll("checks", p.checksSorted.map { c -> buildJsonObject { put("name", visible(c.name)); put("result", c.result.name); if (c.link.startsWith("https://")) put("link", c.link) } })
 }
 
 private fun chatRow(s: SwarmState, chat: Conversation) = buildJsonObject {
@@ -282,11 +308,16 @@ internal fun JsonObjectBuilder.chats(s: SwarmState, main: String, drawn: Drawn, 
         put("id", open.id)
         if (open.planning) put("planning", true)
         open.checklist()?.let { put("checklist", checksView(it)) }
+        if (open.pulls.isNotEmpty()) putAll("pulls", open.pullsSorted.map(::pullView))
         put("path", JsonArray(path.map { JsonPrimitive(it.id) }))
         // Which of its versions each message is.
         putJsonObject("versions") {
             val together = open.messages.groupBy { it.parentId to it.role }
             path.forEach { m -> together.getValue(m.parentId to m.role).takeIf { it.size > 1 }?.sortedBy { it.createdAt }?.let { all -> put(m.id, JsonArray(all.map { JsonPrimitive(it.id) })) } }
+        }
+        // What's undone with each, which goes by everything that came after it.
+        putJsonObject("undo") {
+            path.filter { it.edits.isNotEmpty() }.forEach { m -> open.undoOffer(m.id)?.let { o -> putJsonObject(m.id) { put("title", o.title); put("words", o.words); put("files", JsonArray(o.files.map(::JsonPrimitive))) } } }
         }
         put("corrected", JsonArray(path.indices.filter { path[it].refines }.mapNotNull { at -> path.take(at).lastOrNull { it.role == Role.ASSISTANT }?.id }.distinct().map(::JsonPrimitive)))
         s.watch(open)?.let { put("watch", it.id) }

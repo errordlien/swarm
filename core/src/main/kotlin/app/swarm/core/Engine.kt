@@ -61,6 +61,8 @@ internal data class Work(
     val team: Team? = null,
     /** Folders linked to the chat's project. */
     val folders: List<Mount> = emptyList(),
+    /** Notes what it does to files, so the person can undo it. */
+    val recorder: Recorder? = null,
     /** Repositories linked to the chat's project, like "owner/name". */
     val repos: List<String> = emptyList(),
     /** The project's own files, for tools to use by name. */
@@ -136,6 +138,8 @@ internal class Engine(
     private val mcp = McpClient(web)
     private val gitHub = GitHub(web)
     val checkouts = Checkouts(store, gitHub)
+    val undoing = UndoLog(store)
+    val hub get() = gitHub
     private val builtIns = builtIns(web, pdf, zone)
     /** By server and address, so one never goes to an address it didn't come from. */
     private val sessions = ConcurrentHashMap<Pair<String, String>, McpSession>()
@@ -200,7 +204,7 @@ internal class Engine(
         }
         val packer = Packer(work, ::spend)
         fun show(state: MessageState, notice: String? = null) {
-            val next = synchronized(lock) { blank.copy(text = text.toString(), reasoning = reasoning.toString(), steps = steps.toList(), state = state, notice = notice, tokens = tokens, recap = packer.made) }
+            val next = synchronized(lock) { blank.copy(text = text.toString(), reasoning = reasoning.toString(), steps = steps.toList(), state = state, notice = notice, tokens = tokens, recap = packer.made, edits = work.recorder?.edits.orEmpty(), moreEdits = work.recorder?.more ?: 0) }
                 .let { if (state == MessageState.STREAMING || state == MessageState.DONE) it else it.stopped(notice.orEmpty()).copy(state = state) }
             if (next != last) {
                 last = next
@@ -698,12 +702,16 @@ internal class Engine(
             val places = places(work) + copies?.mounts.orEmpty()
             tools += fileTools(places, pdf = pdf)
             if (computer != null) places.filter { it.folder != null }.ifEmpty { null }?.let { tools += commandTool(it, vault = vault) }
-        } else if (open != null) tools += computer!!(open).map { if (vault != null && it.name == "run_command") commandTool(listOf(Mount("", "", "", readOnly = false, LocalFiles(open), open)), named = false, vault) else it }
+        } else if (open != null) {
+            // The same ones, but these note what they change.
+            val noting = fileTools(listOf(alone(open, work)), named = false, pdf).filter { it.asks }.associateBy { it.name }
+            tools += computer!!(open).map { if (vault != null && it.name == "run_command") commandTool(listOf(Mount("", "", "", readOnly = false, LocalFiles(open), open)), named = false, vault) else noting[it.name] ?: it }
+        }
         val pages = found.getOrPut(work.chatId) { FoundPages() }
         // Their own links are their go-ahead.
         val said = work.history.filter { it.role == Role.USER && !it.fromTeam }.joinToString("\n") { it.text }
         linksIn(said).forEach(pages::add)
-        tools += gitHub.tools(github) { spot -> work.history.any { it.role == Role.USER && spot in it.text } }
+        tools += gitHub.tools(github) { spot -> work.history.any { it.role == Role.USER && !it.fromGitHub && spot in it.text } }
         val offers = if (settings.serverTools) server?.offers() else null
         // With nobody watching, a service asks about every call, and a reader can't.
         val searchers = if (work.alone != null) emptyList() else settings.servers.filter { it.on && it.preset in SEARCHERS && it.offered.isNotEmpty() && it.offered.all { tool -> it.permission(tool.name) == Permission.ALLOW } }
@@ -718,7 +726,7 @@ internal class Engine(
         }
         // Only where there's something to do with what it finds.
         if (vault != null && tools.any { it.name == "run_command" || it.name == FILL_LOGIN }) tools += vault.findTool()
-        val spots = if (inFolders(work)) Spots(places(work) + copies?.mounts.orEmpty(), true) else open?.let { Spots(listOf(Mount("", "", "", readOnly = false, LocalFiles(it), it)), false) }
+        val spots = if (inFolders(work)) Spots(places(work) + copies?.mounts.orEmpty(), true) else open?.let { Spots(listOf(alone(it, work)), false) }
         // Documents are worked on there the way Claude does. This device's own tools are for when it's away.
         val box = if (offers?.code == true) null else near()
         val workshop = if (box?.offers?.office == true || (offers?.code == true && offers.office)) Workshop(sessionOf(work.chatId), spots, fetched.getOrPut(work.chatId) { ConcurrentHashMap() }) else null
@@ -758,7 +766,7 @@ internal class Engine(
     }
 
     /** The token the person gave GitHub's tool server, which Swarm uses for its own tools as well. */
-    private suspend fun gitHubToken(settings: Settings): String? = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { s -> key(s.id)?.let { if (it.startsWith("pass://")) try { real(s, it) } catch (_: ChatException) { null } else it } }?.ifBlank { null }
+    internal suspend fun gitHubToken(settings: Settings = settings()): String? = settings.servers.firstOrNull { it.on && it.preset == GITHUB }?.let { s -> key(s.id)?.let { if (it.startsWith("pass://")) try { real(s, it) } catch (_: ChatException) { null } else it } }?.ifBlank { null }
 
     /** What the person can link to a project. Throws a [ChatException] that says what's missing. */
     suspend fun repositories(): List<GitHubRepository> = gitHub.repositories(gitHubToken(settings()) ?: throw ChatException("Connect GitHub first, in Settings under Tools. Then your repositories are listed here."))
@@ -766,11 +774,14 @@ internal class Engine(
     /** Whether files go by the name of the folder they're in, and not just by their path in the one that was picked. */
     private fun inFolders(work: Work) = work.folders.isNotEmpty() || work.repos.isNotEmpty()
 
+    /** The folder picked for a chat that has no others. */
+    private fun alone(folder: File, work: Work) = Mount("", "", folder.path, readOnly = false, LocalFiles(folder), folder).recorded(work.recorder)
+
     private fun copies(work: Work, token: String?): RepoTools {
         val taken = places(work).mapTo(HashSet()) { it.name.lowercase() }
         return RepoTools(gitHub, token, work.repos.associate { repository ->
             val (owner, name) = repository.split('/')
-            (sequenceOf(name, "$owner-$name") + generateSequence(2) { it + 1 }.map { "$owner-$name-$it" }).first { taken.add(it.lowercase()) } to checkouts.open(work.chatId, repository, token)
+            (sequenceOf(name, "$owner-$name") + generateSequence(2) { it + 1 }.map { "$owner-$name-$it" }).first { taken.add(it.lowercase()) } to checkouts.open(work.chatId, repository, token, work.recorder)
         })
     }
 
@@ -894,11 +905,11 @@ internal class Engine(
 
     /** The project's folders, and the one picked for the chat beside them. */
     private fun places(work: Work): List<Mount> {
-        val picked = work.folder?.takeIf { computer != null }?.let(::File) ?: return work.folders
+        val picked = work.folder?.takeIf { computer != null }?.let(::File) ?: return work.folders.map { it.recorded(work.recorder) }
         val taken = work.folders.map { it.name.lowercase() }
         val base = picked.name.ifEmpty { "Working folder" }
         val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { it.lowercase() !in taken }
-        return work.folders + Mount(name, "$picked", picked.path, readOnly = false, LocalFiles(picked), picked)
+        return (work.folders + Mount(name, "$picked", picked.path, readOnly = false, LocalFiles(picked), picked)).map { it.recorded(work.recorder) }
     }
 
     private suspend fun callServer(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject, files: ChatFiles): ToolResult {
@@ -949,6 +960,7 @@ internal class Engine(
             RESEARCH.takeIf { tools.isNotEmpty() && history.lastOrNull { it.role == Role.USER }?.research == true },
             (if (tools.any { it.name == PROPOSE_PLAN }) PLANNING else PLANNING_ALONE).takeIf { history.planning() },
             LocalDate.now(zone()).let { "Today is $it, a ${it.dayOfWeek.name.lowercase().replaceFirstChar(Char::uppercase)}." }.takeIf { tools.any { "event" in it.name || it.name == ServerTools.SEARCH || it.name == ASK_WEB || it.name == OPEN } },
+            history.undone(),
             FROM_READER.takeIf { tools.any { it.name == ASK_WEB } },
             LAST_ROUND.takeIf { work.reading != null && tools.isEmpty() },
             "On GitHub, put changes on a branch of their own and open a pull request. Don't change the main branch directly unless the person asked for exactly that.".takeIf { tools.any { it.name.endsWith("create_or_update_file") || it.name.endsWith("push_files") } },
@@ -1018,7 +1030,7 @@ internal class Engine(
                     AttachmentKind.FILE -> Unit
                 }
             }
-            if (message.fromTeam) text.append(if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else if (message.fromProject) FROM_AFAR else NOT_THE_PERSON).append('\n')
+            if (message.fromTeam) text.append(if (message.fromGitHub) GITHUB_SAYS else if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else if (message.fromProject) FROM_AFAR else NOT_THE_PERSON).append('\n')
             if (message.refines) text.append(WHILE_WORKING).append('\n')
             text.append(clip(message.text))
         }

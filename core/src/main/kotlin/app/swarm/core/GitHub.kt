@@ -12,6 +12,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
@@ -50,7 +51,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
     private val http = http.newBuilder().stayPut().build()
     private val packed = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
-    private fun url(path: String, vararg query: Pair<String, String>) = base.newBuilder().addPathSegments(path).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+    internal fun url(path: String, vararg query: Pair<String, String>) = base.newBuilder().addPathSegments(path).apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
 
     private suspend fun send(url: HttpUrl, token: String?, accept: String = "application/vnd.github+json", body: JsonObject? = null, method: String = "POST"): String {
         val request = request(url.toString(), token).header("Accept", accept).header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "Swarm")
@@ -69,7 +70,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         }
     }
 
-    private suspend fun json(url: HttpUrl, token: String?): JsonElement = parse(send(url, token)) ?: throw ChatException("GitHub's answer didn't make sense.")
+    internal suspend fun json(url: HttpUrl, token: String?): JsonElement = parse(send(url, token)) ?: throw ChatException("GitHub's answer didn't make sense.")
 
     private val known = ConcurrentHashMap<Pair<String, String>, GitHubCare.Repository>()
 
@@ -103,8 +104,8 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
     class Blob(val id: String, val mode: String)
 
     private val nonsense get() = ChatException("GitHub's answer didn't make sense.")
-    private suspend fun about(url: HttpUrl, token: String?) = json(url, token) as? JsonObject ?: throw nonsense
-    private suspend fun put(path: String, token: String?, method: String = "POST", body: JsonObject) = parse(send(url(path), token, body = body, method = method)) as? JsonObject ?: throw nonsense
+    internal suspend fun about(url: HttpUrl, token: String?) = json(url, token) as? JsonObject ?: throw nonsense
+    internal suspend fun put(path: String, token: String?, method: String = "POST", body: JsonObject) = parse(send(url(path), token, body = body, method = method)) as? JsonObject ?: throw nonsense
 
     /** What whoever's [token] this is can work in, those with the newest changes first. */
     suspend fun repositories(token: String): List<GitHubRepository> {
@@ -137,6 +138,28 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         return get(to, null).let { (again, all) -> if (again != null) throw nonsense else all }
     }
 
+    /** Where two branches parted. */
+    suspend fun parted(repository: String, one: String, other: String, token: String?): String = about(url("repos/$repository/compare/$one...$other"), token).obj("merge_base_commit")?.text("sha") ?: throw nonsense
+
+    /** The end of what a job of Actions printed. */
+    suspend fun log(repository: String, job: Long, token: String): String {
+        val from = url("repos/$repository/actions/jobs/$job/logs")
+        suspend fun get(url: HttpUrl, token: String?): Pair<String?, String> = packed.fetch(request(url.toString(), token).header("User-Agent", "Swarm").build(), "GitHub") { response ->
+            if (response.code in 300..399) return@fetch (response.header("Location") ?: throw nonsense) to ""
+            if (response.code == 404 || response.code == 410) throw ChatException("The log isn't there. It may be too old, or the check may still be running.")
+            if (!response.isSuccessful) throw ChatException("GitHub didn't send the log (error ${response.code}). The token may not be allowed to read Actions.")
+            val end = Buffer()
+            val source = response.body.source()
+            while (source.read(end, 65_536) != -1L) if (end.size > MAX_LOG_KEPT) end.skip(end.size - MAX_LOG_KEPT)
+            null to end.readUtf8()
+        }
+        val (moved, said) = get(from, token)
+        if (moved == null) return said
+        // By a link that works by itself. The token stays here.
+        val to = from.resolve(moved)?.takeIf { (it.isHttps && LOG_HOSTS.any { end -> it.host.endsWith(end) }) || (it.host == base.host && it.port == base.port) } ?: throw nonsense
+        return get(to, null).let { (again, all) -> if (again != null) throw nonsense else all }
+    }
+
     /** Every file of a commit, by its path. */
     suspend fun tree(repository: String, commit: String, token: String?): Map<String, Blob> {
         val tree = about(url("repos/$repository/git/trees/$commit", "recursive" to "1"), token)
@@ -145,15 +168,15 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
     }
 
     /** Makes a commit that follows [parent], with these files different, or gone where there's null. It isn't on a branch yet. */
-    suspend fun commit(repository: String, parent: String, message: String, files: Map<String, Pair<ByteArray, String>?>, token: String?): String {
-        val before = about(url("repos/$repository/git/commits/$parent"), token).obj("tree")?.text("sha") ?: throw nonsense
+    suspend fun commit(repository: String, parent: String, message: String, files: Map<String, Pair<ByteArray, String>?>, token: String?, /** A branch that comes in with it. [files] then differ from that. */ other: String? = null): String {
+        val before = about(url("repos/$repository/git/commits/${other ?: parent}"), token).obj("tree")?.text("sha") ?: throw nonsense
         val entries = files.map { (path, file) ->
             val text = file?.first?.decodeToString()?.takeIf { it.encodeToByteArray().contentEquals(file.first) && '\u0000' !in it }
             val blob = if (file == null || text != null) null else put("repos/$repository/git/blobs", token, body = buildJsonObject { put("encoding", "base64"); put("content", Base64.getEncoder().encodeToString(file.first)) }).text("sha") ?: throw nonsense
             buildJsonObject { put("path", path); put("mode", file?.second ?: "100644"); put("type", "blob"); if (text != null) put("content", text) else put("sha", blob) }
         }
         val tree = put("repos/$repository/git/trees", token, body = buildJsonObject { put("base_tree", before); put("tree", JsonArray(entries)) }).text("sha") ?: throw nonsense
-        return put("repos/$repository/git/commits", token, body = buildJsonObject { put("message", message); put("tree", tree); put("parents", JsonArray(listOf(JsonPrimitive(parent)))) }).text("sha") ?: throw nonsense
+        return put("repos/$repository/git/commits", token, body = buildJsonObject { put("message", message); put("tree", tree); put("parents", JsonArray(listOfNotNull(parent, other).map(::JsonPrimitive))) }).text("sha") ?: throw nonsense
     }
 
     /** Puts a branch at [commit], if that follows what's there. */
@@ -210,7 +233,7 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         }
         if (token.isNullOrBlank()) return listOf(read)
 
-        return listOf(read) + fileTools(token, said) + Tool(
+        return listOf(read) + fileTools(token, said) + pullTools(token) + Tool(
             "review_pull_request", "Post a review on GitHub",
             "Posts a review on a pull request, under the person's name, for everyone who can see it. Only when they've asked for it to be posted. Comments go on lines that the pull request changes or shows, by their number in the new version.",
             parse(REVIEW_SCHEMA) as JsonObject, extra = true, covers = { args -> of(args)?.spot.orEmpty() },
@@ -364,11 +387,11 @@ internal class GitHub(http: OkHttpClient, private val base: HttpUrl = "https://a
         return parts.map { it.toString() }
     }
 
-    private class NothingThere(message: String) : ChatException(message)
-
-    private fun JsonObject.obj(name: String) = get(name) as? JsonObject
+    internal class NothingThere(message: String) : ChatException(message)
 
     companion object {
+        private const val MAX_LOG_KEPT = 1_500_000L
+        private val LOG_HOSTS = listOf(".blob.core.windows.net", ".githubusercontent.com")
         private const val MAX_ANSWER = 16L * 1024 * 1024
         /** GitHub leaves the changes out of longer lists. */
         private const val PER_PAGE = 60

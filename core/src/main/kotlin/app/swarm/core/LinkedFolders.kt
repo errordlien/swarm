@@ -126,6 +126,11 @@ internal class LinkedFolders(
                         if (folder.readOnly || held?.readOnly == true) throw ChatException("\"${folder.name}\" is linked for reading only.")
                         Told.Folder(version = files.write(ask.path, content ?: throw ChatException("There was nothing to write."), ask.version)) to null
                     }
+                    FolderAsk.DELETE -> {
+                        if (folder.readOnly || held?.readOnly == true) throw ChatException("\"${folder.name}\" is linked for reading only.")
+                        files.delete(ask.path, ask.version ?: throw ChatException("There was no version to delete."))
+                        Told.Folder() to null
+                    }
                     FolderAsk.SEARCH -> files.search(ask.path, ask.text).let { Told.Folder(hits = it.lines, more = it.more) to null }
                 }
             }
@@ -169,6 +174,13 @@ internal class LinkedFolders(
 
         override suspend fun write(path: String, bytes: ByteArray, over: String?): String =
             go({ it.write(path, bytes, over) }, Ask.Folder(folder.id, FolderAsk.WRITE, path, version = over, size = bytes.size), bytes) { told, _ -> told.version ?: throw odd() }
+
+        override suspend fun delete(path: String, over: String) {
+            val s = state()
+            // An older one wouldn't understand, and that looks like it isn't answering.
+            if (held(folder.id) == null) s.settings.devices.filter { it.id in folder.on && s.reached[it.id] != false }.let { near -> near.firstOrNull()?.takeIf { near.all { one -> one.coding < UNDOES } } }?.let { throw ChatException("${it.name} needs the newest Swarm to undo new files.") }
+            go({ it.delete(path, over) }, Ask.Folder(folder.id, FolderAsk.DELETE, path, version = over)) { _, _ -> }
+        }
 
         override suspend fun search(path: String, text: String): Hits =
             go({ it.search(path, text) }, Ask.Folder(folder.id, FolderAsk.SEARCH, path, text = text)) { told, _ -> Hits(told.hits, told.more) }

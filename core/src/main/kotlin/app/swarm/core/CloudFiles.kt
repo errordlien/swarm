@@ -192,6 +192,15 @@ internal class OneDriveFiles(http: OkHttpClient, path: String, token: suspend (S
 
     override suspend fun version(path: String) = fileAt(path)?.let(::version)
 
+    /** It goes to the recycle bin. */
+    override suspend fun delete(path: String, over: String) {
+        val there = fileAt(path)
+        if (there?.let(::version) != over) throw ChangedException(path)
+        val request = url("me", "drive", "items", there!!.need("id"))
+        there.text("eTag")?.let { request.header("If-Match", it) }
+        send(request.delete()) { if (it.code == 412) throw ChangedException(path) else if (!it.isSuccessful) throw refused(it) }
+    }
+
     override suspend fun write(path: String, bytes: ByteArray, over: String?): String {
         val parts = file(path)
         val before = fileAt(path)
@@ -280,6 +289,13 @@ internal class GoogleDriveFiles(http: OkHttpClient, path: String, token: suspend
 
     override suspend fun version(path: String) = fileAt(path)?.let(::version)
 
+    /** It goes to the bin. */
+    override suspend fun delete(path: String, over: String) {
+        val there = fileAt(path)
+        if (there?.let(::version) != over) throw ChangedException(path)
+        send(url("drive/v3/files/${there!!.need("id")}").patch(buildJsonObject { put("trashed", true) }.body())) { it.json() }
+    }
+
     override suspend fun write(path: String, bytes: ByteArray, over: String?): String {
         // Google can't be told to save only if nobody else has since, so this is the last look.
         val before = fileAt(path)
@@ -360,6 +376,14 @@ internal class DropboxFiles(http: OkHttpClient, path: String, token: suspend (St
     }
 
     override suspend fun version(path: String) = fileAt(path)?.let(::version)
+
+    /** It can be had back on Dropbox's site for a month. */
+    override suspend fun delete(path: String, over: String) {
+        val there = fileAt(path)
+        if (there?.let(::version) != over) throw ChangedException(path)
+        val args = buildJsonObject { put("path", there!!.text("path_display") ?: at(file(path))); put("parent_rev", over) }
+        send(ask("files/delete_v2", args)) { if (it.trouble()?.startsWith("path_write/conflict") == true) throw ChangedException(path) else it.json() }
+    }
 
     override suspend fun write(path: String, bytes: ByteArray, over: String?): String {
         // It ignores capitals, and refuses if anyone else has saved since. Folders on the way are made by themselves.

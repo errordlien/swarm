@@ -143,6 +143,8 @@ internal class SftpDrive(private val place: RemotePlace, user: String?, password
 
     override fun makeFolder(path: List<String>) = said(path) { files.mkdir(real(path)) }
 
+    override fun remove(path: List<String>) = said(path) { files.rm(plain(real(path))) }
+
     override fun put(path: List<String>, bytes: ByteArray) = said(path) {
         val target = real(path)
         val waiting = target.substringBeforeLast('/') + "/" + waitingName(target.substringAfterLast('/'))
