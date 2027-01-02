@@ -33,7 +33,7 @@ import kotlin.concurrent.thread
 /** Holds the controller, so a reply outlives the screen. [ReplyService] keeps it going in the background. */
 class SwarmApplication : Application() {
     val swarm: SwarmController by lazy {
-        SwarmController(ChatStore(filesDir) { KeystoreSecretStore(this, it) }, KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, places = FolderPlaces({ TreeFiles(contentResolver, Uri.parse(it)) }, network = true), pdf = PdfBoxAndroid(this), localCode = LocalCode(File(noBackupFilesDir, "python"), HiddenWebView(this)), browses = true, runsWatches = true, catchesUp = true)
+        SwarmController(ChatStore(filesDir, { KeystoreSecretStore(this, it) }), KeystoreSecretStore(this, "keys.bin"), CoroutineScope(SupervisorJob() + Dispatchers.Default), usualName = Build.MODEL, places = FolderPlaces({ TreeFiles(contentResolver, Uri.parse(it)) }, network = true), pdf = PdfBoxAndroid(this), localCode = LocalCode(File(noBackupFilesDir, "python"), HiddenWebView(this)), browses = true, runsWatches = true, catchesUp = true)
     }
 
     /** Not for debug builds, which are signed with another key and stay a separate app. */
