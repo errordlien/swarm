@@ -68,7 +68,7 @@ internal class Host(
 
     fun hi(name: String, device: String): Told.Hi {
         val settings = settings()
-        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, skills = true, browser = trusted(device) && browser() != null, lends = true, home = home, coding = CODING)
+        return Told.Hi(name, settings.offers, if (trusted(device)) settings.sharedFolders else emptyList(), threads = true, projectFolders = true, watches = watches, server = server, channels = true, chatsIn = chatsIn(), sandbox = box() != null, docs = true, skills = true, browser = trusted(device) && browser() != null, lends = true, home = home, coding = CODING, tells = home)
     }
 
     suspend fun serve(device: String, ask: Ask, wire: Wire) {
@@ -87,7 +87,7 @@ internal class Host(
             is Ask.Browse -> browse(device, wire)
             is Ask.Hold -> mine(device, ask.messageId)?.let { hold("$device/${it.chatId}", ask.on); wire.send(Told.Ok) } ?: wire.send(GONE)
             is Ask.Ready -> wire.send(if (box()?.ready() == true) Told.Ok else Told.No(NO_BOX))
-            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.Settings, is Ask.SignIns, is Ask.Vault, is Ask.Repositories, is Ask.Filled -> Unit
+            is Ask.Hello, is Ask.Pair, is Ask.Compare, is Ask.Buried, is Ask.File, is Ask.Work, is Ask.Do, is Ask.Live, is Ask.News, is Ask.Phone, is Ask.Settle, is Ask.Settings, is Ask.SignIns, is Ask.Vault, is Ask.Repositories, is Ask.Filled -> Unit
             is Ask.Service -> if (trusted(device)) lending(device) { lender.service(ask.ask, wire) } else wire.send(Told.No(NO_FOLDERS))
             is Ask.Chat -> lender.chat(ask, wire)
             is Ask.Room -> lender.room(ask, wire)

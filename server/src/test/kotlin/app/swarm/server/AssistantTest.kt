@@ -29,6 +29,7 @@ import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -52,7 +53,7 @@ class AssistantTest {
     /** How long Synapse takes to say what a message is called, after the person has it. */
     @Volatile private var slow = 0L
     private val mouth = object : Mouth {
-        override suspend fun send(room: String, body: String, html: String): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); delay(slow); return id }
+        override suspend fun send(room: String, body: String, html: String, quiet: Boolean): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to body); delay(slow); return id }
         override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String { val id = "\$${ids.incrementAndGet()}"; sent.send(id to "$mime $name ${bytes.size > 100}"); return id }
         override suspend fun typing(room: String, on: Boolean) = Unit
         override fun link(userId: String) = "https://page/#t=1"
@@ -266,6 +267,11 @@ class AssistantTest {
         say("yes", replyTo = asks.first)
         assertTrue("questions to fill in" in heard().second)
         assertTrue(used.isEmpty())
+        // Nor with one in a notification.
+        val news = withTimeout(5_000) { a.swarm.state.first { s -> s.news.any { it.question?.form == true } } }.news.single { it.question != null }
+        assertTrue(news.question!!.about.isEmpty() && "fill in" in news.text)
+        assertNotNull(a.swarm.settle(news.id, yes = true))
+        assertTrue(a.questions.value.isNotEmpty())
         val q = a.questions.value.single()
         fun sent(text: String) = filledIn(q.what, Json.parseToJsonElement(text) as JsonObject)
         listOf("""{"answer":"yes"}""", """{"answer":"yes","filled":{"copies":["2"]}}""", """{"answer":"yes","filled":{"folder":["In"],"copies":["two"]}}""").forEach { assertTrue(it, runCatching { sent(it) }.exceptionOrNull() is ChatException) }
@@ -273,6 +279,30 @@ class AssistantTest {
         a.answer(q, Answer.ONCE, sent("""{"answer":"yes","filled":{"folder":["Inbox"],"copies":["2"]}}"""))
         assertEquals("Done", heard().second)
         assertTrue(used.single(), """"content":{"folder":"Inbox","copies":2}""" in used.single())
+    }
+
+    @Test fun `what tasks say and ask is news for the apps too, and a pause holds them`() = runBlocking {
+        fun news() = a.swarm.state.value.news
+        // What's answered in the chat is there already.
+        answers += says("Hi"); say("Hello"); assertEquals("Hi", heard().second)
+        assertNull(a.save(Task(id = "t1", title = "Report", instructions = "Mail Bob", plan = Plan("2026-12-30T10:00", Repeat.DAILY))))
+        now += Assistant.HOUR + 1
+        a.swarm.setResting(true)
+        a.tick()
+        assertFalse(a.person.value.tasks.single().running)
+        assertNotNull(a.runNow("t1"))
+        a.swarm.setResting(false)
+        answers += calls("Mail_send_mail", "{\"to\":\"bob\"}"); answers += says("Mailed")
+        a.tick()
+        heard()
+        val asks = withTimeout(5_000) { a.swarm.state.first { it.news.isNotEmpty() } }.news.single()
+        assertEquals("Report", asks.title)
+        assertTrue(asks.question!!.about.any { "bob" in it })
+        assertNull(a.swarm.settle(asks.id, yes = true))
+        assertEquals("**Report**\n\nMailed", heard().second)
+        withTimeout(5_000) { a.swarm.state.first { s -> s.news.none { it.question != null } } }
+        assertEquals(listOf("Report" to "Mailed"), news().map { it.title to it.text })
+        assertEquals(1, used.size)
     }
 
     @Test fun `a task asks even for what it may do in the chat, and gives up waiting`() = runBlocking {

@@ -4,11 +4,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import app.swarm.core.Updater
+import kotlinx.coroutines.flow.StateFlow
 
 /** A folder to link to a project. [address] is for opening it on this device, [where] for the person to read. */
 class PickedFolder(val address: String, val name: String, val where: String)
 
 class PickedFile(val name: String, val mime: String?, val bytes: ByteArray)
+
+/** How a phone hears of news while Swarm is closed. */
+interface Waking {
+    /** How that stands, for the person to read. */
+    val status: StateFlow<String>
+    /** Whether Google can do it here. */
+    val canGoogle: Boolean
+    fun useGoogle()
+    /** Lets the person pick an app like ntfy for it instead. */
+    fun pickOther()
+    /** Has the server wake this phone now. Returns what's wrong, or null. */
+    suspend fun attempt(): String?
+}
 
 /** The few things Android and Windows do differently. */
 interface Platform {
@@ -16,6 +30,9 @@ interface Platform {
 
     /** Null if this copy doesn't update itself: one that was built by hand, or for a test. */
     val updates: Updater? get() = null
+
+    /** Null on a computer, which stays awake by itself. */
+    val waking: Waking? get() = null
 
     /** A keyboard and mouse: Enter sends, Shift+Enter starts a new line. */
     val isDesktop: Boolean

@@ -108,7 +108,7 @@ class WatchTest {
         fun thread() = swarm.state.value.chats.getValue(id)
         fun stage() = swarm.state.value.stage(thread(), now())
         // What the coordinator answers is news too, and can come any time.
-        fun told() = news.count { it.title == "Beds" }
+        fun told() = news.count { it.title == "Beds" && it.kind == News.Kind.REPORT }
         swarm.archive(id, true)
         val day = 24 * 3_600_000L
         swarm.remind(id, now() + 10 * day)
@@ -123,6 +123,7 @@ class WatchTest {
         swarm.runDue()
         withTimeout(5_000) { while (told() == 0) delay(20) }
         assertEquals(Stage.IDLE, stage())
+        assertEquals(1, news.count { it.kind == News.Kind.THREAD })
         // Only once.
         swarm.runDue()
         delay(100)
@@ -241,6 +242,32 @@ class WatchTest {
         swarm.runDue()
         ran(2)
         assertEquals(2, asked.size)
+    }
+
+    @Test fun `with background work paused, nothing starts, and what's going waits`() = runBlocking {
+        swarm.setResting(true)
+        swarm.saveWatch(MAIN_CHANNEL.id, every(), runNow = true)
+        kotlinx.coroutines.delay(1_000)
+        assertTrue(asked.isEmpty())
+        assertNull(swarm.nextWatch.first())
+        // What the person asks for themselves still goes ahead.
+        assertTrue(swarm.send("Hello"))
+        until { it.open?.path()?.lastOrNull()?.text == "ok" }
+        assertEquals(1, asked.size)
+        // Paused in the middle, it waits before the model's next turn.
+        script["Check the price"] = { uses("pay", "{}") }
+        swarm.setResting(false)
+        val asks = until { s -> s.chats[WATCH + "w1"]?.messages?.lastOrNull()?.asking()?.size == 1 }.chats.getValue(WATCH + "w1").messages.last()
+        swarm.setResting(true)
+        swarm.answer(asks, 0, 0, Answer.ONCE)
+        val waiting = until { s -> s.chats[WATCH + "w1"]?.messages?.lastOrNull()?.notice == RESTING }.chats.getValue(WATCH + "w1").messages.last()
+        assertEquals(MessageState.STREAMING, waiting.state)
+        val before = asked.size
+        kotlinx.coroutines.delay(500)
+        assertEquals(before, asked.size)
+        swarm.setResting(false)
+        until { s -> s.all.flatMap { it.watching }.single().last?.outcome == WatchRun.Outcome.DONE }
+        Unit
     }
 
     @Test fun `three failures in a row pause it`() = runBlocking {

@@ -29,15 +29,20 @@ class Config(
     /** Whether assistants may reach other machines on the home network. */
     val homeNetwork: Boolean,
     val zone: ZoneId,
+    /** What passes pushes on to Google, straight there rather than by the public address. */
+    val push: HttpUrl? = null,
 ) {
     /** Where Honeycomb holds on to what opens people's assistants. Its reverse proxy doesn't let anyone else get there. */
     val keeper: HttpUrl? get() = honeycomb?.newBuilder()?.encodedPath("/api/swarm/keys")?.build()
+    /** Where pushes for phones go. Nectar's go the same way. */
+    val gateway: String get() = publicUrl.newBuilder().encodedPath(PUSH_PATH).build().toString()
     val botId get() = "@$bot:$serverName"
     /** The page's address, ending in a slash. */
     val page: String get() = publicUrl.newBuilder().encodedPath("$PATH/").build().toString()
 
     companion object {
         const val PATH = "/_honeycomb/swarm"
+        const val PUSH_PATH = "/_matrix/push/v1/notify"
 
         fun read(env: Map<String, String>): Config {
             fun need(name: String) = env[name]?.trim()?.ifEmpty { null } ?: error("$name isn't set.")
@@ -59,6 +64,7 @@ class Config(
                 bot = (env["SWARM_BOT"] ?: "swarm").also { check(Regex("[a-z0-9._=/-]{1,100}").matches(it)) { "SWARM_BOT can only have small letters, digits and . _ = - /" } },
                 homeNetwork = env["SWARM_HOME_NETWORK"] == "1",
                 zone = zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneId.of("UTC"),
+                push = env["SWARM_PUSH_URL"]?.ifBlank { null }?.let { url("SWARM_PUSH_URL", it) },
             )
         }
     }

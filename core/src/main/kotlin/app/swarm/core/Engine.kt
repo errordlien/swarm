@@ -8,6 +8,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,6 +32,8 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/** Shown on a reply that carries on once the person turns background work back on. */
+const val RESTING = "Paused, like all background work. It carries on when you turn that back on."
 /** On a reply the person stopped. */
 internal const val STOPPED = "Stopped."
 
@@ -80,6 +84,8 @@ internal data class Work(
     val reading: Reading? = null,
     /** Whether this was asked for by a chat that has something from the web in it. */
     val web: Boolean = false,
+    /** Set for what nobody asked for just now: whether the person has all such work paused. */
+    val resting: Flow<Boolean>? = null,
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -135,6 +141,7 @@ internal class Engine(
     private val silent = ConcurrentHashMap<Pair<String, String>, Pair<Long, String?>>()
     /** Questions on screen, by [place]. */
     private val questions = ConcurrentHashMap<String, CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>>()
+    private val forms = ConcurrentHashMap.newKeySet<String>()
     /** Pages searches came back with, by chat. */
     private val found = ConcurrentHashMap<String, FoundPages>()
     private val documents = Documents(store, pdf)
@@ -176,6 +183,9 @@ internal class Engine(
     fun answer(messageId: String, step: Int, call: Int, answer: Answer, filled: Map<String, List<String>>? = null) {
         questions[place(messageId, step, call)]?.complete(answer to filled)
     }
+
+    /** Whether that call waits for a form, rather than a yes. */
+    fun fills(messageId: String, step: Int, call: Int) = place(messageId, step, call) in forms
 
     private fun place(messageId: String, step: Int, call: Int) = "$messageId/$step/$call"
 
@@ -224,6 +234,7 @@ internal class Engine(
             while (true) {
                 val soFar = synchronized(lock) { steps.toList() }
                 val asSystem = model !in withoutSystem
+                work.resting?.let { resting -> if (resting.first()) { show(MessageState.STREAMING, RESTING); checkpoint(); resting.first { !it } } }
                 work.alone?.stop?.invoke()?.let { return show(MessageState.STOPPED, it) }
                 var finish: String? = null
                 var calls = emptyList<ToolCall>()
@@ -590,9 +601,9 @@ internal class Engine(
     /** Has the person fill in [form], and returns what they put, or null if they said no. */
     private suspend fun fill(form: Form, key: String, set: ((ToolCall) -> ToolCall) -> Unit): Map<String, List<String>>? {
         while (true) {
-            val question = CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>().also { questions[key] = it }
+            val question = CompletableDeferred<Pair<Answer, Map<String, List<String>>?>>().also { forms += key; questions[key] = it }
             set { it.copy(state = CallState.WAITING, asking = true, form = form, why = null, always = null, once = true) }
-            val (answer, filled) = try { question.await() } finally { questions.remove(key); set { it.copy(state = CallState.RUNNING, asking = false, form = null) } }
+            val (answer, filled) = try { question.await() } finally { questions.remove(key); forms -= key; set { it.copy(state = CallState.RUNNING, asking = false, form = null) } }
             if (answer == Answer.NO) return null
             // A plain yes, like from an older Swarm, stands for the form as it came.
             val all = filled ?: form.start

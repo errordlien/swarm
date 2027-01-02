@@ -85,6 +85,10 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   `npx`, `uvx` or `docker`: paste the command or its JSON from the server's instructions. It runs as you, stays on that
   PC, and your other devices' chats can use it while Swarm is open there.
   Tools can send back pictures and sound, and can ask you to fill in a form or visit a page before they carry on.
+  A server can also come with screens of its own, which open in the chat (on Windows, in your browser). They can't see
+  your chats or keys, and ask before they use a tool. Prompts and files a server has ready are under **+**,
+  **From a service**. Models can hand files from the chat to any tool that takes files, so what one service
+  made can go to another.
   Open a server in Settings to see every tool it has, and set each one to
   **Allow** (runs without asking), **Ask** (shows you each use first) or **Off**
   (models never see it). You can also set all of them at once, or only those the
@@ -490,6 +494,37 @@ it's always on, and reports in your Matrix chat too. On Windows, closing the win
 the clock while it has something to run; it doesn't start with Windows. On Android
 it runs in the background, at a time Android picks, so it can be late. Anything that
 needs your OK waits for you, up to 12 hours.
+
+### Pausing everything
+
+**Pause all background work**, at the top of Activity, holds every watch, task, thread and
+coordinator, and reading chats for memory, on your server and all your devices. What was
+going stops before its next step and carries on from there. What you ask yourself still gets
+an answer.
+
+## Notifications
+
+With [your server](#your-server-does-the-work) doing the work, it tells your devices when an
+answer is ready, a thread has finished, a watch or task has something to say, something failed
+or a tool needs your OK. Each notification is its own, and stays until you swipe it away, open
+its chat or settle its question.
+
+- **Allow** and **Don't allow** are on a question if all of what would run fits in the
+  notification. Otherwise it opens Swarm, so you can read it first. Allow counts once, and
+  needs the phone unlocked.
+- An answer that came within a minute only notifies the device you asked from.
+- **On Android it works with Swarm closed.** Your server wakes the phone through Google, by the
+  push gateway that Honeycomb runs for Nectar, so push has to be on there. Or choose an app like
+  [ntfy](https://ntfy.sh) under Activity (UnifiedPush). Neither is told anything but that
+  Swarm has something: the phone then asks your server what, over their own encrypted link.
+  They do learn when that happens. **Try it** shows if it works.
+- **On Windows** closing the window leaves Swarm beside the clock, where it keeps listening. It
+  doesn't start with Windows.
+- **The browser page** can do it while it's open in a tab. Turn that on under Activity.
+- On a locked screen, Android shows only what kind of thing it is, if you have it hide private
+  notifications.
+
+Without a server, each device tells you about its own work while it runs.
 
 ## Projects
 

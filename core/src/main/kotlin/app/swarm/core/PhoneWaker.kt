@@ -30,7 +30,7 @@ internal class NectarPhone(val gateway: String, private val app: String, private
                     put("pushkey", key)
                     putJsonObject("data") {
                         put("format", "event_id_only")
-                        put("default_payload", JsonObject(extra + (WAKE to JsonPrimitive("verify"))))
+                        put("default_payload", JsonObject(extra + mapOf(WAKE to JsonPrimitive("verify"), "room_id" to JsonPrimitive(NO_ROOM))))
                     }
                 }
             }
@@ -43,6 +43,8 @@ internal class NectarPhone(val gateway: String, private val app: String, private
     companion object {
         private val APPS = setOf("app.nectar.android", "app.nectar.android.fcm")
         private const val WAKE = "nectar_wake"
+        /** The gateway to Google, Sygnal, throws away what has no room, event or count. Nectar looks at [WAKE] first. */
+        private const val NO_ROOM = "!verify"
 
         /** The phones in a homeserver's list of who gets pushes. */
         fun among(pushers: JsonObject?): List<NectarPhone> = (pushers?.get("pushers") as? JsonArray).orEmpty().mapNotNull { one ->
