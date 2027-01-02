@@ -83,7 +83,7 @@ internal class Lender(
     }
 
     /** Says it's still there every few seconds. That also finds out when nobody is listening any more, which ends the work. */
-    private suspend fun alive(wire: Wire, turn: Mutex = Mutex(), work: suspend CoroutineScope.() -> Unit) = coroutineScope {
+    suspend fun alive(wire: Wire, turn: Mutex = Mutex(), work: suspend CoroutineScope.() -> Unit) = coroutineScope {
         val saying = launch { while (true) { delay(BEAT_MS); turn.withLock { wire.send(Told.Ok) } } }
         // Not halfway through saying it, or what comes next couldn't be made out.
         suspend fun hush() = turn.withLock { saying.cancel() }
@@ -141,6 +141,18 @@ internal class Lender(
     private suspend fun tool(device: String, place: FarPlace, name: String, secrets: Map<String, String> = emptyMap()) =
         tools(device, place, secrets).firstOrNull { it.first.name == name }?.first ?: throw ChatException("That tool isn't there any more, or this device doesn't allow it.")
 
+    /** For a [Screen] of a tool server that's lent from here. */
+    suspend fun service(ask: ServiceAsk, wire: Wire) = working {
+        if (settings().servers.none { it.id == ask.server && lends(it) }) return@working wire.send(Told.No(Borrower.NOT_HERE))
+        said(wire) { engine.service(ask) }
+    }
+
+    suspend fun said(wire: Wire, work: suspend () -> ServiceSaid) {
+        var said: ServiceSaid? = null
+        alive(wire) { said = work() }
+        wire.send(Told.Service(said!!))
+    }
+
     suspend fun look(device: String, ask: Ask.Look, wire: Wire) {
         var look = FarLook()
         alive(wire) {
@@ -196,6 +208,13 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         }
     } catch (e: UnreachableException) {
         throw ChatException("Can't reach ${nameOf(device)}. Open Swarm there, then try again.", e)
+    }
+
+    /** Null if [device] doesn't have that service. */
+    suspend fun service(device: String, ask: ServiceAsk): ServiceSaid? {
+        var said: ServiceSaid? = null
+        try { talk(device, Ask.Service(ask)) { wire -> said = (wire.next(device) as? Told.Service ?: throw odd()).said } } catch (e: ChatException) { if (e.message != NOT_HERE) throw e }
+        return said
     }
 
     fun model(device: String, providerId: String, model: String, effort: String = "") = object : FarModel {
@@ -301,10 +320,11 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         }, run = ::use)
     }
 
-    private companion object {
+    companion object {
+        internal const val NOT_HERE = "That service isn't connected on this device."
         /** Several times as long as a device goes without saying something. */
-        const val SILENT_MS = 30_000L
-        const val MOST_TOOLS = 128
-        const val MOST_FILES = 40
+        private const val SILENT_MS = 30_000L
+        private const val MOST_TOOLS = 128
+        private const val MOST_FILES = 40
     }
 }

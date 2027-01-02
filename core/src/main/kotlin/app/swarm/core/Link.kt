@@ -143,6 +143,8 @@ internal sealed interface Ask {
     @Serializable data class Vault(val token: String?, val moving: Boolean = false) : Ask
     /** What's on the person's GitHub, answered with a [Told.Repositories]. The server has the token. */
     @Serializable data object Repositories : Ask
+    /** Something the person does with a tool server by themselves, answered with a [Told.Service]. */
+    @Serializable data class Service(val ask: ServiceAsk) : Ask
     /** Say how the chats are now, and keep saying it. [prints] are of those that are here already. [mail] and [awaited] are left from when this device did the work. */
     @Serializable data class Live(val prints: Map<String, String>, val mail: List<Mail> = emptyList(), val awaited: Map<String, String> = emptyMap()) : Ask
     /** Whether an [Code] would get anywhere now. */
@@ -202,6 +204,7 @@ internal sealed interface Told {
     @Serializable data class Settings(val sections: Map<String, JsonObject>) : Told
     @Serializable data class Taken(val ids: List<String>) : Told
     @Serializable data class Repositories(val all: List<GitHubRepository>, /** Why there are none. */ val problem: String? = null) : Told
+    @Serializable data class Service(val said: ServiceSaid) : Told
     /** The tools of each tool server that the server can use, and which it's signed in to. */
     @Serializable data class Services(val tools: Map<String, List<ServerTool>>, val signedIn: Set<String>, val vault: HomeVault? = null) : Told
     /** That's everything there was. From here on, it's news. */

@@ -14,16 +14,29 @@ internal object McpContent {
         "application/pdf" to "pdf", "application/json" to "json", "text/plain" to "txt", "text/markdown" to "md", "text/csv" to "csv", "text/html" to "html", "application/zip" to "zip",
     )
 
-    /** What a tool's [result] comes to. */
-    fun read(server: ToolServer, result: JsonObject): ToolResult {
-        val got = Got(server.name)
+    /** What a tool's [result] comes to. [links] has what was behind its links, by address. */
+    fun read(server: ToolServer, result: JsonObject, links: Map<String, JsonObject> = emptyMap()): ToolResult {
+        val got = Got(server.name, links)
         val parts = (result["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { got.part(it) }
         val text = parts.joinToString("\n").ifBlank { result["structuredContent"]?.toString() ?: "Done." }
         return ToolResult(text, failed = result.text("isError") == "true", files = got.files, looks = got.looks)
     }
 
+    /** What reading [offer] gave, each part as a file. */
+    fun files(offer: ServiceOffer, got: JsonObject): List<MadeFile> = Got(offer.from).run {
+        got.all("contents").forEach { part ->
+            val name = keptName((part.text("uri") ?: offer.name).substringBefore('?').trimEnd('/').substringAfterLast('/').ifBlank { offer.title })
+            val text = part.text("text")
+            if (text == null) resource(part) else {
+                val type = part.text("mimeType")?.substringBefore(';')?.trim()?.lowercase() ?: "text/plain"
+                files += MadeFile(if ('.' in name) name else "$name.${ENDINGS[type] ?: "txt"}", type, text.encodeToByteArray())
+            }
+        }
+        files.take(MOST_FILES)
+    }
+
     /** Collects the files in what comes back. */
-    class Got(private val from: String) {
+    class Got(private val from: String, private val links: Map<String, JsonObject> = emptyMap()) {
         val files = mutableListOf<MadeFile>()
         val looks = mutableListOf<Look>()
 
@@ -31,7 +44,7 @@ internal object McpContent {
             "text" -> item.text("text")
             "image", "audio" -> file(item.text("data"), item.text("mimeType"), if (type == "image") "picture" else "sound") ?: "[$type that couldn't be read]"
             "resource" -> item.obj("resource")?.let { resource(it) }
-            "resource_link" -> "[file: ${item.text("title") ?: item.text("name") ?: ""} ${item.text("uri")}]"
+            "resource_link" -> links[item.text("uri")]?.all("contents")?.mapNotNull { resource(it) }?.ifEmpty { null }?.joinToString("\n", "${item.text("title") ?: item.text("name") ?: item.text("uri")}:\n") ?: "[file: ${item.text("title") ?: item.text("name") ?: ""} ${item.text("uri")}]"
             else -> "[$type, which Swarm can't show yet]"
         }
 

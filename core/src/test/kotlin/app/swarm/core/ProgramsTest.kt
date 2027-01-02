@@ -64,7 +64,7 @@ class ProgramsTest {
     @Test fun `talks to a program, which asks and sends pictures and sound`() = runBlocking {
         val server = server("old")
         val session = mcp.open(server, "TOKEN=hush")
-        assertEquals(listOf("ask", "look", "env", "die"), session.tools.map { it.name })
+        assertEquals(listOf("ask", "look", "env", "die", "show", "tick", "save"), session.tools.map { it.name })
         assertEquals("hush", mcp.use(server, "TOKEN=hush", session, "env")!!.text)
 
         val got = mcp.use(server, "TOKEN=hush", session, "ask", mapOf("size" to listOf("2"), "ok" to listOf("true")))!!.text
@@ -79,6 +79,18 @@ class ProgramsTest {
             assertEquals("only what really is a picture", listOf("picture.png"), it.looks.map { f -> f.name })
             assertArrayEquals("RIFF".encodeToByteArray(), it.files[1].bytes)
         }
+        mcp.use(server, "TOKEN=hush", session, "show")!!.let { got ->
+            assertEquals("Two things\nToday:\nmilk, eggs", got.text)
+            val screen = Screen.read(got.files.single().bytes)!!
+            assertEquals(listOf("Shop", "Show the shop", "p"), listOf(screen.from, screen.title, screen.server))
+            assertEquals("only real sites", listOf("api.shop.example", "cdn.shop.example"), screen.reaches)
+            assertTrue(screen.policy, "connect-src https://api.shop.example;" in screen.policy && "script-src 'unsafe-inline' https://cdn.shop.example;" in screen.policy)
+            val page = screen.copy(result = args("""{"a":"</script><b>"}""")).page("https://here/x", dark = false)
+            assertFalse("</script><b>" in page)
+            assertTrue("<p>Shop &amp; &quot;co&quot;</p>" in page && "connect-src https://api.shop.example https://here/x;" in page)
+        }
+        assertTrue(session.tools.first { it.name == "tick" }.onlyScreens)
+        assertTrue(server.copy(tools = session.tools).offered.none { it.name == "tick" })
         // It's the same one all along, until it stops. Then another is started.
         assertEquals(session.sessionId, mcp.open(server, "TOKEN=hush").sessionId)
         fails { mcp.use(server, "TOKEN=hush", session, "die") }.let { assertTrue(it, "out of milk" in it) }
@@ -178,12 +190,19 @@ class ProgramsTest {
                         if (method == null) { id = call; result = words(find(line, "\"result\":(.*)}$")); }
                         else if (method.startsWith("notifications/")) continue;
                         else if (method.equals("initialize")) { if (old) result = "{\"protocolVersion\":\"2025-06-18\"}"; }
-                        else if (method.equals("tools/list")) result = "{\"tools\":[{\"name\":\"ask\"},{\"name\":\"look\"},{\"name\":\"env\"},{\"name\":\"die\"}]}";
+                        else if (method.equals("tools/list")) result = "{\"tools\":[{\"name\":\"ask\"},{\"name\":\"look\"},{\"name\":\"env\"},{\"name\":\"die\"},{\"name\":\"show\",\"title\":\"Show the shop\",\"_meta\":{\"ui\":{\"resourceUri\":\"ui://shop/view\"}}},{\"name\":\"tick\",\"title\":\"Tick off\",\"_meta\":{\"ui\":{\"resourceUri\":\"ui://shop/view\",\"visibility\":[\"app\"]}}},{\"name\":\"save\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"string\",\"description\":\"Base64 content\"}}}}]}";
                         else if (line.contains("\"name\":\"ask\"")) {
                             if (old) { call = id; say("{\"jsonrpc\":\"2.0\",\"id\":\"q1\",\"method\":\"elicitation/create\",\"params\":" + FORM + "}"); continue; }
                             String size = find(line, "\"size\":([0-9]+)");
                             result = size == null ? "{\"resultType\":\"input_required\",\"requestState\":\"s1\",\"inputRequests\":{\"a\":{\"method\":\"elicitation/create\",\"params\":" + FORM + "}}}" : words("size " + size + ", kept " + find(line, "\"requestState\":\"([^\"]+)\""));
                         }
+                        else if (method.equals("prompts/list")) result = "{\"prompts\":[{\"name\":\"plan\",\"title\":\"Plan a week\",\"arguments\":[{\"name\":\"days\",\"required\":true}]}]}";
+                        else if (method.equals("prompts/get")) result = "{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"Plan " + find(line, "\"days\":\"([0-9]+)\"") + " days\"}}]}";
+                        else if (method.equals("resources/list")) result = "{\"resources\":[{\"uri\":\"shop://lists/today\",\"name\":\"Today\",\"mimeType\":\"text/plain\"},{\"uri\":\"ui://shop/view\",\"name\":\"view\"}]}";
+                        else if (method.equals("resources/read")) result = line.contains("ui://") ? "{\"contents\":[{\"uri\":\"ui://shop/view\",\"mimeType\":\"text/html;profile=mcp-app\",\"text\":\"<!DOCTYPE html><p>Shop & \\\"co\\\"</p>\",\"_meta\":{\"ui\":{\"csp\":{\"connectDomains\":[\"https://api.shop.example\",\"https://x; script-src *\"],\"resourceDomains\":[\"cdn.shop.example\"]}}}}]}" : "{\"contents\":[{\"uri\":\"shop://lists/today\",\"mimeType\":\"text/plain\",\"text\":\"milk, eggs\"}]}";
+                        else if (line.contains("\"name\":\"show\"")) result = "{\"content\":[{\"type\":\"text\",\"text\":\"Two things\"},{\"type\":\"resource_link\",\"uri\":\"shop://lists/today\",\"name\":\"Today\"}],\"structuredContent\":{\"n\":2}}";
+                        else if (line.contains("\"name\":\"tick\"")) result = words("ticked");
+                        else if (line.contains("\"name\":\"save\"")) result = words("got " + find(line, "\"data\":\"([^\"]*)\""));
                         else if (line.contains("\"name\":\"look\"")) result = "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgo=\"},{\"type\":\"audio\",\"mimeType\":\"audio/wav\",\"data\":\"UklGRg==\"}]}";
                         else if (line.contains("\"name\":\"env\"")) result = words(String.valueOf(System.getenv("TOKEN")));
                         else if (line.contains("\"name\":\"die\"")) { System.err.println("We're out of milk"); System.exit(3); }

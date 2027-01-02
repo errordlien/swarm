@@ -116,6 +116,36 @@ class GatewayTest {
         assertFalse(folder.root.walk().filter { it.isFile }.any { it.name != "Shop.java" && "hush" in it.readText() })
     }
 
+    @Test fun `sends files to a program on the PC, and lets its screen use it`() = runBlocking {
+        val (server, pc, _) = pair()
+        val made = ProgramsTest.program(folder.newFolder("shop"), "old")
+        pc.swarm.saveServer(ToolServer(id = "s", name = "Shop", url = made.url, program = made, asks = false), null)
+        pc.swarm.allowFolders(pc.swarm.state.value.settings.devices.single().id, true)
+        model.enqueue(call("Shop_save", "{\"data\":\"swarm-file:list.txt\"}"))
+        model.enqueue(call("Shop_show", "{}"))
+        model.enqueue(sse("done"))
+        assertTrue(server.swarm.send("Go", listOf(server.swarm.attach("list.txt", null, "milk".encodeToByteArray()))))
+        val done = server.settled().steps.map { it.calls.single() }
+        assertEquals("got bWlsaw==", done[0].result)
+        assertTrue("the person sees which file", "swarm-file:list.txt" in done[0].arguments)
+        val file = done[1].files.single()
+        assertTrue(file.isScreen)
+        val screen = Screen.read(server.swarm.file(file.id)!!)!!
+        fun ask(name: String, agreed: Boolean = false) = ServiceAsk(screen.server, "tools/call", kotlinx.serialization.json.JsonObject(mapOf("name" to kotlinx.serialization.json.JsonPrimitive(name))), agreed)
+        assertTrue("ticked" in server.swarm.service(ask("tick")).result.toString())
+        pc.swarm.permit("s", Permission.ASK)
+        assertEquals(ServiceSaid(agree = "Tick off"), server.swarm.service(ask("tick")))
+        assertTrue("ticked" in server.swarm.service(ask("tick", agreed = true)).result.toString())
+        pc.swarm.permit("s", Permission.OFF, listOf("tick"))
+        listOf(ask("tick", true), ask("tick", true).copy(server = "other"), ask("tick", true).copy(method = "initialize")).forEach { assertTrue(runCatching { server.swarm.service(it) }.exceptionOrNull() is ChatException) }
+
+        val offers = pc.swarm.offers()
+        assertEquals(listOf("Plan a week", "Today"), offers.map { it.title })
+        assertEquals("Plan 3 days", pc.swarm.take(offers[0], mapOf("days" to listOf("3"))).first)
+        assertTrue(runCatching { pc.swarm.take(offers[0]) }.exceptionOrNull() is ChatException)
+        assertEquals("milk, eggs", pc.swarm.take(offers[1]).second.single().let { assertEquals("today.txt", it.name); pc.swarm.file(it.id)!!.decodeToString() })
+    }
+
     @Test fun `a PC that doesn't allow it lends its model only`() = runBlocking {
         val (server, pc, id) = pair()
         val work = folder.newFolder("work")

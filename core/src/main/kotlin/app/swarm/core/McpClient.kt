@@ -31,6 +31,10 @@ import kotlin.coroutines.EmptyCoroutineContext
 data class ServerTool(val name: String, val title: String? = null, val description: String = "", val schema: JsonObject = JsonObject(emptyMap()),
     /** The server says it only looks and changes nothing. That's its word: nothing checks it. */
     val reads: Boolean = false,
+    /** Where the server has its own screen for what this comes back with, for a [Screen]. */
+    val screen: String? = null,
+    /** Only for that screen to use, and not for models. Or the other way round. */
+    val onlyScreens: Boolean = false, val onlyModels: Boolean = false,
 )
 
 /** What a tool may do. */
@@ -104,7 +108,7 @@ data class ToolServer(
     val public: Boolean get() = url.toHttpUrlOrNull()?.let { !isLocalHost(it.host) } == true
 
     /** The tools models get to see. */
-    val offered: List<ServerTool> get() = tools.filter { permission(it.name) != Permission.OFF }
+    val offered: List<ServerTool> get() = tools.filter { !it.onlyScreens && permission(it.name) != Permission.OFF }
 
     fun ruled(rules: ToolRules) = copy(rules = rules, asks = rules.all != Permission.ALLOW || rules.each.values.any { it != Permission.ALLOW })
 
@@ -179,7 +183,11 @@ internal class McpClient(http: OkHttpClient, private val programs: Programs? = n
                 // The spec says to leave out tools whose header rules don't make sense.
                 if (session.modern && headerPaths(schema) == null) return@forEach
                 val hints = tool["annotations"] as? JsonObject
-                tools += ServerTool(name, tool.text("title") ?: hints?.text("title"), tool.text("description").orEmpty(), schema, reads = (hints?.get("readOnlyHint") as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true)
+                val meta = tool.obj("_meta")
+                val ui = meta?.obj("ui")
+                val seen = (ui?.get("visibility") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
+                tools += ServerTool(name, tool.text("title") ?: hints?.text("title"), tool.text("description").orEmpty(), schema, reads = (hints?.get("readOnlyHint") as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true,
+                    screen = (ui?.text("resourceUri") ?: meta?.text("ui/resourceUri"))?.takeIf { it.startsWith("ui://") }, onlyScreens = seen != null && "model" !in seen, onlyModels = seen != null && "app" !in seen)
             }
             val next = result.text("nextCursor") ?: return tools
             page = post(server, key, session, "tools/list", mapOf("cursor" to JsonPrimitive(next)))
@@ -190,10 +198,35 @@ internal class McpClient(http: OkHttpClient, private val programs: Programs? = n
     /** Null means the server seems to have forgotten this session, so [open] a new one. Never null when it's [fresh]. */
     suspend fun call(server: ToolServer, key: String?, session: McpSession, tool: ServerTool, arguments: JsonObject, fresh: Boolean): ToolResult? {
         val told = mapOf("name" to JsonPrimitive(tool.name), "arguments" to arguments)
-        val answer = if (server.program != null && programs?.current(server, key)?.id != session.sessionId) null else try { ask(server, key, session, "tools/call", told, tool) } catch (e: Gone) { if (fresh) throw e else null }
+        val answer = attempt(server, key, session, "tools/call", told, tool, fresh) ?: return null
+        val result = answer.result ?: return ToolResult(problem(answer).message!!, failed = true)
+        val got = McpContent.read(server, result, links(server, key, session, result))
+        // Without its screen, what it said is still worth having.
+        val screen = tool.screen?.takeIf { !got.failed }?.let { uri ->
+            try { ask(server, key, session, "resources/read", mapOf("uri" to JsonPrimitive(uri))).result?.let { Screen.made(server, tool, arguments, result, it) } } catch (_: ChatException) { null }
+        }
+        return if (screen == null) got else got.copy(files = got.files + screen)
+    }
+
+    /** What's behind the links in [result] that only this server can follow. */
+    private suspend fun links(server: ToolServer, key: String?, session: McpSession, result: JsonObject): Map<String, JsonObject> =
+        result.all("content").filter { it.text("type") == "resource_link" }.mapNotNull { it.text("uri") }.filter { uri -> listOf("https:", "http:", "ui:").none { uri.startsWith(it, ignoreCase = true) } }.distinct().take(MOST_LINKS).mapNotNull { uri ->
+            try { ask(server, key, session, "resources/read", mapOf("uri" to JsonPrimitive(uri))).result?.let { uri to it } } catch (_: ChatException) { null }
+        }.toMap()
+
+    /** Anything else a server can be asked. Null is the same as for [call]. */
+    suspend fun request(server: ToolServer, key: String?, session: McpSession, method: String, params: JsonObject, tool: ServerTool?, fresh: Boolean): JsonObject? {
+        val answer = attempt(server, key, session, method, params, tool, fresh) ?: return null
+        // Not everyone has lists of these.
+        if (answer.result == null && method.endsWith("/list") && (answer.error?.get("code") as? JsonPrimitive)?.intOrNull in setOf(-32601, -32602)) return JsonObject(emptyMap())
+        return answer.result ?: throw problem(answer)
+    }
+
+    private suspend fun attempt(server: ToolServer, key: String?, session: McpSession, method: String, told: Map<String, JsonElement>, tool: ServerTool?, fresh: Boolean): Answer? {
+        val answer = if (server.program != null && programs?.current(server, key)?.id != session.sessionId) null else try { ask(server, key, session, method, told, tool) } catch (e: Gone) { if (fresh) throw e else null }
         // It should be 404, but some say 400.
-        if (answer == null || (!fresh && session.sessionId != null && server.program == null && answer.result == null && answer.status in setOf(400, 404))) return if (fresh) throw ChatException("${server.name} stopped running.") else null
-        return McpContent.read(server, answer.result ?: return ToolResult(problem(answer).message!!, failed = true))
+        if (answer == null || (!fresh && session.sessionId != null && server.program == null && answer.result == null && answer.error?.get("code") != JsonPrimitive(-32601) && answer.status in setOf(400, 404))) return if (fresh) throw ChatException("${server.name} stopped running.") else null
+        return answer
     }
 
     /** Asks for something that the server may want to know more for first. The person is asked, and then the server again. */
@@ -249,6 +282,7 @@ internal class McpClient(http: OkHttpClient, private val programs: Programs? = n
         session.sessionId?.let { request.header("Mcp-Session-Id", it) }
         if (session.modern) {
             request.header("Mcp-Method", method)
+            if (tool == null) (if (method == "resources/read") params["uri"] else if (method == "prompts/get") params["name"] else null)?.let { request.header("Mcp-Name", headerValue((it as JsonPrimitive).content)) }
             if (tool != null) {
                 request.header("Mcp-Name", headerValue(tool.name))
                 headerPaths(tool.schema).orEmpty().forEach { (name, path) ->
@@ -332,8 +366,9 @@ internal class McpClient(http: OkHttpClient, private val programs: Programs? = n
         private const val MAX_PAGES = 20
         private const val MAX_ANSWER = 32L * 1024 * 1024
         private const val MAX_ASKS = 10
+        private const val MOST_LINKS = 5
         private const val PAGE_FIRST = -32042
-        private val ABILITIES = buildJsonObject { put("elicitation", buildJsonObject { put("form", JsonObject(emptyMap())); put("url", JsonObject(emptyMap())) }) }
+        private val ABILITIES = buildJsonObject { put("elicitation", buildJsonObject { put("form", JsonObject(emptyMap())); put("url", JsonObject(emptyMap())) }); put("extensions", buildJsonObject { put("io.modelcontextprotocol/ui", buildJsonObject { put("mimeTypes", JsonArray(listOf(JsonPrimitive(Screen.PAGE_TYPE)))) }) }) }
         private val CLIENT = buildJsonObject { put("name", "Swarm"); put("version", "0.1") }
         private val HELLO = mapOf("protocolVersion" to JsonPrimitive(HANDSHAKE), "capabilities" to ABILITIES, "clientInfo" to CLIENT)
         private val TOKEN = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")

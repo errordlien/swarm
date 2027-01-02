@@ -2143,7 +2143,7 @@ class SwarmController(
                     if (ask is Ask.Compare) sync.serve(link().id, ask, wire, { trusts(from) }, shared)
                     if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
                 }
-                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || ask is Ask.Repositories || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
+                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || ask is Ask.Vault || ask is Ask.Repositories || ask is Ask.Service || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
                     val shared = { device(from)?.chats == true }
                     if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
                     when (ask) {
@@ -2166,6 +2166,7 @@ class SwarmController(
                             wire.send(Told.Ok)
                         }
                         is Ask.Repositories -> wire.send(try { Told.Repositories(engine.repositories()) } catch (e: ChatException) { Told.Repositories(emptyList(), e.message) })
+                        is Ask.Service -> host.lender.said(wire) { service(ask.ask) }
                         is Ask.Live -> { takeOver(ask); live.tell(link().id, ask, wire, shared) }
                         is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer, ask.filled); wire.send(Told.Ok) }
                         is Ask.Hold -> { mine(ask.messageId)?.let { browsing.hold(it, ask.on) }; wire.send(Told.Ok) }
@@ -3471,6 +3472,36 @@ class SwarmController(
         return (told as? Told.Repositories ?: throw UnreachableException()).let { if (it.problem != null) throw ChatException(it.problem) else it.all }
     }
 
+    /** Asks a tool server something for the person, wherever it can be reached. Throws a [ChatException] if that doesn't work. */
+    suspend fun service(ask: ServiceAsk): ServiceSaid {
+        val s = state.value
+        val here = s.settings.servers.firstOrNull { it.id == ask.server }
+        val home = s.home
+        if (here != null && (home == null || !here.public)) return engine.service(ask)
+        val gone = ChatException("That service isn't connected any more, or the device it's on is away.")
+        if (home != null) return links.borrower.service(home.id, ask) ?: throw gone
+        return s.settings.devices.filter { it.lends && s.reached[it.id] == true }.firstNotNullOfOrNull { links.borrower.service(it.id, ask) } ?: throw gone
+    }
+
+    /** What services have ready for a message: prompts, and files. Those that don't answer are left out. */
+    suspend fun offers(): List<ServiceOffer> = coroutineScope {
+        state.value.settings.servers.filter { it.on && !engine.comesWithSwarm(it) }.flatMap { server ->
+            listOf<Pair<String, (JsonObject) -> List<ServiceOffer>>>(ServiceAsk.PROMPTS to { ServiceOffer.prompts(server, it) }, ServiceAsk.FILES to { ServiceOffer.files(server, it) }).map { (method, read) ->
+                async {
+                    try { withTimeoutOrNull(OFFERS_MS) { service(ServiceAsk(server.id, method)).result?.let(read) }.orEmpty() } catch (_: ChatException) { emptyList() }
+                }
+            }
+        }.awaitAll().flatten()
+    }
+
+    /** What [offer] comes to: words for the message box, or files to attach. */
+    suspend fun take(offer: ServiceOffer, filled: Map<String, List<String>> = emptyMap()): Pair<String, List<Attachment>> {
+        val got = service(ServiceOffer.asked(offer, filled)).result ?: throw ChatException("${offer.from} sent nothing back.")
+        if (offer.kind == ServiceOffer.Kind.PROMPT) return ServiceOffer.words(got).ifEmpty { throw ChatException("There are no words in that prompt.") } to emptyList()
+        val all = McpContent.files(offer, got).map { attach(it.name, it.mime, it.bytes) }
+        return "" to all.ifEmpty { throw ChatException("${offer.from} sent nothing back.") }
+    }
+
     /** Whether this device could run code in Docker. */
     val runsDocker: Boolean get() = docker != null
 
@@ -3719,6 +3750,8 @@ class SwarmController(
     companion object {
         private val KEYS = MapSerializer(String.serializer(), String.serializer())
         const val MAX_TOOLS = Engine.MAX_TOOLS
+        /** How long a service may take to say what it has ready. */
+        private const val OFFERS_MS = 20_000L
         /** About 15,000 tokens, which fits most local models. */
         private const val MAX_RECENT = 60_000
         /** Tokens of skills that go to a device that can't make room for them itself. */
