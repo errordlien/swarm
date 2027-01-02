@@ -27,6 +27,9 @@ data class Form(
     /** What's filled in to begin with. */
     val start: Map<String, List<String>> get() = fields.filter { it.start.isNotEmpty() }.associate { it.name to it.start }
 
+    /** Throws a [ChatException] that says what's wrong, if something is. For the screens, which don't know JSON. */
+    fun check(filled: Map<String, List<String>>) { content(filled) }
+
     /** [filled] as the server wants it, or a [ChatException] saying what's wrong with it. */
     fun content(filled: Map<String, List<String>>): JsonObject = JsonObject(buildMap {
         fields.forEach { field -> field.read(filled[field.name].orEmpty())?.let { put(field.name, it) } }

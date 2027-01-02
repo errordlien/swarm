@@ -23,7 +23,8 @@ function hostScreen(frame, screen, host) {
   }
   const does = {
     ping: () => ({}),
-    'ui/initialize': () => ({
+    // It starts over when it's loaded again.
+    'ui/initialize': () => (shown = false, {
       protocolVersion: '2026-01-26', hostInfo: { name: 'Swarm', version: '1.0.0' },
       hostCapabilities: { openLinks: {}, serverTools: {}, serverResources: {}, message: { text: {} } },
       hostContext: { theme: host.dark ? 'dark' : 'light', displayMode: 'inline', availableDisplayModes: ['inline'], locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, toolInfo: { tool: { name: screen.tool, inputSchema: { type: 'object' } } } },

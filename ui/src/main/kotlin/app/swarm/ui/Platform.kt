@@ -48,6 +48,16 @@ interface Platform {
     /** Opens a page from `boxedPage` in the person's browser. */
     suspend fun openPage(html: String)
 
+    /**
+     * Shows a page that can ask for things, where [showsPages] is true. [html] gets the address to ask at,
+     * which nothing else knows, and [answer] gets each question and gives what to send back.
+     */
+    @Composable
+    fun LivePage(html: (String) -> String, answer: suspend (String) -> String, modifier: Modifier)
+
+    /** The same in the browser, for where [showsPages] is false. */
+    suspend fun openLivePage(html: (String) -> String, answer: suspend (String) -> String)
+
     /** False if the device wouldn't take it, so what was copied before is still there. */
     fun copy(text: String): Boolean
 

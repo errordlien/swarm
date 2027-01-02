@@ -63,7 +63,7 @@ internal fun FormView(form: Form, onOpen: (String) -> Unit, onDone: (Map<String,
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({
             try {
-                form.content(filled)
+                form.check(filled)
                 onDone(filled)
             } catch (e: ChatException) {
                 problem = e.message

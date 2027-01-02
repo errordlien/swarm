@@ -489,6 +489,7 @@ function signedOut(why) {
   dialog.replaceChildren()
   document.querySelectorAll('dialog:not(#dialog)').forEach(d => d.remove())
   browserShown = null
+  screens.clear()
   ;[$('side'), $('tabs'), $('notices'), $('said'), menuBox].forEach(e => e.replaceChildren())
   document.title = 'Swarm'
   bare()

@@ -28,13 +28,18 @@ import app.swarm.core.Conversation
 import app.swarm.core.Device
 import app.swarm.core.DeviceCard
 import app.swarm.core.DeviceCheck
+import app.swarm.core.FieldKind
 import app.swarm.core.FolderKind
 import app.swarm.core.FolderPlaces
+import app.swarm.core.Form
+import app.swarm.core.FormField
+import app.swarm.core.FormOption
+import app.swarm.core.Guide
 import app.swarm.core.HeldFolder
 import app.swarm.core.HiveCopy
 import app.swarm.core.LocalFiles
-import app.swarm.core.Mail
 import app.swarm.core.MAIN_CHANNEL
+import app.swarm.core.Mail
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
@@ -48,9 +53,11 @@ import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
 import app.swarm.core.Repeat
 import app.swarm.core.Role
+import app.swarm.core.Screen
 import app.swarm.core.SecretStore
 import app.swarm.core.ServerTool
 import app.swarm.core.Settings
+import app.swarm.core.Skill
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -63,6 +70,7 @@ import app.swarm.core.Watch
 import app.swarm.core.WatchRun
 import app.swarm.core.WatchedTab
 import app.swarm.core.artifacts
+import app.swarm.core.builtInSkills
 import app.swarm.core.coordinatorId
 import app.swarm.core.document
 import app.swarm.ui.ActivityScreen
@@ -75,6 +83,7 @@ import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.DocEditor
 import app.swarm.ui.DocPopup
+import app.swarm.ui.GuideEditor
 import app.swarm.ui.HoneyButton
 import app.swarm.ui.IconPicker
 import app.swarm.ui.ImageModelDialog
@@ -89,20 +98,17 @@ import app.swarm.ui.OpenArtifact
 import app.swarm.ui.ProjectList
 import app.swarm.ui.ProjectScreen
 import app.swarm.ui.RepositoryDialog
+import app.swarm.ui.ProgramDialog
 import app.swarm.ui.SearchBox
 import app.swarm.ui.ServerDialog
 import app.swarm.ui.ServerPicker
-import app.swarm.ui.ToolPermissions
-import app.swarm.ui.ToolView
 import app.swarm.ui.SettingsPage
 import app.swarm.ui.SettingsScreen
+import app.swarm.ui.SkillEditor
+import app.swarm.ui.SkillPicker
 import app.swarm.ui.SwarmApp
 import app.swarm.ui.SwarmMark
 import app.swarm.ui.SwarmTheme
-import app.swarm.ui.WatchDialog
-import app.swarm.ui.WatchList
-import app.swarm.ui.Uploaded
-import app.swarm.ui.UploadedText
 import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
@@ -125,12 +131,12 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import app.swarm.core.Guide
-import app.swarm.core.Skill
-import app.swarm.core.builtInSkills
-import app.swarm.ui.GuideEditor
-import app.swarm.ui.SkillEditor
-import app.swarm.ui.SkillPicker
+import app.swarm.ui.ToolPermissions
+import app.swarm.ui.ToolView
+import app.swarm.ui.Uploaded
+import app.swarm.ui.UploadedText
+import app.swarm.ui.WatchDialog
+import app.swarm.ui.WatchList
 
 /** Draws the real screens off screen, so a crash or a blank window fails the build. Pictures go in build/screens. */
 class ScreensTest {
@@ -635,6 +641,28 @@ class ScreensTest {
         store.saveChat(Conversation("files", "Report", 1, 1, listOf(Message("a", null, Role.USER, "Write it up", attachments = listOf(sheet), createdAt = 1), Message("b", "a", Role.ASSISTANT, "Here's the report.", steps = steps, createdAt = 2)), "b"))
         draw("files-wide", 1180, 1100, dark = true, open = "files")
         draw("files-phone", 400, 860, dark = false, open = "files")
+    }
+
+    @Test fun `draws a form and a screen from a tool server`() {
+        val store = ChatStore(folder.root)
+        val form = Form(
+            "Jobs", "Which depot should this go to?",
+            listOf(
+                FormField("depot", "Depot", "", FieldKind.ONE, listOf(FormOption("bne", "Brisbane"), FormOption("gc", "Gold Coast")), needed = true),
+                FormField("days", "Days", "How long it stays there", FieldKind.WHOLE, needed = true),
+                FormField("extras", "Extras", "", FieldKind.MANY, listOf(FormOption("l", "Ladder"), FormOption("t", "Trailer"))),
+                FormField("rush", "Rush job", "", FieldKind.YES_NO),
+            ),
+        )
+        val board = Attachment("2".repeat(64), "Job board.screen", Screen.MIME, 1_000, AttachmentKind.FILE)
+        val shown = ToolCall("1", "jobs_show", "Jobs: Job board", "{}", CallState.DONE, result = "3 jobs", files = listOf(board))
+        val asks = ToolCall("2", "jobs_send", "Jobs: Send a job", "{}", CallState.WAITING, asking = true, form = form)
+        store.saveChat(Conversation("jobs", "Jobs", 1, 1, listOf(Message("a", null, Role.USER, "Send job 7", createdAt = 1), Message("b", "a", Role.ASSISTANT, "", steps = listOf(Step(calls = listOf(shown))), createdAt = 2)), "b"))
+        draw("screen-card", 1180, 700, dark = true, open = "jobs")
+        draw("form", 400, 860, dark = false, null) { ToolView(asks, {}) { _, _ -> } }
+        draw("form-page", 400, 400, dark = true, null) { ToolView(asks.copy(form = Form("Jobs", "Sign in first.", url = "https://jobs.example/sign-in")), {}) { _, _ -> } }
+        var swarm: SwarmController? = null
+        draw("program", 700, 860, dark = true, open = null, before = { swarm = it }) { ProgramDialog(null, swarm!!.state.value, swarm!!, DesktopPlatform()) {} }
     }
 
     @Test fun `draws changes to code`() {

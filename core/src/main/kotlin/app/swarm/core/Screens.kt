@@ -97,3 +97,25 @@ data class Screen(
 
 /** It's a [Screen] rather than something the person could open elsewhere. */
 val Attachment.isScreen: Boolean get() = mime == Screen.MIME
+
+/**
+ * Answers what the page around [screen] asks on its behalf. Opening a page and
+ * writing in the message box are for the app, and the page has asked the person.
+ */
+suspend fun SwarmController.answer(screen: Screen, question: String, open: suspend (String) -> Unit, draft: suspend (String) -> Unit): String {
+    val said = try {
+        val ask = parse(question) as? JsonObject ?: throw ChatException("That wasn't understood.")
+        when (ask.text("do")) {
+            "service" -> service(ServiceAsk(screen.server, screenMethod(ask.text("method")), ask.obj("params") ?: JsonObject(emptyMap()), ask.text("agreed") == "true")).let { buildJsonObject { it.result?.let { r -> put("result", r) }; it.agree?.let { a -> put("agree", a) } } }
+            "open" -> { open(ask.need("url").takeIf { it.startsWith("https://") } ?: throw ChatException("Only https links can be opened.")); JsonObject(emptyMap()) }
+            "draft" -> { draft(visible(ask.need("text")).take(20_000)); JsonObject(emptyMap()) }
+            else -> throw ChatException("Swarm doesn't do that.")
+        }
+    } catch (e: ChatException) {
+        buildJsonObject { put("error", e.message) }
+    }
+    return said.toString()
+}
+
+/** The only two things a screen may ask its server. */
+fun screenMethod(method: String?): String = method?.takeIf { it == ServiceAsk.CALL || it == ServiceAsk.READ } ?: throw ChatException("A screen can't ask that.")

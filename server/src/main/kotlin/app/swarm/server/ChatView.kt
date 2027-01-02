@@ -14,6 +14,7 @@ import app.swarm.core.Message
 import app.swarm.core.ModelRef
 import app.swarm.core.Project
 import app.swarm.core.Role
+import app.swarm.core.Screen
 import app.swarm.core.Step
 import app.swarm.core.SwarmState
 import app.swarm.core.ToolCall
@@ -151,9 +152,13 @@ internal fun formView(form: Form): JsonObject = buildJsonObject {
 /** What someone filled in for [call], or null. Throws a [ChatException] if it doesn't fit what was asked. */
 internal fun filledIn(call: ToolCall, answer: JsonObject): Map<String, List<String>>? {
     val form = call.form ?: return null
-    val filled = (answer["filled"] as? JsonObject ?: return if (answer.text("answer") == "no") null else throw ChatException("This needs to be filled in. Reload the page.")).mapValues { (_, of) -> (of as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } }
-    return filled.also { form.content(it) }
+    return filled(answer["filled"] as? JsonObject ?: return if (answer.text("answer") == "no") null else throw ChatException("This needs to be filled in. Reload the page.")).also { form.content(it) }
 }
+
+internal fun filled(sent: JsonObject?): Map<String, List<String>> = sent.orEmpty().mapValues { (_, of) -> (of as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } }
+
+/** A tool server's own screen that's kept as the file [id]. */
+internal suspend fun screen(a: Assistant, id: String?): Screen = id?.takeIf { Regex("[0-9a-f]{64}").matches(it) }?.let { a.swarm.file(it) }?.let(Screen::read) ?: throw ChatException("This screen isn't here yet. Open Swarm on the device it was made on.")
 
 /** The arguments a comparison shows instead. */
 private val CHANGED = setOf("Content", "Old text", "New text")

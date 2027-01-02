@@ -103,8 +103,68 @@ function toolView(c, at) {
   return h('.tool-use', {}, h('.row.flat', {}, line, watch && h('button.text', { onclick: watch }, 'Watch')), inside)
 }
 
+const SCREEN = 'application/vnd.swarm.screen+json'
+/** Which are open, by file. Drawing the chat again keeps them as they are, with what was done in them. */
+const screens = new Map()
+/** Puts a draft that was changed from elsewhere on screen. */
+let drafted = () => {}
+
+/** A tool server's own screen for what its tool came back with. It opens below its card. */
+function screenCard(f, chat) {
+  if (screens.has(f.id)) return screens.get(f.id)
+  const name = f.name.replace(/\.screen$/, ''), problem = h('p.bad', { role: 'alert' }), inside = h('div', {})
+  const says = h('span.link', {}, 'Open')
+  let stop = null
+  const box = h('.picture', {}, h('button.made', { type: 'button', onclick: () => stop ? close() : show() }, tile('extension'), h('span.grow', {}, h('b', {}, name), h('span.quiet', {}, 'A screen from the service')), says), problem, inside)
+  function close() { stop(); stop = null; screens.delete(f.id); inside.replaceChildren(); says.textContent = 'Open' }
+  async function show() {
+    problem.textContent = ''
+    try {
+      const screen = await send('screen/open', { id: f.id })
+      const frame = h('iframe.screen', { title: screen.title, sandbox: 'allow-scripts allow-forms' })
+      // It listens before there's anything to hear.
+      stop = hostScreen(frame, screen, {
+        dark: state.theme ? state.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches,
+        agree: text => new Promise(done => { let yes = false; ask({ title: screen.from, body: h('p.said', {}, text), yes: 'Allow', no: "Don't allow", work: async () => { yes = true } }); dialog.addEventListener('close', () => done(yes), { once: true }) }),
+        service: what => send('screen/ask', { id: f.id, ...what }),
+        open: url => { window.open(url, '_blank', 'noopener,noreferrer') },
+        draft: text => { const d = draftOf(chat || ''); d.text = [d.text.trimEnd(), text].filter(Boolean).join('\n\n'); drafted(); say('Added to your message.') },
+        size: height => { frame.style.height = `${Math.min(Math.max(height, 120), 720)}px` },
+      })
+      screens.set(f.id, box)
+      frame.src = `api/screen?${new URLSearchParams({ id: f.id })}`
+      inside.replaceChildren(h('p.quiet', {}, `From ${screen.from}. It can't see your chats or keys, and asks before it uses a tool.${screen.reaches.length ? ` It can reach ${screen.reaches.join(', ')}.` : ''}`), frame)
+      says.textContent = 'Close'
+    } catch (e) { problem.textContent = e.message }
+  }
+  return box
+}
+
+/** Prompts and files that services have ready. */
+function pickOffer(onPick) {
+  const body = h('div', {}, spinner('Loading'))
+  ask({ title: 'From a service', yes: null, no: 'Close', body: [h('p.quiet', {}, 'What you pick goes in your message, so you can read it before you send it.'), body] })
+  const take = async (o, filled) => { const got = await send('offers/take', { server: o.server, kind: o.kind, name: o.name, filled }); dialog.close(); onPick(got.text, got.files) }
+  const show = all => {
+    const list = h('div', {})
+    const fill = words => {
+      const some = all.filter(o => `${o.title} ${o.about} ${o.from}`.toLowerCase().includes(words.trim().toLowerCase()))
+      list.replaceChildren(...[...new Set(some.map(o => o.server))].flatMap(id => { const own = some.filter(o => o.server === id).slice(0, 100); return [h('h3.quiet', {}, own[0].from), h('.models', {}, own.map(o => h('button.pick', { type: 'button', onclick: e => pick(o, e.currentTarget) }, icon(o.kind === 'PROMPT' ? 'edit_note' : 'description'), h('span.grow', {}, o.title, h('span.quiet', {}, o.about)))))] }))
+    }
+    const pick = async (o, button) => {
+      if (o.form.fields.length) return body.replaceChildren(formView(o.form, (said, filled) => said === 'no' ? Promise.resolve(show(all)) : take(o, filled)))
+      button.disabled = true
+      try { await take(o, {}) } catch (e) { button.disabled = false; list.prepend(h('p.bad', { role: 'alert' }, e.message)) }
+    }
+    fill('')
+    body.replaceChildren(...tidy([!all.length && h('p', {}, 'None of your services have prompts or files of their own. Models can still use their tools.'), all.length > 8 && h('input', { type: 'search', placeholder: 'Find', 'aria-label': 'Find', oninput() { fill(this.value) } }), list]))
+  }
+  send('offers').then(r => show(r.offers), e => body.replaceChildren(h('p.bad', {}, e.message)))
+}
+
 /** Something a tool made: a picture as it is, anything else as a card. */
-function madeFile(f) {
+function madeFile(f, at) {
+  if (f.mime === SCREEN) return screenCard(f, at)
   const ending = f.name.split('.').pop().toLowerCase()
   const card = h('a.made', { href: fileLink(f), download: f.name }, tile(f.kind === 'IMAGE' ? 'image' : ['xlsx', 'csv'].includes(ending) ? 'table_chart' : ending === 'pptx' ? 'slideshow' : 'description'), h('span.grow', {}, h('b', {}, f.name), h('span.quiet', {}, fileSize(f.size))), icon('save_alt', 20, 'Save'))
   if (['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ending)) return h('.picture', {}, h('audio', { src: fileLink(f, true), controls: true, preload: 'none', onerror() { this.remove() } }), card)
@@ -176,7 +236,7 @@ function messageView(id, m, with_) {
   const chat = state.open.id, busy = with_.busy
   if (m.from) {
     if (m.from === 'task') return { e: h('p.quiet.aside', {}, m.said) }
-    if (m.from === 'watch') return { e: h('.report', {}, h('.row', {}, icon('visibility', 17), h('b.grow', {}, m.title), h('span.quiet', {}, ago(m.at))), rich(h('.rich', {}), m.text), (m.files || []).map(madeFile)) }
+    if (m.from === 'watch') return { e: h('.report', {}, h('.row', {}, icon('visibility', 17), h('b.grow', {}, m.title), h('span.quiet', {}, ago(m.at))), rich(h('.rich', {}), m.text), (m.files || []).map(f => madeFile(f, state.place.open))) }
     if (m.from !== 'me') return { e: teamMessage(m.from === 'main' ? 'From Main' : state.chats[chat].kind === 'lead' ? 'From a thread' : 'From the coordinator', m.said, id) }
     const about = [m.research ? 'Research' : m.review && 'Code review', m.skill && skillName(m.skill)].filter(Boolean)
     return { e: h('.message.mine', {}, m.files && fileChips(m.files), m.said && h('p.bubble', {}, m.said),
@@ -191,7 +251,7 @@ function messageView(id, m, with_) {
     const into = h('.step', {}, s.reasoning && thinking(s.reasoning, false, `${id}/${step}`), s.text && rich(h('.rich', {}), s.text, [], made(step)))
     s.calls.forEach((c, call) => into.append(
       c.channel && state.chats[chat].kind === 'lead' ? channelCard(c.channel) : c.thread && c.name === 'start_thread' && state.chats[c.thread] ? threadCard(c.thread) : toolView(c, { chat, message: id, step, call, last: with_.last }),
-      ...(c.files || []).map(madeFile)))
+      ...(c.files || []).map(f => madeFile(f, chat))))
     return into
   }
   function update(m, now) {
@@ -333,6 +393,7 @@ function composer(place, hint, typed, sent) {
     state.place.lends.length > 0 && ['folder_open', 'Work in a folder', pickFolder, `On ${state.place.lends.map(d => d.name).join(', ')}`, busy()],
     ['travel_explore', 'Research', () => change({ research: true, review: false, skill: null }), state.place.searches ? 'Search widely and write a report with sources' : 'Needs web search. See Tools in Settings.', !state.place.searches],
     ['rate_review', 'Review code', () => change({ research: false, review: true, skill: null }), 'A pull request, a folder\'s changes or code you paste'],
+    state.servers.some(s => s.on) && ['extension', 'From a service', () => pickOffer((text, all) => { const d = draftOf(place()); change({ text: [d.text.trimEnd(), text].filter(Boolean).join('\n\n'), files: [...d.files, ...all.filter(f => !d.files.some(x => x.id === f.id))] }) }), 'Prompts and files your services have ready'],
     ['school', 'Use a skill', () => pickSkill(skill => change({ skill, research: false, review: false })), 'Instructions for a kind of job, like changing code'],
   ], { above: true }), { class: 'round', size: 20 })
   const e = h('form.composer', { onsubmit(event) { event.preventDefault(); say_() },
@@ -478,6 +539,7 @@ function chatHead() {
 function chatPage() {
   const head = h('div', {}), list = h('.messages', { id: 'chat' }), middle = h('.scroll', { tabIndex: -1 }, list), foot = h('.foot', {}), starters = h('.starters', {})
   const box = composer(() => state.place.open || '', 'Ask anything', () => { starters.hidden = !unused() })
+  drafted = box.update
   const panel = madePanel()
   const column = h('.chat', {}, head, middle, foot)
   const views = new Map()

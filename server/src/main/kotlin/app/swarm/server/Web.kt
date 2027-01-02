@@ -18,6 +18,10 @@ import app.swarm.core.Project
 import app.swarm.core.Provider
 import app.swarm.core.Repeat
 import app.swarm.core.Seat
+import app.swarm.core.Form
+import app.swarm.core.ServiceAsk
+import app.swarm.core.ServiceOffer
+import app.swarm.core.screenMethod
 import app.swarm.core.SwarmController
 import app.swarm.core.ToolServer
 import app.swarm.core.artifacts
@@ -361,6 +365,12 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 // A place of its own, which can't reach this page or its cookie, even when it's opened by itself.
                 answer(200, boxedPage(made.first.versions[made.second].code).encodeToByteArray(), "text/html; charset=utf-8", "sandbox allow-scripts allow-forms allow-modals; frame-ancestors 'self'")
             }
+            name == "api/screen" -> {
+                if (requestMethod != "GET") throw Stop(405, "Use GET.")
+                val screen = runBlocking { screen(assistant(), asked("id")) }
+                // Like a preview: a place of its own, held to what its service said it needs.
+                answer(200, screen.html.encodeToByteArray(), "text/html; charset=utf-8", "${screen.policy}; sandbox allow-scripts allow-forms; frame-ancestors 'self'")
+            }
             name == "api/browser" -> {
                 if (requestMethod != "GET") throw Stop(405, "Use GET.")
                 val watching = lives.find(assistant().person.value.userId, asked("live").orEmpty())?.watching?.takeIf { it.open && it.id == asked("id") } ?: throw Stop(409, "The browser was closed here.")
@@ -653,6 +663,21 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 val problem = try { now().takeIf { it.on }?.let { swarm.refreshTools(it) }; null } catch (e: ChatException) { e.message }
                 return buildJsonObject { putAll("tools", toolsView(now())); put("problem", problem) }
             }
+            "screen/open" -> { val s = screen(a, b.text("id")); return JsonObject(s.facts() + ("title" to JsonPrimitive(s.title)) + ("reaches" to texts(s.reaches))) }
+            "screen/ask" -> {
+                val s = screen(a, b.text("id"))
+                val said = swarm.service(ServiceAsk(s.server, screenMethod(b.text("method")), b["params"] as? JsonObject ?: JsonObject(emptyMap()), b.flag("agreed") == true))
+                return buildJsonObject { said.result?.let { put("result", it) }; said.agree?.let { put("agree", it) } }
+            }
+            "offers" -> return buildJsonObject { putAll("offers", swarm.offers().map { o ->
+                buildJsonObject { put("server", o.server); put("from", visible(o.from)); put("kind", o.kind.name); put("name", o.name); put("title", o.title); put("about", o.about); put("form", formView(Form(visible(o.from), listOf(o.title, o.about).filter { it.isNotBlank() }.joinToString("\n"), o.fields))) }
+            }) }
+            "offers/take" -> {
+                val kind = ServiceOffer.Kind.entries.firstOrNull { it.name == b.text("kind") } ?: throw Stop(400, "Something's missing: kind.")
+                val offer = swarm.offers().firstOrNull { it.server == need("server") && it.kind == kind && it.name == need("name") } ?: throw ChatException("That isn't there any more.")
+                val (text, files) = swarm.take(offer, filled(b["filled"] as? JsonObject))
+                return buildJsonObject { put("text", text); putAll("files", files.map(::fileView)) }
+            }
             "server/switch" -> swarm.switchServer(need("id"), on())
             "server/remove" -> swarm.removeServer(need("id"))
             "vault" -> swarm.connectVault(need("token").take(50_000))
@@ -760,7 +785,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         /** How files are known: by their SHA-256. */
         val FILE_ID = Regex("[0-9a-f]{64}")
         /** What may hold whole documents. */
-        val LONG = setOf("memories/add", "doc/save", "say", "edit", "guide/save", "skill/save")
+        val LONG = setOf("memories/add", "doc/save", "say", "edit", "guide/save", "skill/save", "screen/ask")
         const val COOKIE = "swarm"
         /** How long reading what's saved may take before the page is told. */
         const val LOADING_MS = 15_000L
@@ -769,9 +794,9 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         /** In front of the cookie of someone who has gone to the homeserver to sign in. */
         const val TRYING = "try_"
         val FILES = mapOf("" to "text/html; charset=utf-8", "swarm.png" to "image/png", "app.css" to "text/css; charset=utf-8") +
-            listOf("app.js", "icons.js", "parts.js", "chat.js", "projects.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
+            listOf("app.js", "icons.js", "parts.js", "screen.js", "chat.js", "projects.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
             listOf("regular", "medium", "semibold", "italic", "mono_regular").associate { "font/geist_$it.ttf" to "font/ttf" }
-        private fun read(name: String) = Web::class.java.getResourceAsStream(if (name == "swarm.png") "/swarm.png" else "/web/${name.ifEmpty { "index.html" }}")!!.use { it.readBytes() }
+        private fun read(name: String) = Web::class.java.getResourceAsStream(if (name == "swarm.png") "/swarm.png" else if (name == "screen.js") "/screen.js" else "/web/${name.ifEmpty { "index.html" }}")!!.use { it.readBytes() }
         /** Changes with the page, so that one left open knows it's an old one. */
         val BUILD = sha256(FILES.keys.filter { !it.startsWith("font/") }.joinToString("") { sha256(java.util.Base64.getEncoder().encodeToString(read(it))) }).take(12)
     }

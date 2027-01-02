@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -77,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -156,6 +158,9 @@ import kotlinx.coroutines.withContext
 
 private val ReadingWidth = 768.dp
 
+/** With [more] on lines of its own. */
+internal fun String.adding(more: String) = if (more.isEmpty()) this else if (isBlank()) more else "${trimEnd()}\n\n$more"
+
 data class Draft(val text: String = "", val files: List<Attachment> = emptyList(), val research: Boolean = false, val review: Boolean = false, /** The skill to use, by id. */ val skill: String? = null)
 
 @Composable
@@ -191,7 +196,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = if (centred) Alignment.BottomCenter else Alignment.Center) {
                         when {
                             chat != null && chat.messages.isEmpty() && channel != null && connected -> ChannelStart(channel, state, swarm, platform)
-                            chat != null -> Messages(chat, corrected, state, swarm, platform, ::show)
+                            chat != null -> CompositionLocalProvider(LocalWriting provides { more -> change { it.copy(text = it.text.adding(more)) } }) { Messages(chat, corrected, state, swarm, platform, ::show) }
                             !connected -> Welcome(onSettings)
                             state.meeting && state.project != null -> MeetCoordinator()
                             else -> {
@@ -582,6 +587,7 @@ internal fun Composer(
     var picking by remember { mutableStateOf(false) }
     var ways by remember { mutableStateOf(false) }
     var learning by remember { mutableStateOf(false) }
+    var offering by remember { mutableStateOf(false) }
     val skills = state.skills.filter { it.on }
     val researching = draft.research && state.searches
     var problem by remember { mutableStateOf<String?>(null) }
@@ -685,6 +691,7 @@ internal fun Composer(
                         { onChange { it.copy(research = false, review = true, skill = null) }; ways = false }, leadingIcon = { Icon(Icons.Outlined.RateReview, null) },
                     )
                     DropdownMenuItem({ Choice("Use a skill", "Instructions for a kind of job, like changing code") }, { ways = false; learning = true }, leadingIcon = { Icon(Icons.Outlined.School, null) })
+                    if (state.settings.servers.any { it.on }) DropdownMenuItem({ Choice("From a service", "Prompts and files your services have ready") }, { ways = false; offering = true }, leadingIcon = { Icon(Icons.Outlined.Extension, null) })
                 }
                 if (away.isNotEmpty()) DropdownMenu(choosing, { choosing = false }) {
                     if (device != null && device.folders.isEmpty()) Text("To work on ${device.name}, open Swarm's Settings there and add a folder for linked devices.", Modifier.widthIn(max = 280.dp).padding(16.dp))
@@ -711,6 +718,7 @@ internal fun Composer(
             }
         }
     }
+    if (offering) OfferPicker(swarm, { text, files -> onChange { d -> d.copy(text = d.text.adding(text), files = d.files + files.filter { f -> d.files.none { it.id == f.id } }) } }) { offering = false }
     if (learning) SkillPicker(skills, onSkills, { skill -> onChange { it.copy(skill = skill.id, research = false, review = false) } }) { learning = false }
     // A thread runs on what its project has for threads, until it's given a model of its own.
     val thread = state.open?.takeIf { it.isThread && state.onTeam(it) }
