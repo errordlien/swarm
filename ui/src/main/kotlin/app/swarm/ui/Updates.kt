@@ -48,11 +48,11 @@ fun UpdateBanner(state: SwarmState, platform: Platform, shown: Boolean, onOpen: 
 }
 
 @Composable
-private fun Banner(text: String, onLater: () -> Unit, action: String, onAction: () -> Unit) {
+internal fun Banner(text: String, onLater: (() -> Unit)?, action: String, onAction: () -> Unit) {
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primaryContainer) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(text, Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
-            TextButton(onLater) { Text("Later") }
+            if (onLater != null) TextButton(onLater) { Text("Later") }
             TextButton(onAction) { Text(action) }
         }
     }

@@ -56,7 +56,7 @@ internal class Watches(
     }
 
     /** When the next one here is due, or null if there's nothing to wait for. */
-    fun next(s: SwarmState): Long? = if (me.isEmpty() || s.home != null) null else s.all.flatMap { it.watching }.filter { it.on == me && !it.running }.mapNotNull { s.due(it) }.minOrNull()
+    fun next(s: SwarmState): Long? = if (s.settings.resting || me.isEmpty() || s.home != null) null else s.all.flatMap { it.watching }.filter { it.on == me && !it.running }.mapNotNull { s.due(it) }.minOrNull()
 
     /** When to run it next. Something that happened doesn't wait. */
     private fun SwarmState.due(watch: Watch): Long? = if (!watch.paused && settings.events.any { it.watch == watch.id }) now() else watch.next(now(), settings.quietHours)
@@ -88,6 +88,7 @@ internal class Watches(
             val reply = chat.messages.first { it.state == MessageState.STREAMING }
             if (at - reply.createdAt > PATIENCE) reply.asking().forEach { (step, call) -> host.answer(reply, step, call, Answer.NO) }
         }
+        if (s.settings.resting) return
         for ((project, watch) in mine()) {
             if (watch.running || running.containsKey(watch.id)) continue
             val due = s.due(watch) ?: continue
@@ -171,7 +172,7 @@ internal class Watches(
     val active: Boolean get() = running.isNotEmpty()
 
     /** Whether there's something to do that can go on without the person. */
-    val busy: Boolean get() = running.keys.any { !asks(it) } || (!full() && mine().any { (_, watch) -> !watch.running && (state.value.due(watch) ?: Long.MAX_VALUE) <= now() })
+    val busy: Boolean get() = !state.value.settings.resting && (running.keys.any { !asks(it) } || (!full() && mine().any { (_, watch) -> !watch.running && (state.value.due(watch) ?: Long.MAX_VALUE) <= now() }))
 
     companion object {
         private const val AT_ONCE = 2

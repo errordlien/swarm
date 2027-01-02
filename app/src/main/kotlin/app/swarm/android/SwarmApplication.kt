@@ -55,6 +55,9 @@ class SwarmApplication : Application() {
         }
     }
 
+    /** How the server wakes this phone. */
+    val pushes by lazy { Pushes(this, MainScope()) }
+
     /** Whether Swarm is on screen. */
     val front = MutableStateFlow(false)
 
@@ -62,6 +65,7 @@ class SwarmApplication : Application() {
         super.onCreate()
         // Lets the link to other devices look up addresses. Has to come before it starts.
         IrohAndroid.installAndroidContext(this)
+        Pushes.init(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = swarm.networkChanged()
         })
@@ -74,6 +78,8 @@ class SwarmApplication : Application() {
         }
         MainScope().launch { swarm.wakeAt.collect { WatchJob.next(this@SwarmApplication, it) } }
         MainScope().launch { swarm.news.collect { Notices.show(this@SwarmApplication, it) } }
+        pushes.start()
+        MainScope().launch { swarm.state.map { it.asking }.distinctUntilChanged().collect { if (it != null) Notices.settle(this@SwarmApplication, it) } }
         // What's on screen needs no notification any more.
         MainScope().launch { combine(swarm.state.map { it.openId }, front) { open, front -> open.takeIf { front } }.distinctUntilChanged().collect { if (it != null) Notices.clear(this@SwarmApplication, it) } }
     }

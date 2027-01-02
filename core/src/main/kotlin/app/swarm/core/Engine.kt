@@ -8,6 +8,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,6 +30,8 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/** Shown on a reply that carries on once the person turns background work back on. */
+const val RESTING = "Paused, like all background work. It carries on when you turn that back on."
 /** On a reply the person stopped. */
 internal const val STOPPED = "Stopped."
 
@@ -82,6 +86,8 @@ internal data class Work(
     val desk: Desk? = null,
     /** What it may do with nobody watching, without asking. Only counts with [alone]. */
     val leave: Leave = Leave(),
+    /** Set for what nobody asked for just now: whether the person has all such work paused. */
+    val resting: Flow<Boolean>? = null,
 )
 
 /** Limits on a reply that nobody is watching. Its tools ask first, even those the person lets run by themselves elsewhere. */
@@ -221,6 +227,7 @@ internal class Engine(
             while (true) {
                 val soFar = synchronized(lock) { steps.toList() }
                 val asSystem = model !in withoutSystem
+                work.resting?.let { resting -> if (resting.first()) { show(MessageState.STREAMING, RESTING); checkpoint(); resting.first { !it } } }
                 work.alone?.stop?.invoke()?.let { return show(MessageState.STOPPED, it) }
                 var finish: String? = null
                 var calls = emptyList<ToolCall>()

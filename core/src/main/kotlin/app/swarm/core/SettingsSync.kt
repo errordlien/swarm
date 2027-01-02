@@ -525,6 +525,7 @@ internal class SettingsSync(
         if (!s.routine) put(WORK + "routine", JsonPrimitive(false))
         if (!s.serverTools) put(WORK + "serverTools", JsonPrimitive(false))
         if (!s.learn) put(WORK + "learn", JsonPrimitive(false))
+        if (s.resting) put(WORK + "resting", JsonPrimitive(true))
         if (s.noImages) put(WORK + "pictures", JsonPrimitive(false)) else s.imageModel?.let { put(WORK + "pictures", ref(it)) }
         if (s.threadsAuto != usual.threadsAuto || s.threadsAtOnce != usual.threadsAtOnce) put(WORK + "threads", buildJsonObject { put("auto", s.threadsAuto); put("most", s.threadsAtOnce) })
         if (s.quietHours != usual.quietHours) put(WORK + "quiet", s.quietHours?.let { buildJsonObject { put("from", it.from); put("to", it.to) } } ?: JsonPrimitive(false))
@@ -542,6 +543,7 @@ internal class SettingsSync(
             "routine" -> copy(routine = on ?: true)
             "serverTools" -> copy(serverTools = on ?: true)
             "learn" -> copy(learn = on ?: true)
+            "resting" -> copy(resting = on ?: false)
             "pictures" -> copy(noImages = on == false, imageModel = ref(value))
             "threads" -> copy(threadsAuto = parts?.text("auto") != "false", threadsAtOnce = (number("most") ?: Settings().threadsAtOnce).coerceIn(1, SwarmController.MOST_THREADS))
             "quiet" -> copy(quietHours = if (on == false) null else number("from")?.let { from -> QuietHours(from.coerceIn(0, 23), (number("to") ?: 7).coerceIn(0, 23)) } ?: QuietHours())

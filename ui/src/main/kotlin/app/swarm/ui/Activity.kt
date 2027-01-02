@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,9 +36,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +69,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** When something is next, in as few words as will do. */
 internal fun soon(at: Long, now: Long = System.currentTimeMillis()): String {
@@ -113,6 +117,7 @@ fun ActivityScreen(state: SwarmState, swarm: SwarmController, platform: Platform
             }
         }
         LazyColumn(Modifier.weight(1f).widthIn(max = 760.dp), contentPadding = PaddingValues(start = if (onMenu == null) 28.dp else 16.dp, end = if (onMenu == null) 28.dp else 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "pause") { Pause(state, swarm) }
             val asking = state.waitingChats(now)
             val going = busy[ThreadState.WORKING].orEmpty() + busy[ThreadState.QUEUED].orEmpty()
             part("Needs you", asking) { ChatLine(it, state, state.need(it, now), onOpen) }
@@ -221,7 +226,8 @@ private fun Limits(state: SwarmState, swarm: SwarmController, platform: Platform
     val settings = state.settings
     Text("On this device", Modifier.padding(start = 2.dp, top = 12.dp), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
     Panel {
-        SwitchRow("Notifications", settings.notify, "When a watch has something to say, a thread needs your OK or a coordinator answers", swarm::setNotify)
+        SwitchRow("Notifications", settings.notify, "When something answers, finishes, reports or needs your OK while you aren't looking at it", swarm::setNotify)
+        platform.waking?.takeIf { settings.notify }?.let { Waked(it, settings.unifiedPush, state.home?.tells == true) }
         Line()
         val quiet = settings.quietHours
         SwitchRow("Quiet hours", quiet != null, if (platform.isDesktop) "No notifications, and what runs through the day waits" else "Notifications make no sound, and what runs through the day waits") { swarm.setQuietHours(if (it) QuietHours() else null) }
@@ -246,6 +252,29 @@ private fun Limits(state: SwarmState, swarm: SwarmController, platform: Platform
             LinearProgressIndicator({ (used.toFloat() / settings.watchLimit).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
         }
     }
+}
+
+/** How this phone hears of news while Swarm is closed. */
+@Composable
+private fun Waked(waking: Waking, other: Boolean, able: Boolean) = Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+    val status by waking.status.collectAsState()
+    val scope = rememberCoroutineScope()
+    var trying by remember { mutableStateOf(false) }
+    var said by remember { mutableStateOf<String?>(null) }
+    Text("While Swarm is closed", style = MaterialTheme.typography.titleSmall)
+    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    said?.let { Text(it, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall) }
+    if (able) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton({ trying = true; said = null; scope.launch { try { said = waking.attempt() ?: "Your server sent one. It should be here in a few seconds." } finally { trying = false } } }, enabled = !trying) { Text(if (trying) "Trying" else "Try it") }
+        if (other && waking.canGoogle) TextButton(waking::useGoogle) { Text("Use Google") }
+        TextButton(waking::pickOther) { Text(if (other) "Pick another app" else "Use another app") }
+    }
+}
+
+/** The one switch for all that goes on without the person. */
+@Composable
+private fun Pause(state: SwarmState, swarm: SwarmController) = Panel {
+    SwitchRow("Pause all background work", state.settings.resting, if (state.home != null) "Watches, tasks, threads and reading for memory wait, on your server too. What you ask yourself still gets answered." else "Watches, threads and reading for memory wait on this device. What you ask yourself still gets answered.", swarm::setResting)
 }
 
 internal fun tokens(n: Long) = if (n >= 1_000_000) "${n / 1_000_000} million" else "${"%,d".format(n)}"

@@ -28,6 +28,7 @@ class Rules(private val config: Config, private val own: () -> List<Pair<InetAdd
             // Nobody has a reason to go through here to get to this page.
             path.startsWith("${Config.PATH}/") -> null
             path.startsWith("/_honeycomb/") -> config.honeycomb
+            path == Config.PUSH_PATH -> config.push
             path.startsWith("/_matrix/client/") || path.startsWith("/_matrix/media/") || path.startsWith("/_synapse/client/") ->
                 if (config.mas != null && MAS_PATH.matches(path)) config.mas else config.synapse
             else -> null

@@ -140,17 +140,39 @@ interface WatchKeeper {
 }
 
 /** Something to tell the person when they aren't looking. */
+@Serializable
 data class News(
     val kind: Kind,
-    /** The chat it's about. */
+    /** The chat it's about. Blank if it isn't about one. */
     val chatId: String,
     val title: String,
     val text: String,
     /** It came in the quiet hours. */
     val silent: Boolean,
+    /** When it came. No two have the same, and later ones are higher. */
+    val id: Long = 0,
+    /** What waits for a yes or no. */
+    val question: Ask? = null,
+    /** The only device to tell, or [PAGE]: whoever asked, when the answer came so soon that they're still there. */
+    val by: String? = null,
 ) {
-    enum class Kind { REPORT, REPLY, QUESTION, PROBLEM }
+    enum class Kind { REPORT, REPLY, THREAD, QUESTION, PROBLEM }
+
+    /** A call of a tool, by where it is in a reply. */
+    @Serializable
+    data class Ask(val messageId: String, val step: Int, val call: Int, /** What it would do, in full. Empty if that's too long to judge from a notification. */ val about: List<String> = emptyList())
+
+    companion object {
+        /** In a browser, rather than an app. */
+        const val PAGE = "page"
+    }
 }
+
+/** What a tool is about to do, for the person to judge. */
+val ToolCall.shown: List<Pair<String, String>> get() = listOfNotNull(why?.let { "Why I'm asking" to visible(it) }, about?.let { "About" to visible(it) }) + toolArguments(arguments)
+
+/** Short enough to take in from a notification, or nothing: nobody should say yes to what they can't see all of. */
+internal fun ToolCall.brief(): List<String> = (listOf(visible(title)) + shown.map { (name, value) -> "$name: $value" }).takeIf { all -> all.sumOf { it.length } <= 400 && all.sumOf { it.count { c -> c == '\n' } + 1 } <= 8 }.orEmpty()
 
 // For the AI in a project's or channel's chat
 

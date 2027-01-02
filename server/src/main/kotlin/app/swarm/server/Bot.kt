@@ -72,7 +72,7 @@ class Bot(private val config: Config, val homeserver: Homeserver, private val sc
         return new
     }
 
-    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved, passwords = ProtonPass(File(config.data, "proton-pass")), helper = helper(userId, sealed)) }
+    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved, passwords = ProtonPass(File(config.data, "proton-pass")), helper = helper(userId, sealed), gateway = config.gateway) }
 
     /** Honeycomb next door runs code and searches for [userId], on this server's word that it's them. */
     private fun helper(userId: String, sealed: Sealed) = config.honeycomb?.let {
@@ -148,7 +148,7 @@ class Bot(private val config: Config, val homeserver: Homeserver, private val sc
 
     // Mouth
 
-    override suspend fun send(room: String, body: String, html: String): String? = mine(room).let { (to, person) -> say(to, text(body, html), person) }
+    override suspend fun send(room: String, body: String, html: String, quiet: Boolean): String? = mine(room).let { (to, person) -> say(to, text(body, html, quiet), person) }
 
     override suspend fun give(room: String, name: String, mime: String, bytes: ByteArray): String? {
         val (to, person) = mine(room)
@@ -163,7 +163,8 @@ class Bot(private val config: Config, val homeserver: Homeserver, private val sc
         return say(to, message, person)
     }
 
-    private fun text(body: String, html: String = html(body)) = buildJsonObject { put("msgtype", "m.text"); put("body", body); put("format", "org.matrix.custom.html"); put("formatted_body", html) }
+    /** A [quiet] one is there to read, but Matrix apps don't make a sound for it. */
+    private fun text(body: String, html: String = html(body), quiet: Boolean = false) = buildJsonObject { put("msgtype", if (quiet) "m.notice" else "m.text"); put("body", body); put("format", "org.matrix.custom.html"); put("formatted_body", html) }
 
     /** Says something in an encrypted room, that only [person] can open. Someone who gets into the chat can't. */
     private suspend fun say(room: String, content: JsonObject, person: String): String =
