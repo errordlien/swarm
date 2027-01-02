@@ -280,7 +280,8 @@ the chat's own model uses them, and Swarm asks about each call.
 Swarm can use what's in [Proton Pass](https://proton.me/pass) without showing it to the AI
 model. You need a paid Proton plan. In Proton Pass on the web, make an
 [access token](https://proton.me/support/pass-access-tokens) for an AI agent, give it a
-vault with only what Swarm needs, and paste it under **Settings > Tools > Passwords**. With
+vault with only what Swarm needs, and paste it under **Settings > Tools > Passwords**. Pasting the whole
+note Proton gives you with it works too, but keep that note out of chats, as the model would read the token. With
 [your server doing the work](#your-server-does-the-work) it's connected there, from any app
 or the server's Swarm page, and every chat can use it. Without one, connect it on your PC. You can end a
 token in Proton Pass at any time, and its log there shows what Swarm opened and why.

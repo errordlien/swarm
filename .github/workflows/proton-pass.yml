@@ -1,0 +1,37 @@
+name: Proton Pass tool
+
+# Swarm uses the newest version of Proton's own tool, so this looks every day
+# whether that still has the commands, options and token format Swarm relies on.
+# If it fails, ProtonPass.kt needs a look. GitHub tells whoever last changed the schedule.
+on:
+  schedule:
+    - cron: "23 18 * * *"  # 4:23 am in Brisbane
+  workflow_dispatch:
+  pull_request:
+    paths: [core/src/main/kotlin/app/swarm/core/ProtonPass.kt, core/src/test/kotlin/app/swarm/core/ProtonPassRealTest.kt, .github/workflows/proton-pass.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
+      - name: Try Proton's newest tool
+        env:
+          SWARM_PROTON_PASS: 1
+        run: ./gradlew -p desktop :core:test --tests '*ProtonPassRealTest'
+      - name: What it said
+        if: always()
+        run: cat core/build/test-results/test/*ProtonPassRealTest.xml desktop/core/build/test-results/test/*ProtonPassRealTest.xml 2>/dev/null || true

@@ -56,7 +56,8 @@ esac
 [ -f "${'$'}d/ended" ] && { rm "${'$'}d/ended"; echo "Error: session expired" >&2; exit 1; }
 case "${'$'}*" in
   "vault list"*) echo '{"vaults":[{"name":"For Swarm","vault_id":"v1","share_id":"s1"}]}';;
-  "item list"*) cat "${'$'}d/list";;
+  "item list --share-id"*) cat "${'$'}d/list";;
+  "item list"*) cat "${'$'}d/all" 2>/dev/null || { echo "Error: no default vault" >&2; exit 1; };;
   "item totp"*) echo '{"totp":"123 456"}';;
   *--field=password) cat "${'$'}d/secret"; echo;;
   *--field=*) echo "Error: field does not exist" >&2; exit 1;;
@@ -105,6 +106,16 @@ esac
         val pass = ProtonPass(folder.newFolder(), program = tool())
         val e = assertThrows(ChatException::class.java) { runBlocking { pass.check(bad) {} } }
         assertTrue(e.message!!, "didn't accept" in e.message!! && bad !in e.message!!)
+    }
+
+    @Test fun `finds entries that were shared one by one`() = runBlocking {
+        val tool = tool()
+        // The first is in the vault too, and the other only here.
+        File(tool.parentFile, "all").writeText("""{"items":[{"id":"-i1","share_id":"s1","content":{"title":"GitHub"}},{"id":"i9","share_id":"s9","content":{"title":"Mail"}}]}""")
+        val pass = ProtonPass(folder.newFolder(), program = tool)
+        assertEquals(listOf("GitHub" to "For Swarm", "A note" to "For Swarm", "Mail" to "Shared"), pass.items(token).map { it.title to it.vault })
+        assertEquals(secret, pass.read(token, "pass://Shared/Mail/password", "x"))
+        assertTrue(tool.log().any { it.startsWith("item view --share-id=s9 --item-id=i9 --field=password") })
     }
 
     @Test fun `finds the token in Proton's note for agents`() {
