@@ -10,6 +10,11 @@ import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Note
+import app.swarm.core.watchDefault
+import app.swarm.core.usable
+import app.swarm.core.here
+import app.swarm.core.Project
+import app.swarm.core.ModelPick
 import app.swarm.core.Role
 import app.swarm.core.ServerAccess
 import app.swarm.core.SwarmController
@@ -119,14 +124,20 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
             putAll("runs", t.runs.map { r -> buildJsonObject { put("at", moment(r.at, a.zone)); put("outcome", r.outcome.name); put("html", html(r.text)); put("tokens", r.tokens) } })
         }
     })
-    // They're changed in the Swarm app, where their channels are. Here they can be seen and stopped.
+    fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("from", from) }
+    /** The same way as in the list of models, so the page finds it there. */
+    fun ModelPick?.shown(): JsonObject? = s.here(this)?.let { ref(s.usable(it) ?: it, "") }
+    // What they do and when is changed in the Swarm app, where their channels are. Here they can be seen and stopped, and given another model.
     val mine = s.settings.projects.filter { !it.deleted }.flatMap { c -> c.watching.filter { a.swarm.runsHere(it) }.map { c to it } }
     putAll("watches", mine.map { (c, w) ->
         buildJsonObject {
-            put("id", w.id); put("title", w.title); put("channel", visible(c.name)); put("when", w.plan.words()); put("paused", w.paused); put("running", w.running)
+            put("id", w.id); put("title", w.title); put("channel", visible(c.name)); w.pick.shown()?.let { put("model", it) }; s.watchDefault(c)?.let { put("usual", it.model) }; put("when", w.plan.words()); put("paused", w.paused); put("running", w.running)
             w.next(System.currentTimeMillis(), s.settings.quietHours)?.takeIf { !w.running }?.let { put("next", moment(it, a.zone)) }
             w.last?.takeIf { it.outcome == WatchRun.Outcome.FAILED }?.let { put("problem", it.text) }
         }
+    })
+    putAll("watchModels", mine.map { it.first }.distinctBy { it.id }.map { c ->
+        buildJsonObject { put("id", c.id); put("name", visible(c.name)); c.picks[Project.WATCHES].shown()?.let { put("model", it) }; (s.coordinator(c.id)?.model ?: s.settings.model)?.let { put("usual", it.model) } }
     })
     put("limit", p.limit)
     put("spent", a.spentToday())
@@ -135,7 +146,6 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
     putAll("providers", set.providers.map { x -> buildJsonObject { put("id", x.id); put("name", x.name); put("url", x.baseUrl); put("key", x.id in s.withKey); put("models", texts(set.models[x.id].orEmpty())); put("hidden", texts(set.models[x.id].orEmpty().filter { set.hides(x.id, it) }))
         if (x.local) put("on", x.on!!.joinToString(" and ") { if (it == set.me) "this server" else s.nameOf(it) })
     } })
-    fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("from", from) }
     // Each once. Where it runs is worked out each time it's used.
     putAll("models", s.modelGroups.flatMap { g -> g.shown.mapNotNull { s.choice(g, it, s.model) }.map { m -> ref(m, visible(g.name) + m.device?.let { " on ${s.nameOf(it)}" }.orEmpty()) } })
     s.model?.let { put("model", ref(it, "")) }

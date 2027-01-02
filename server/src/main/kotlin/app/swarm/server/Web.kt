@@ -403,6 +403,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         fun need(name: String) = b.text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
         fun on() = b.flag("on") == true
         fun texts(name: String) = b.list(name).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        fun model() = ModelRef(need("provider"), need("model").take(200), b.text("device"))
         fun safely(url: String) { if (isExposed(url)) throw ChatException("That address isn't encrypted, so your key and chats could be read on the way. Use https.") }
         when (what) {
             "chat" -> a.type(need("text").take(50_000))
@@ -431,7 +432,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "provider/refresh" -> swarm.state.value.settings.near.firstOrNull { it.id == b.text("id") }?.let { swarm.refreshModels(it) }
             "provider/hide" -> b.text("model").let { model -> if (model == null) swarm.hideModels(need("id"), on()) else swarm.hideModel(need("id"), model.take(200), on()) }
             "provider/remove" -> swarm.removeProvider(need("id"))
-            "model" -> swarm.pickModel(ModelRef(need("provider"), need("model").take(200), b.text("device")))
+            "model" -> swarm.pickModel(model())
 
             "server" -> {
                 val url = normaliseServerUrl(need("url")) ?: throw ChatException("That address isn't valid.")
@@ -471,6 +472,9 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 }
             }
             "watch/pause" -> swarm.pauseWatch(need("id"), on())
+            // Without a model, it goes back to what it follows.
+            "watch/model" -> swarm.setWatchModel(need("id"), if (b.text("model") == null) null else model())
+            "watch/default" -> swarm.setWatchDefault(need("id"), if (b.text("model") == null) null else model())
             "watch/run" -> swarm.runWatch(need("id"))
             "memories" -> return memoriesView(swarm.state.value)
             "memory" -> {

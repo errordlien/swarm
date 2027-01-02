@@ -405,6 +405,9 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     Text("Which models do the work, and how many threads run side by side.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     ThreadModels(project.id, state, swarm)
     ThreadLimit(state, swarm)
+    Section("Watches")
+    Text("What the coordinator does by itself at set times.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    WatchDefault(project, state, swarm)
     Section("Sidebar")
     GroupPicker(group, state) { group = it }
     Section("Delete")

@@ -195,11 +195,22 @@ function taskCard(t) {
 }
 const opened = new Set()
 
+const sameModel = (a, b) => a && b && a.provider === b.provider && a.model === b.model && (a.device || null) === (b.device || null)
+
+/** Picks a model for something, or none, which is [usual]. */
+function modelSelect(label, now, usual, what, id) {
+  const listed = state.models.some(m => sameModel(m, now))
+  return h('label', {}, label, h('select', { onchange(e) { act(what, { id, ...(state.models[e.target.value] || {}) })() } },
+    h('option', { value: '', selected: !now }, usual), now && !listed && h('option', { value: '-', selected: true, disabled: true }, `${now.model} (not available now)`),
+    state.models.map((m, i) => h('option', { value: i, selected: sameModel(m, now) }, `${m.model} (${m.from})`))))
+}
+
 function watchCard(w) {
   return h('.card', {},
     h('.row', {}, h('h3.grow', {}, w.title), h('span.quiet', {}, w.running ? 'Running now' : w.paused ? 'Paused' : w.next ? `Next: ${w.next}` : 'Finished')),
     h('p.quiet', {}, `${w.channel} · ${w.when}`), w.problem && h('p', {}, `Last time it didn't work. ${w.problem}`),
     state.questions.filter(q => q.task === w.title).map(questionCard),
+    modelSelect('Model', w.model, `Follow the channel${w.usual ? ` (${w.usual})` : ''}`, 'watch/model', w.id),
     h('.row', {}, h('button', { onclick: act('watch/run', { id: w.id }), disabled: w.running }, 'Run now'), h('button', { onclick: act('watch/pause', { id: w.id, on: !w.paused }) }, w.paused ? 'Resume' : 'Pause')))
 }
 
@@ -207,7 +218,8 @@ const tasksView = () => [
   h('.row', {}, h('p.quiet.grow', {}, "Things I do by myself, then message you about. I ask before I use a tool, unless you've said always. You can also just tell me in our chat."), h('button.main', { onclick: () => editTask() }, 'New task')),
   !state.room && h('.card', {}, h('p', {}, "We don't have a Matrix chat, so I've nowhere to send results and tasks are waiting."), h('.row', {}, h('button.main', { onclick: act('room') }, 'Start a chat with me'))),
   state.tasks.map(taskCard),
-  state.watches.length > 0 && [h('h2', {}, 'From your channels'), h('p.quiet', {}, 'Watches you gave me in the Swarm app. I report in their channel and in our chat. Change or delete them in the app.'), state.watches.map(watchCard)],
+  state.watches.length > 0 && [h('h2', {}, 'From your channels'), h('p.quiet', {}, 'Watches you gave me in the Swarm app. I report in their channel and in our chat. Change or delete them in the app.'),
+    h('.card', {}, state.watchModels.map(c => modelSelect(`Model for watches in ${c.name}`, c.model, `Follow its chat${c.usual ? ` (${c.usual})` : ''}`, 'watch/default', c.id))), state.watches.map(watchCard)],
   state.tasks.length === 0 && [h('h2', {}, 'Ideas'), IDEAS.map(i => h('.card', {}, h('.row', {}, h('h3.grow', {}, i.title), h('button', { onclick: () => editTask({ ...i, start: nextTime(i.at) }) }, 'Set up')), h('p.quiet', {}, i.instructions)))],
   h('p.quiet', {}, `Tasks have used ${state.spent.toLocaleString()} of today's ${state.limit.toLocaleString()} tokens. `, h('button.text', { onclick: limit }, 'Change limit')),
 ]
@@ -359,12 +371,11 @@ function vaultCard() {
 function connectionsView() {
   const model = state.model
   const other = h('button.text', { onclick: () => ask({ title: 'Type a model\'s name', body: [h('label', {}, 'Provider', h('select', { name: 'provider' }, state.providers.map(p => h('option', { value: p.id }, p.name)))), field('Model', 'model', { required: true })], yes: 'Use it', async work(f) { await send('model', { provider: f.get('provider'), model: f.get('model') }) } }) }, 'Type a name instead')
-  const same = (a, b) => a && b && a.provider === b.provider && a.model === b.model && (a.device || null) === (b.device || null)
-  const listed = state.models.some(m => same(m, model))
+  const listed = state.models.some(m => sameModel(m, model))
   return [
     h('h2', {}, 'Model'),
     state.providers.length || state.devices.length ? h('.card', {}, h('label', {}, 'I think with', h('select', { onchange(e) { const m = state.models[e.target.value]; if (m) act('model', m)() } },
-      !listed && h('option', { value: '', selected: true }, model ? model.model : 'Pick a model'), state.models.map((m, i) => h('option', { value: i, selected: same(m, model) }, `${m.model} (${m.from})`)))), h('.row', {}, other)) : h('p.quiet', {}, 'Add a provider and I can start.'),
+      !listed && h('option', { value: '', selected: true }, model ? model.model : 'Pick a model'), state.models.map((m, i) => h('option', { value: i, selected: sameModel(m, model) }, `${m.model} (${m.from})`)))), h('.row', {}, other)) : h('p.quiet', {}, 'Add a provider and I can start.'),
     state.providers.map(p => h('.card', {}, h('.row', {}, h('h3.grow', {}, p.name), h('span.quiet', {}, count(p.models.length, 'model'))), h('p.quiet', {}, p.url + (p.on ? `, on ${p.on}` : '')),
       p.models.length > 0 && h('details', { open: opened.has(p.id), ontoggle() { this.open ? opened.add(p.id) : opened.delete(p.id) } }, h('summary', {}, p.hidden.length ? `Hide models (${p.hidden.length} hidden)` : 'Hide models'),
         h('.row', {}, h('button', { onclick: act('provider/hide', { id: p.id, on: false }) }, 'Show all'), h('button', { onclick: act('provider/hide', { id: p.id, on: true }) }, 'Hide all')),

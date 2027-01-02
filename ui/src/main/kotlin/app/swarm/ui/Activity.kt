@@ -152,7 +152,7 @@ fun WatchRow(project: Project, watch: Watch, state: SwarmState, swarm: SwarmCont
         else Icon(if (watch.paused) Icons.Outlined.PauseCircle else Icons.Outlined.Schedule, null, Modifier.size(20.dp), tint = if (watch.paused) colors.onSurfaceVariant else colors.primary)
         Column(Modifier.weight(1f)) {
             Text(watch.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-            Text((if (locked) listOf(where) else listOfNotNull(project.name.takeIf { at != null }, watch.plan.words(), if (watch.paused) "paused" else null, how, where)).joinToString(" · "), maxLines = if (locked) 4 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (locked || last?.outcome == WatchRun.Outcome.FAILED) colors.error else colors.onSurfaceVariant)
+            Text((if (locked) listOf(where) else listOfNotNull(project.name.takeIf { at != null }, watch.plan.words(), if (watch.paused) "paused" else null, watch.pick.model?.model, how, where)).joinToString(" · "), maxLines = if (locked) 4 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (locked || last?.outcome == WatchRun.Outcome.FAILED) colors.error else colors.onSurfaceVariant)
         }
         if (at != null && !locked) Text(at, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         Box {
