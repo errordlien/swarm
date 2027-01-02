@@ -167,6 +167,7 @@ internal fun DraftCard(project: Project, draft: Letter, state: SwarmState, swarm
         }
         if (opened) Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (draft.why.isNotBlank()) Text(draft.why, style = small, color = colors.onSurfaceVariant)
+            if (draft.reach.isNotBlank()) Text("When it was written: ${draft.reach}", style = small, color = colors.onSurfaceVariant)
             if (draft.note.isNotBlank()) Text(draft.note, style = small, color = colors.error)
             fields.forEach { (name, _) ->
                 val value = now[name].orEmpty()

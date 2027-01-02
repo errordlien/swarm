@@ -29,6 +29,9 @@ internal val DESK_OWN = DESK_TOOLS - LIST_TODOS - READ_PROJECT
 /** What the person gets as a card, also when it comes from a watch. */
 private val CARDS = setOf(ASK_PERSON, PROPOSE_RULE, DRAFT)
 
+/** Before what a draft would do, in what the tool says back. */
+private const val REACH = "\nWhat the person is told about it: "
+
 private const val FROM_PROJECT = "-project-team"
 private const val FROM_PROJECT_WEB = "-web$FROM_PROJECT"
 /** Written by the coordinator of another project. */
@@ -143,7 +146,7 @@ private fun deskChange(key: String, name: String, args: JsonObject, result: Stri
     CHANGE_TODO -> args.todo()?.let { DeskChange.Change(it, args.todoState(), args.word("text")?.replace(Regex("\\s+"), " ")?.take(Todo.MAX_TEXT), args.word("notes")?.take(Todo.MAX_NOTES), args.due(), args.word("state").equals("removed", ignoreCase = true)) }
     MESSAGE_PROJECT -> args.word("message")?.let { text -> Regex("\\(([^()\\s]+)\\)").find(result)?.groupValues?.get(1)?.let { DeskChange.Tell(digest(key).take(24), it, text) } }
     DRAFT -> Regex("draft-([0-9a-f]{12}) <([^<>\\s/]+)/([^<>\\s]+)>").find(result)?.destructured?.let { (id, server, tool) ->
-        DeskChange.Keep(Draft(id, server, tool, draftArguments(args)?.toString() ?: return null, args.word("title").orEmpty().replace(Regex("\\s+"), " ").take(150), args.word("why").orEmpty().take(1_000)))
+        DeskChange.Keep(Draft(id, server, tool, draftArguments(args)?.toString() ?: return null, args.word("title").orEmpty().replace(Regex("\\s+"), " ").take(150), args.word("why").orEmpty().take(1_000), result.substringAfter(REACH, "").trim().take(2_000)))
     }
     else -> null
 }
@@ -219,9 +222,13 @@ internal fun deskTools(messageId: String, desk: Desk, services: List<Tool>): Lis
             if (args.word("title") == null) return@Tool no("Give it a title.")
             (tool.schema["required"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.firstOrNull { it !in given }?.let { return@Tool no("${tool.name} needs \"$it\".") }
             if (given.toString().length > Draft.MAX_ARGS) return@Tool no("That's too long.")
+            // They'd only see an id, and what's behind it can change after they looked.
+            if (Regex("send_?drafts?$|drafts?_?send$", RegexOption.IGNORE_CASE).containsMatchIn(tool.key!!)) return@Tool no("Use the tool that sends the text itself, so the person sees here what goes out.")
+            val doubt = tool.doubt?.invoke(given, false)
+            doubt?.instead?.let { return@Tool no(it) }
             val id = digest("$messageId desk $n").take(12)
             n++
-            ToolResult("It's on screen for the person to check and send, as draft-$id <${tool.key}>. It isn't sent.")
+            ToolResult("It's on screen for the person to check and send, as draft-$id <${tool.key}>. It isn't sent." + doubt?.why?.trim()?.ifEmpty { null }?.let { "$REACH${it.take(2_000)}" }.orEmpty())
         },
         if (!desk.settles || desk.alone) null else Tool(
             PROPOSE_RULE, "A standing rule for you to turn on", "When the person says something that should hold from now on, like \"always archive newsletters\", shows it as a card they can turn on. Watches then go by it, and the tools it names needn't ask them.",

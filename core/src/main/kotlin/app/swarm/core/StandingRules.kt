@@ -46,8 +46,8 @@ data class StandingRule(
         const val MOST_A_DAY = 200
         const val MOST = 50
 
-        private val OUT = Regex("send|forward|reply|respond|share|post|publish|invite|delete|trash|remove|pay|transfer|order|buy|purchase|merge|grant|create_event|update_event|execute|call_|command", RegexOption.IGNORE_CASE)
-        private val WHO = Regex("^(to|cc|bcc)(_|$)|recipient|attendee|address|email|channel|member|invitee|collaborator|user", RegexOption.IGNORE_CASE)
+        private val OUT = Regex("send|forward|reply|respond|answer|accept|decline|approve|message|cancel|change_event|move_file|save_file|copy_file|upload|share|post|publish|invite|delete|trash|remove|pay|transfer|order|buy|purchase|merge|grant|create_event|update_event|execute|call_|command", RegexOption.IGNORE_CASE)
+        private val WHO = Regex("^(to|cc|bcc)(_|$)|recipient|attendee|address|email|channel|member|invite|collaborator|user|reply|forward|chat|team|group|guest", RegexOption.IGNORE_CASE)
 
         /** Reaches other people or can't be taken back, going by its name. Then a rule has to say exactly who or what. */
         internal fun reachesOut(key: String) = OUT.containsMatchIn(key.substringAfter('/'))

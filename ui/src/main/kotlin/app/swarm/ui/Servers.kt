@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.swarm.core.ChatException
+import app.swarm.core.MicrosoftPart
 import app.swarm.core.NeedsClientException
 import app.swarm.core.OwnClient
 import app.swarm.core.ServerAccess
@@ -32,6 +33,7 @@ import app.swarm.core.ToolServer
 import app.swarm.core.approvalPage
 import app.swarm.core.isExposed
 import app.swarm.core.mailboxes
+import app.swarm.core.microsoftParts
 import app.swarm.core.normaliseServerUrl
 import app.swarm.core.serverPresets
 import kotlinx.coroutines.launch
@@ -71,6 +73,9 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     // The same one each try, as it may have been saved with a mailbox that needs fixing.
     val fresh = remember { ToolServer(name = "", url = "", preset = preset?.id) }
     var shared by remember { mutableStateOf(existing?.mailboxes.orEmpty().joinToString("\n")) }
+    var parts by remember { mutableStateOf(existing?.parts ?: if (preset?.parts == true) MicrosoftPart.USUAL else emptySet()) }
+    // Microsoft is only asked for what the person didn't already say yes to.
+    val more = signedIn && (microsoftParts(parts) - microsoftParts(existing.parts)).isNotEmpty()
     var added by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf<SwarmController.Connecting?>(null) }
@@ -89,7 +94,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         val boxes = try { if (preset?.mailboxes == true) mailboxes(shared) else emptyList() } catch (e: ChatException) { problem = e.message; return }
         val named = name.trim().ifEmpty { url!!.substringAfter("://").substringBefore('/') }
         val client = if (ownApp && clientId.isNotBlank()) OwnClient(clientId, tenant.ifBlank { null }) else null
-        val server = (existing ?: fresh).copy(name = named, url = url!!, client = client, mailboxes = boxes)
+        val server = (existing ?: fresh).copy(name = named, url = url!!, client = client, mailboxes = boxes, parts = if (preset?.parts == true) parts else emptySet())
         val now = swarm.connect(server, key.ifBlank { null }, again) { page -> browser = true; platform.openUrl(page) }
         connecting = now
         scope.launch {
@@ -112,13 +117,13 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
         if (browser) "Waiting…" else if (connecting != null) "Checking…" else if (existing != null) "Check and save" else if (preset?.access == ServerAccess.SIGN_IN || preset?.access == ServerAccess.OWN_APP) "Sign in" else "Add",
         connecting == null && url != null && !missing, { connect(false) }, "Cancel",
         // A stray tap shouldn't undo a sign-in that's half done, or a token that's been pasted.
-        stray = !browser && key.isEmpty() && shared == existing?.mailboxes.orEmpty().joinToString("\n") && clientId == existing?.client?.id.orEmpty(),
+        stray = !browser && key.isEmpty() && shared == existing?.mailboxes.orEmpty().joinToString("\n") && clientId == existing?.client?.id.orEmpty() && (existing == null || parts == existing.parts),
     ) {
         if (preset != null) {
             Text(preset.about, style = body)
             val how = if (preset.app != null && !ownApp) preset.ready else preset.setup
             if (how.isNotEmpty() && !hasKey && !signedIn) Text(how, style = body)
-            if (!ownApp && (!signedIn || (shared.isNotBlank() && existing?.mailboxes.isNullOrEmpty()))) approvalPage(preset, shared.isNotBlank())?.let { page ->
+            if (!ownApp && (!signedIn || more || (shared.isNotBlank() && existing?.mailboxes.isNullOrEmpty()))) approvalPage(preset, shared.isNotBlank(), microsoftParts(parts))?.let { page ->
                 TextButton({ platform.openUrl(page) }) { Text("I'm an admin: approve Swarm") }
                 TextButton({ platform.copy(page); copied = true }) { Text(if (copied) "Copied. Send it to your admin" else "Copy a link for my admin") }
                 Text("Approving ends on a blank page. Then sign in here.", style = body)
@@ -136,6 +141,16 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
                 address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Address") }, singleLine = true,
                 placeholder = { Text(preset?.example ?: "https://example.com/mcp") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
             )
+        }
+        if (preset?.parts == true) {
+            Text("It always reads your own mail, calendar and OneDrive. Turn on what else it may do. Each of these asks you first, unless you change that later.", style = body)
+            Panel {
+                MicrosoftPart.entries.filter { it != MicrosoftPart.CHANNELS || MicrosoftPart.TEAMS.name in parts }.forEachIndexed { i, part ->
+                    if (i > 0) Line()
+                    SwitchRow(part.title, part.name in parts, part.about, { on -> parts = if (on) parts + part.name else parts - part.name })
+                }
+            }
+            if (more) Text("You'll sign in again to allow it. At work, an admin may have to approve it first.", style = body)
         }
         if (preset?.mailboxes == true) {
             OutlinedTextField(

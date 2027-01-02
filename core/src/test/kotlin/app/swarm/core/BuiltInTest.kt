@@ -48,8 +48,10 @@ class BuiltInTest {
 
     @After fun stop() { service.close(); other.close() }
 
+    private val plain = ToolServer(name = "M", url = Microsoft365.URL)
+    private val none = ChatFiles(emptyList()) { null }
     private fun args(json: String) = parse(json) as JsonObject
-    private fun ask(tool: String, json: String) = runBlocking { office.call("tok", tool, args(json)).text }
+    private fun ask(tool: String, json: String) = runBlocking { office.call("tok", tool, args(json), plain, none).text }
     private fun fails(work: suspend () -> Unit): String {
         try { runBlocking { work() } } catch (e: ChatException) { return e.message!! }
         fail("It should have refused")
@@ -59,11 +61,11 @@ class BuiltInTest {
 
     @Test fun `says whose account it is, and needs one`() = runBlocking {
         answers["/v1.0/me"] = MockResponse(body = """{"displayName":"Sam","mail":null,"userPrincipalName":"sam@outlook.com"}""")
-        assertTrue(office.open("tok").all { "sam@outlook.com" in it.description })
+        assertTrue(office.open("tok", plain).all { "sam@outlook.com" in it.description })
         assertEquals("Bearer tok", seen.single().headers["Authorization"])
-        assertTrue("sign in" in fails { office.open(null) })
+        assertTrue("sign in" in fails { office.open(null, plain) })
         answers["/v1.0/me"] = MockResponse(code = 401)
-        try { office.open("old"); fail() } catch (_: SignInNeeded) { }
+        try { office.open("old", plain); fail() } catch (_: SignInNeeded) { }
     }
 
     @Test fun `searches, lists and reads mail`() {
@@ -77,7 +79,7 @@ class BuiltInTest {
         answers["/v1.0/me/mailFolders/sentitems/messages"] = MockResponse(body = """{"value":[]}""")
         assertEquals("No mail found.", ask("list_mail", """{"folder":"Sent","unread_only":true,"before":"2026-12-31"}"""))
         assertEquals("receivedDateTime lt 2026-12-30T14:00:00Z and isRead eq false", seen.last().url.queryParameter("\$filter"))
-        assertTrue("one of" in fails { office.call("tok", "list_mail", args("""{"folder":"../users"}""")) })
+        assertTrue("one of" in fails { office.call("tok", "list_mail", args("""{"folder":"../users"}"""), plain, none) })
 
         answers["/v1.0/me/messages/AA="] = MockResponse(body = mail.dropLast(1) + ""","body":{"contentType":"html","content":"<p>See you</p><script>x</script>"}}""")
         answers["/v1.0/me/messages/AA=/attachments"] = MockResponse(body = """{"value":[{"id":"T1","name":"menu.txt","size":2048,"isInline":false},{"id":"T2","name":"logo.png","isInline":true}]}""")
@@ -86,16 +88,16 @@ class BuiltInTest {
         answers["/v1.0/me/messages/AA=/attachments/T1"] = MockResponse(body = """{"name":"menu.txt","size":4}""")
         answers["/v1.0/me/messages/AA=/attachments/T1/\$value"] = MockResponse(body = "Soup")
         assertEquals("Soup", ask("read_mail_attachment", """{"mail_id":"AA=","attachment_id":"T1"}"""))
-        listOf("../../users/kim", "a?b", "..", "a%2Fb", "").forEach { id -> fails { office.call("tok", "read_mail", args("""{"id":"$id"}""")) } }
+        listOf("../../users/kim", "a?b", "..", "a%2Fb", "").forEach { id -> fails { office.call("tok", "read_mail", args("""{"id":"$id"}"""), plain, none) } }
     }
 
     @Test fun `reads only the shared mailboxes the person named`() {
-        val boxes = listOf("support@x.org")
-        fun shared(tool: String, json: String) = runBlocking { office.call("tok", tool, args(json), boxes).text }
+        val boxed = plain.copy(mailboxes = listOf("support@x.org"))
+        fun shared(tool: String, json: String) = runBlocking { office.call("tok", tool, args(json), boxed, none).text }
         answers["/v1.0/me"] = MockResponse(body = """{"mail":"sam@x.org"}""")
-        val tools = office.offer(runBlocking { office.open("tok") }, boxes).associateBy { it.name }
+        val tools = office.offer(runBlocking { office.open("tok", plain) }, boxed).associateBy { it.name }
         assertTrue("support@x.org" in tools.getValue("search_mail").description && "support@x.org" in tools.getValue("read_mail_attachment").schema.toString())
-        assertFalse("mailbox" in tools.getValue("list_events").schema.toString() || "mailbox" in office.offer(Microsoft365.TOOLS, emptyList()).joinToString { it.schema.toString() })
+        assertFalse("mailbox" in tools.getValue("list_events").schema.toString() || "mailbox" in office.offer(Microsoft365.TOOLS, plain).joinToString { it.schema.toString() })
 
         val at = "/v1.0/users/support@x.org"
         val mail = """{"id":"BB=","subject":"Help","receivedDateTime":"2026-12-30T22:30:00Z","hasAttachments":true,"body":{"contentType":"text","content":"Printer"}}"""
@@ -110,25 +112,24 @@ class BuiltInTest {
         assertTrue(shared("read_mail", """{"id":"BB=","mailbox":"support@x.org"}""").let { "Printer" in it && "T1" in it })
         assertEquals("Ink", shared("read_mail_attachment", """{"mail_id":"BB=","attachment_id":"T1","mailbox":"support@x.org"}"""))
         val before = seen.size
-        listOf("boss@x.org", "../me", "support@x.org/messages").forEach { assertTrue("has to be one of" in fails { office.call("tok", "search_mail", args("""{"query":"a","mailbox":"$it"}"""), boxes) }) }
-        assertTrue("No shared mailboxes" in fails { office.call("tok", "list_mail", args("""{"mailbox":"support@x.org"}""")) })
+        listOf("boss@x.org", "../me", "support@x.org/messages").forEach { assertTrue("has to be one of" in fails { office.call("tok", "search_mail", args("""{"query":"a","mailbox":"$it"}"""), boxed, none) }) }
+        assertTrue("No shared mailboxes" in fails { office.call("tok", "list_mail", args("""{"mailbox":"support@x.org"}"""), plain, none) })
         assertEquals(before, seen.size)
 
-        fails { office.check("tok", boxes) }.let { assertTrue(it, "support@x.org" in it && "Outlook" in it) }
+        fails { office.check("tok", boxed) }.let { assertTrue(it, "support@x.org" in it && "Outlook" in it) }
         answers["$at/mailFolders/inbox"] = MockResponse(body = """{"id":"I"}""")
-        runBlocking { office.check("tok", boxes) }
+        runBlocking { office.check("tok", boxed) }
         answers["$at/messages"] = MockResponse(code = 403, body = """{"error":{"message":"Access is denied."}}""")
-        assertTrue("Sign in again" in fails { office.call("tok", "search_mail", args("""{"query":"a","mailbox":"support@x.org"}"""), boxes) })
+        assertTrue("Sign in again" in fails { office.call("tok", "search_mail", args("""{"query":"a","mailbox":"support@x.org"}"""), boxed, none) })
     }
 
     @Test fun `asks for shared mail only when there's a shared mailbox`() {
         assertEquals(listOf("support@x.org", "o'neil@x.org"), mailboxes(" Support@X.org,\no'neil@x.org; support@x.org"))
         listOf("support", "a@b", "a/b@x.org", "a@x.org/../me").forEach { fails { mailboxes(it) } }
-        assertFalse(Microsoft365.scopes(emptyList()).any { "Shared" in it })
-        assertTrue("https://graph.microsoft.com/Mail.Read.Shared" in Microsoft365.scopes(listOf("a@x.org")))
+        assertFalse(Microsoft365.scopes(plain).any { "Shared" in it })
+        assertTrue("https://graph.microsoft.com/Mail.Read.Shared" in Microsoft365.scopes(plain.copy(mailboxes = listOf("a@x.org"))))
         val preset = serverPresets.first { it.id == "microsoft-graph" }.copy(app = OwnClient("app1", "common"))
         assertTrue("Mail.Read.Shared" in approvalPage(preset, true)!! && "Shared" !in approvalPage(preset)!!)
-        val plain = ToolServer(name = "M", url = Microsoft365.URL)
         val shared = plain.copy(mailboxes = listOf("a@x.org"))
         fun signIn(scope: String?) = SignIn(OkHttpClient(), { Tokens(Microsoft365.URL, "i", "t", clientId = "c", access = "a", scope = scope) }, { _, _ -> })
         assertTrue(signIn("https://graph.microsoft.com/Mail.Read offline_access").lacks(shared))
@@ -144,7 +145,7 @@ class BuiltInTest {
         val shown = ask("list_events", """{"from":"2026-12-31","to":"2027-01-01"}""")
         assertTrue(shown, "Thu 2026-12-31 09:00 +10:00 to Thu 2026-12-31 10:00 +10:00" in shown && "Ann St" in shown && "All day: 2027-01-01, until the start of 2027-01-02" in shown)
         assertEquals("2026-12-30T14:00:00Z" to "2027-01-01T14:00:00Z", seen.last().url.queryParameter("startDateTime") to seen.last().url.queryParameter("endDateTime"))
-        assertTrue("isn't a date" in fails { office.call("tok", "list_events", args("""{"from":"tomorrow"}""")) })
+        assertTrue("isn't a date" in fails { office.call("tok", "list_events", args("""{"from":"tomorrow"}"""), plain, none) })
     }
 
     @Test fun `reads files without passing the sign-in on`() {
@@ -159,7 +160,7 @@ class BuiltInTest {
         answers["/v1.0/me/drive/items/9!2"] = MockResponse(body = """{"name":"Big","size":999999999}""")
         assertTrue("too big" in ask("read_file", """{"id":"9!2"}"""))
         answers["/v1.0/me"] = MockResponse(code = 403, body = """{"error":{"message":"Consent needed"}}""")
-        fails { office.open("tok") }.let { assertTrue(it, "admin" in it && "Consent needed" in it) }
+        fails { office.open("tok", plain) }.let { assertTrue(it, "admin" in it && "Consent needed" in it) }
     }
 
     @Test fun `won't fetch a file from the home network`() {
@@ -172,7 +173,7 @@ class BuiltInTest {
             }.build()
         }.build()
         val real = Microsoft365(fake)
-        listOf("lan", "plain").forEach { id -> assertTrue("isn't safe" in fails { real.call("tok", "read_file", args("""{"id":"$id"}""")) }) }
+        listOf("lan", "plain").forEach { id -> assertTrue("isn't safe" in fails { real.call("tok", "read_file", args("""{"id":"$id"}"""), plain, none) }) }
     }
 
     @Test fun `reads long things a part at a time`() {
@@ -185,9 +186,9 @@ class BuiltInTest {
     }
 
     @Test fun `reads Terraform's registry`() = runBlocking {
-        fun ask(tool: String, json: String) = runBlocking { registry.call(null, tool, args(json)).text }
+        fun ask(tool: String, json: String) = runBlocking { registry.call(null, tool, args(json), plain, none).text }
         answers["/v1/modules"] = MockResponse(body = """{"modules":[]}""")
-        assertEquals(6, registry.open(null).size)
+        assertEquals(6, registry.open(null, plain).size)
         answers["/v1/providers/hashicorp/azurerm"] = MockResponse(body = """{"version":"5.0.0"}""")
         answers["/v1/providers/hashicorp/azurerm/5.0.0"] = MockResponse(body = """{"docs":[{"id":"1","title":"key_vault_key","slug":"key_vault_key","category":"resources","language":"hcl"},{"id":"2","title":"key_vault","slug":"key_vault","category":"resources","language":"hcl"},{"id":"3","title":"key_vault","slug":"key_vault","category":"data-sources","language":"hcl"},{"id":"4","title":"key_vault","slug":"key_vault","category":"resources","language":"python"}]}""")
         assertEquals("hashicorp/azurerm version 5.0.0\n\nkey_vault (resources), id: 2\nkey_vault_key (resources), id: 1", ask("search_provider_docs", """{"provider":"azurerm","query":"azurerm_key_vault","type":"resources"}"""))
@@ -197,7 +198,7 @@ class BuiltInTest {
         ask("search_modules", """{"query":"vpc"}""").let { assertTrue(it, "a/vpc/aws/1.0.0 [verified]" in it && "offset 15" in it) }
         answers["/v1/modules/a/vpc/aws"] = MockResponse(body = """{"namespace":"a","name":"vpc","provider":"aws","version":"1.0.0","root":{"readme":"Read","inputs":[{"name":"cidr","type":"string","required":true,"description":"Range"}],"outputs":[{"name":"id"}]}}""")
         ask("read_module", """{"id":"a/vpc/aws"}""").let { assertTrue(it, "cidr (string, required): Range" in it && "- id" in it && "Read" in it) }
-        listOf("../../v2", "a/../aws", "a/b", "a/b/c?x").forEach { id -> assertTrue("isn't an id" in fails { registry.call(null, "read_module", args("""{"id":"$id"}""")) }) }
+        listOf("../../v2", "a/../aws", "a/b", "a/b/c?x").forEach { id -> assertTrue("isn't an id" in fails { registry.call(null, "read_module", args("""{"id":"$id"}"""), plain, none) }) }
         assertTrue(seen.all { it.headers["Authorization"] == null })
         answers["/v2/policies"] = MockResponse(body = """{"data":[{"attributes":{"title":"CIS for AWS","downloads":2},"relationships":{"latest-version":{"links":{"related":"/v2/policies/h/cis/1.0.1"}}}}]}""")
         assertTrue("id: h/cis/1.0.1" in ask("search_policies", """{"query":"aws cis"}"""))

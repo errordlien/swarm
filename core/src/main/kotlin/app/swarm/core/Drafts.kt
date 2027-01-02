@@ -20,6 +20,8 @@ data class Draft(
     /** Like "Reply to Sam about Friday". */
     val title: String,
     val why: String = "",
+    /** What Swarm itself found it would do when it was written, like who a reply goes to. */
+    val reach: String = "",
     /** Where it was written. */
     val chat: String = "",
     /** The device that sends it. */

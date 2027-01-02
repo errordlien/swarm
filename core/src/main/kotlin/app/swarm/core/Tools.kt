@@ -13,7 +13,7 @@ import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
 
 /** What these tools return is only Swarm's own words, so a chat that used them has nothing from outside in it. */
-internal val OWN_TOOLS = WATCH_TOOLS + MEMORY_TOOLS + USE_SKILL + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC + DESK_OWN
+internal val OWN_TOOLS = WATCH_TOOLS + MEMORY_TOOLS + USE_SKILL + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC + DESK_OWN + CHECKLIST + PROPOSE_PLAN
 
 /** What a tool sends back to the model. */
 data class ToolResult(val text: String, val failed: Boolean = false, val files: List<MadeFile> = emptyList(), val kept: List<Attachment> = emptyList(), val looks: List<Look> = emptyList())
@@ -67,9 +67,11 @@ class Tool(
     val publishes: suspend (JsonObject) -> String? = { null },
     /** For a connected service's tool: the service's id and the tool's own name, with a / between them. What the person allows in advance goes by this. */
     val key: String? = null,
+    /** From a tool server that says it only looks. See [worksWhilePlanning]. */
+    val reads: Boolean = false,
     val run: suspend (JsonObject) -> ToolResult,
 ) {
-    internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, changes, publishes, key, run)
+    internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, changes, publishes, key, reads, run)
 
     fun forModel(): JsonObject = buildJsonObject {
         put("type", "function")

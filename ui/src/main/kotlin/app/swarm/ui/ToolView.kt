@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mail
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
@@ -58,18 +60,24 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Answer
+import app.swarm.core.CHECKLIST
 import app.swarm.core.CallState
 import app.swarm.core.HAND_OVER
+import app.swarm.core.PROPOSE_PLAN
 import app.swarm.core.ToolCall
+import app.swarm.core.checklist
 import app.swarm.core.fileChange
+import app.swarm.core.plan
 import app.swarm.core.toolArguments
 
 /** One use of a tool: a line to tap for the details, or a question the person has to answer. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() -> Unit)? = null, onAnswer: (Answer) -> Unit) {
+fun ToolView(call: ToolCall, platform: Platform, /** Shows the browser it used. */ onBrowser: (() -> Unit)? = null, onAnswer: (Answer) -> Unit) {
     var opened by remember { mutableStateOf(false) }
     val arguments = remember(call.arguments) { toolArguments(call.arguments) }
+    val items = remember(call.arguments) { call.checklist() }
+    val plan = remember(call.arguments) { call.plan() }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val shape = RoundedCornerShape(14.dp)
     Column(
@@ -82,7 +90,7 @@ fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() ->
         ) {
             Tile(iconOf(call.name), 30.dp, if (call.asking) MaterialTheme.colorScheme.primary else quiet)
             Text(if (call.asking && call.name != HAND_OVER) "${call.title}?" else call.title, style = MaterialTheme.typography.titleSmall)
-            Text(if (call.asking || opened) "" else arguments.firstOrNull()?.second.orEmpty().replace(Regex("\\s+"), " "), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
+            Text(if (call.asking || opened) "" else items?.let(::howFar) ?: (plan ?: arguments.firstOrNull()?.second.orEmpty()).replace(Regex("\\s+"), " "), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
             if (onBrowser != null && !call.asking) TextButton(onBrowser, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Watch") }
             Status(call)
         }
@@ -91,15 +99,22 @@ fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() ->
                 call.why?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 // All of it, always: this is what the person is saying yes to.
                 val change = remember(call.arguments, call.before) { fileChange(call) }
-                arguments.filter { (name, _) -> (change == null || name !in CHANGED) && !(call.about != null && name == "Ref") && !(call.name == HAND_OVER && call.asking) }.forEach { (name, value) -> Block(name, value) }
+                items?.let { CheckItems(it) }
+                plan?.let { MarkdownView(it, platform, Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) }
+                if (items == null && plan == null) arguments.filter { (name, _) -> (change == null || name !in CHANGED) && !(call.about != null && name == "Ref") && !(call.name == HAND_OVER && call.asking) }.forEach { (name, value) -> Block(name, value) }
                 call.about?.let { Block(when { call.name in setOf("remember", "forget") -> "The note now"; call.name.endsWith("_thread") -> "Thread"; else -> "Where" }, it) }
                 change?.let { DiffView(it, Modifier.heightIn(max = 420.dp)) }
-                if (!call.asking) call.result?.let { Block("Result", it) }
+                if (!call.asking && items == null && (plan == null || call.state == CallState.FAILED)) call.result?.let { Block("Result", it) }
                 if (call.asking && call.name == HAND_OVER) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (onBrowser != null) Button(onBrowser) { Text("Open the browser") }
                         OutlinedButton({ onAnswer(Answer.ONCE) }) { Text("I'm done") }
                         TextButton({ onAnswer(Answer.NO) }) { Text("Skip this") }
+                    }
+                } else if (call.asking && plan != null) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button({ onAnswer(Answer.ONCE) }) { Text("Approve and start") }
+                        OutlinedButton({ onAnswer(Answer.NO) }) { Text("Keep planning") }
                     }
                 } else if (call.asking) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -114,6 +129,8 @@ fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() ->
 }
 
 private fun iconOf(tool: String): ImageVector = when {
+    tool == CHECKLIST -> Icons.Outlined.Checklist
+    tool == PROPOSE_PLAN -> Icons.Outlined.Map
     tool == "run_command" || tool == "run_in_repository" -> Icons.Outlined.Terminal
     tool == "run_code" || "pull_request" in tool || tool == "push_changes" || tool == "repository_changes" -> Icons.Outlined.Code
     tool == "read_web_page" || tool.startsWith("browser_") || "web" in tool -> Icons.Outlined.Language

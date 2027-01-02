@@ -326,7 +326,7 @@ class SwarmController(
     }
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val browsing = Browsing(scope, Browsers())
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools)
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools, { here })
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads, { busy -> mutable.update { it.copy(hosting = busy) } }) { links.lends(it) }
@@ -727,14 +727,14 @@ class SwarmController(
      * [goSolo] does that start a separate chat. Returns false, leaving what was
      * typed alone, when it can't be sent yet.
      */
-    fun begin(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null): Boolean {
+    fun begin(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null, plan: Boolean = false): Boolean {
         val s = state.value
         val host = s.host
         if (host != null && s.model != null && (text.isNotBlank() || attachments.isNotEmpty())) {
             if (host.id == MAIN_CHANNEL.id && s.project(host.id) == null) saveProject(MAIN_CHANNEL)
-            return send(text, attachments, research, review, skill, host)
+            return send(text, attachments, research, review, skill, plan, host)
         }
-        return send(text, attachments, research, review, skill)
+        return send(text, attachments, research, review, skill, plan)
     }
 
     /**
@@ -742,10 +742,10 @@ class SwarmController(
      * being written there, that ends where it is, and this goes out as a
      * correction to it.
      */
-    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null): Boolean =
-        send(text, attachments, research, review, skill, state.value.run { project?.takeIf { meeting && open == null } })
+    fun send(text: String, attachments: List<Attachment> = emptyList(), research: Boolean = false, review: Boolean = false, skill: String? = null, plan: Boolean = false): Boolean =
+        send(text, attachments, research, review, skill, plan, state.value.run { project?.takeIf { meeting && open == null } })
 
-    private fun send(text: String, attachments: List<Attachment>, research: Boolean, review: Boolean, skill: String?, new: Project?): Boolean = synchronized(starting) {
+    private fun send(text: String, attachments: List<Attachment>, research: Boolean, review: Boolean, skill: String?, plan: Boolean, new: Project?): Boolean = synchronized(starting) {
         var s = state.value
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         if (text.isBlank() && attachments.isEmpty()) return false
@@ -757,7 +757,7 @@ class SwarmController(
             title = if (new?.isChannel == true) new.name else if (new != null) COORDINATOR else titleFor(text, attachments), createdAt = now(), updatedAt = now(), model = model, folder = s.draftFolder, runsOn = s.draftRunsOn, runsOnAt = if (s.draftRunsOn == null) 0 else now(), projectId = new?.id ?: s.project?.id, projectAt = now(),
         )
         // What was waiting for this chat goes ahead of it, so it's all answered together.
-        val said = Message(if (cut != null) refiningId() else newId(), parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, skill = skill, createdAt = 0)
+        val said = Message(if (cut != null) refiningId() else newId(), parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, plan = plan, skill = skill, createdAt = 0)
         val sent = deliver(chat, if (s.home == null && s.onTeam(chat)) s.mailFor(chat.id) else emptyList(), model, said, quiet = false, cut = cut)
         // Only now that the chat is busy again, or whatever waits for it to be free would get in first.
         cut?.job?.cancel()
@@ -796,7 +796,7 @@ class SwarmController(
         val chat = s.open ?: return false
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         if (text.isBlank() && message.attachments.isEmpty()) return false
-        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, skill = message.skill, createdAt = now())), model, turn)
+        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, plan = message.plan, skill = message.skill, createdAt = now())), model, turn)
     }
 
     /** Asks for another version of a reply, from whichever model is picked now. */
@@ -1178,7 +1178,9 @@ class SwarmController(
         }.takeLast(MAX_RECENT_MESSAGES)
         // What was only just said is always in, however long.
         if (some.size < news) return history.takeLast(news)
-        return some.dropWhile { it.role != Role.USER }.ifEmpty { history.takeLast(1) }
+        val last = some.dropWhile { it.role != Role.USER }.ifEmpty { history.takeLast(1) }
+        // However much its threads had to say since, a plan the person asked for still has to be approved.
+        return if (history.planning() && !last.planning()) history.drop(history.indexOfLast { it.role == Role.USER && !it.fromTeam }) else last
     }
 
     /** A model on another device, borrowed for work done here, and what stands for its provider. Null if it isn't on one, or the work has to be handed over whole. */
@@ -1451,7 +1453,7 @@ class SwarmController(
                 writeSettings()
                 links.changed()
                 val problem = try {
-                    engine.perform(draft.server, draft.tool, parse(draft.args) as? JsonObject ?: throw ChatException("This draft can't be read any more.")).let { if (it.failed) it.text.take(1_000) else null }
+                    engine.perform(draft.server, draft.tool, parse(draft.args) as? JsonObject ?: throw ChatException("This draft can't be read any more."), ChatFiles(state.value.chats[draft.chat]?.path().orEmpty().flatMap { it.files }, store::readFile)).let { if (it.failed) it.text.take(1_000) else null }
                 } catch (e: Exception) {
                     if (stopped(e)) throw e
                     (e as? ChatException)?.message ?: "It went wrong: ${e.message}"
@@ -2848,7 +2850,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home, coding = hi.coding))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -2906,7 +2908,7 @@ class SwarmController(
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home, coding = hi.coding) }
                 sendStops()
                 if (hi.home) nudge()
                 sync(id)
@@ -3407,7 +3409,7 @@ class SwarmController(
             tokens = new
             return try { engine.open(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
         }
-        val tools = if (again || (!moved && use == null && if (there) before!!.mailboxes.isEmpty() && server.mailboxes.isNotEmpty() else signIn.lacks(server))) signedIn(SignInNeeded(null)) else if (there) before!!.tools else {
+        val tools = if (again || (!moved && use == null && if (there) (before!!.mailboxes.isEmpty() && server.mailboxes.isNotEmpty()) || (server.microsoft - before.microsoft).isNotEmpty() else signIn.lacks(server))) signedIn(SignInNeeded(null)) else if (there) before!!.tools.filter { it.name !in Microsoft365.tools(before.microsoft - server.microsoft).map { t -> t.name } } else {
             // If renewing doesn't work, signing in from scratch may.
             val access = if (use != null || moved) null else try { signIn.access(server) } catch (_: ChatException) { null }
             try {
@@ -3427,7 +3429,7 @@ class SwarmController(
                     // What tools may do is set by [permit], maybe while this was on screen.
                     val now = servers.firstOrNull { it.id == server.id }
                     val rules = if (now == null || now.url == server.url) now?.rules else (now.rules ?: ToolRules(now.permission(""))).elsewhere()
-                    val saved = server.copy(tools = tools).let { if (rules != null) it.ruled(rules) else it }
+                    val saved = server.copy(tools = tools).let { if (rules != null) it.ruled(rules) else it }.careful(now)
                     if (gone) s else s.copy(settings = s.settings.copy(servers = if (before != null) servers.map { if (it.id == saved.id) saved else it } else servers + saved))
                 }
                 if (!gone) { if (use == null || tokens != null) keys.remove(server.id) else keys[server.id] = use }

@@ -85,6 +85,7 @@ import app.swarm.core.Project
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
+import app.swarm.core.codes
 import app.swarm.core.documents
 import app.swarm.core.Standing as Where
 import java.time.Instant
@@ -250,7 +251,7 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
                 hint = if (state.solo) "Ask about ${project.name}" else "What should get done?",
             ) {
                 val said = drafts[""] ?: Draft()
-                if (swarm.begin(said.text, said.files, said.research && state.searches, said.review, said.skill)) { drafts.remove(""); onChat() }
+                if (swarm.begin(said.text, said.files, said.research && state.searches, said.review, said.skill, said.plan == true && state.codes(1))) { drafts.remove(""); onChat() }
             }
         }
     }

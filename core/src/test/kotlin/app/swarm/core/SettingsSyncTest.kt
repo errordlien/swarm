@@ -453,7 +453,7 @@ class SettingsSyncTest {
 
     @Test fun `shared mailboxes follow the person`() = runBlocking {
         recoverable()
-        val office = ToolServer(id = "office", name = "Work", url = Microsoft365.URL, preset = "microsoft-graph", mailboxes = listOf("support@x.org", "sales@x.org"))
+        val office = ToolServer(id = "office", name = "Work", url = Microsoft365.URL, preset = "microsoft-graph", mailboxes = listOf("support@x.org", "sales@x.org"), parts = setOf("MAIL", "SITES"))
         val pc = Device("pc", Settings(servers = listOf(office)))
         pc.signIn()
         pc.unlock()
@@ -463,6 +463,7 @@ class SettingsSyncTest {
         phone.signIn()
         phone.unlock()
         phone.until("has the mailboxes") { s -> s.settings.servers.singleOrNull()?.mailboxes == office.mailboxes }
+        assertEquals(office.parts, phone.settings.servers.single().parts)
 
         // An older Swarm read the entry without them. After an update, they come in, and aren't taken away from the others.
         val name = "server/office"
@@ -473,9 +474,9 @@ class SettingsSyncTest {
         assertFalse(hive.seen.getValue(name).print == fingerprint(without))
         val before = entry(name)
         phone.close()
-        phone.store.saveSettings(saved.copy(servers = listOf(office.copy(mailboxes = emptyList())), hive = hive.copy(seen = hive.seen + (name to hive.seen.getValue(name).copy(print = fingerprint(without))))))
+        phone.store.saveSettings(saved.copy(servers = listOf(office.copy(mailboxes = emptyList(), parts = emptySet())), hive = hive.copy(seen = hive.seen + (name to hive.seen.getValue(name).copy(print = fingerprint(without))))))
         val updated = phone.open()
-        assertNotNull(withTimeoutOrNull(10_000) { updated.state.first { it.settings.servers.singleOrNull()?.mailboxes == office.mailboxes } })
+        assertNotNull(withTimeoutOrNull(10_000) { updated.state.first { it.settings.servers.singleOrNull()?.let { it.mailboxes == office.mailboxes && it.parts == office.parts } == true } })
         assertEquals(before, entry(name))
     }
 
