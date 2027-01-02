@@ -67,13 +67,18 @@ data class Pull(
     val short: String get() = "${repository.substringAfter('/')}#$number"
     val over: Boolean get() = state == PullState.MERGED || state == PullState.CLOSED
     val failed: List<PullCheck> get() = checks.filter { it.result == CheckResult.FAILED }
+    /** There's something that the chat can fix. */
+    val broken: Boolean get() = !over && (conflicts || failed.isNotEmpty())
+    val bad: Boolean get() = broken || (!over && (trouble != null || refused))
+    val checksSorted: List<PullCheck> get() = checks.sortedBy { when (it.result) { CheckResult.FAILED -> 0; CheckResult.WAITING -> 1; CheckResult.PASSED -> 2; CheckResult.SKIPPED -> 3 } }
+    val about: String get() = short + if (head.isEmpty()) "" else ", ${visible(branch)} into ${visible(base)}\n$files ${if (files == 1) "file" else "files"}, +$added -$removed"
     val waits: Boolean get() = checks.any { it.result == CheckResult.WAITING }
 
     /** How it's going, in a few words. */
     val status: String get() = when {
         state == PullState.MERGED -> "Merged"
         state == PullState.CLOSED -> "Closed"
-        head.isEmpty() -> trouble ?: "Looking…"
+        head.isEmpty() -> if (trouble != null) "Couldn't be looked at" else "Looking…"
         conflicts -> "Conflicts with ${visible(base)}"
         failed.isNotEmpty() -> if (failed.size == 1) "${visible(failed[0].name)} failed" else "${failed.size} checks failed"
         waits -> "${checks.count { it.result != CheckResult.WAITING }} of ${checks.size} checks done"
@@ -86,6 +91,9 @@ data class Pull(
 
     internal fun same(other: Pull) = number == other.number && repository.equals(other.repository, ignoreCase = true)
 }
+
+/** The ones to show above the message box: those still going. */
+val Conversation.pullsShown: List<Pull> get() = pulls.filterNot { it.over }.takeLast(3)
 
 /** What GitHub says about a pull request now. */
 internal class PullNow(val pull: Pull, /** Anyone's words on it since it was last looked at. */ val remarks: List<String>, val heard: Long, /** GitHub is still working out if it can be merged. */ val unsure: Boolean)

@@ -14,10 +14,12 @@ import app.swarm.core.Message
 import app.swarm.core.EFFORTS
 import app.swarm.core.ModelRef
 import app.swarm.core.NoModelListException
+import app.swarm.core.PanelAsk
 import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
 import app.swarm.core.Provider
+import app.swarm.core.PullAct
 import app.swarm.core.Repeat
 import app.swarm.core.Seat
 import app.swarm.core.SwarmController
@@ -610,6 +612,10 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "edit" -> here { if (!edit(message(state.value.open ?: throw ChatException("That chat is gone.")), need("text"), ours()) && state.value.alert == null) throw ChatException("That couldn't be sent. Wait for the reply to end.") }
             "retry" -> here { if (!retry(message(state.value.open ?: throw ChatException("That chat is gone.")), ours()) && state.value.alert == null) throw ChatException("That couldn't be sent. Wait for the reply to end.") }
             "undo" -> here { undo(need("chat"), need("message")) }
+            "pull" -> {
+                val what = PullAct.entries.firstOrNull { it.name == b.text("act") } ?: throw Stop(400, "That can't be done.")
+                swarm.panel(chat().id, PanelAsk.Pull(what, need("repository"), b.number("number")?.toInt() ?: throw Stop(400, "Something's missing: number.")))
+            }
             "version" -> here { showVersion(need("message")) }
             "halt" -> here { stop() }
             "carry" -> here { carryOn(need("id")) }
