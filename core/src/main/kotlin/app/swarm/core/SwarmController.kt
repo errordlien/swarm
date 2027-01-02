@@ -279,7 +279,7 @@ class SwarmController(
     }
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val browsing = Browsing(scope, Browsers())
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) })
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold) { busy -> mutable.update { it.copy(hosting = busy) } }
@@ -2699,7 +2699,10 @@ class SwarmController(
 
     /** Asks [server] again what tools it has. */
     suspend fun refreshTools(server: ToolServer) {
-        val tools = engine.open(server, keys[server.id] ?: signIn.access(server))
+        gotTools(server, engine.open(server, keys[server.id] ?: signIn.access(server)))
+    }
+
+    private fun gotTools(server: ToolServer, tools: List<ServerTool>) {
         mutable.update { s -> s.copy(settings = s.settings.copy(servers = s.settings.servers.map { if (it.id == server.id && it.url == server.url) it.copy(tools = tools) else it })) }
         saveSettings()
     }

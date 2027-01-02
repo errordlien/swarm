@@ -214,6 +214,32 @@ class RoomTest {
         assertTrue("4k tokens" in reply.notice!! && "Ollama" in reply.notice!!)
     }
 
+    @Test fun `says which services have no tools here, and asks those that can answer again`() = runBlocking {
+        pages["/api/ps"] = ps(32768)
+        val home = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val id = (parse(request.body!!.utf8()) as JsonObject).text("id")
+                    return MockResponse.Builder().setHeader("Content-Type", "application/json").body("""{"jsonrpc":"2.0","id":$id,"result":{"tools":[{"name":"lamp"}]}}""").build()
+                }
+            }
+            start()
+        }
+        // As they are once settings came from another device.
+        val swarm = open(turns = 0, size = 0, settings = { copy(deviceName = "GAME", servers = listOf(
+            ToolServer(name = "Microsoft 365", url = Microsoft365.URL, preset = "microsoft-graph"),
+            ToolServer(name = "Home", url = home.url("/mcp").toString()),
+            ToolServer(name = "Old", url = "https://example.com/mcp", on = false),
+        )) })
+        assertEquals("ok", swarm.ask("Any mail?").text)
+        val said = words(asked.last())
+        assertTrue(said, "GAME" in said && "Microsoft 365 (not signed in on this device), Old (turned off by the person)." in said)
+        assertTrue("GitHub" in said.substringAfter("Not set up: ") && "Microsoft 365 (Outlook" !in said)
+        assertTrue("Home_lamp" in asked.last()["tools"].toString())
+        assertEquals(listOf("lamp"), swarm.state.value.settings.servers[1].tools.map { it.name })
+        home.close()
+    }
+
     @Test fun `keeps going through a long job`() = runBlocking {
         pages["/api/ps"] = ps(8192)
         var rounds = 0

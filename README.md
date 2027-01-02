@@ -94,6 +94,10 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
   At work it can also read shared mailboxes: name each one in its settings.
+- **Sign-ins stay on the device you made them on.** A chat uses the services
+  connected on the device it runs on, so for "on GAME" in the model picker, sign
+  in on GAME too. The model is told which services have no tools there and why,
+  so it can say so.
 - **Passwords and keys** can stay in Proton Pass. See [Passwords](#passwords).
 - **Web pages** can be read. Swarm asks when an address could carry something out
   of the chat.
