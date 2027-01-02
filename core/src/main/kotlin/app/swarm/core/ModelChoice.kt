@@ -75,12 +75,16 @@ internal fun SwarmState.automatic(ref: ModelRef): ModelRef? {
         else cloud && offer.home == false && ref.model in offer.models
     }
     fun ready(device: String?): Boolean = when {
+        // It's the server that has to reach it, and only that knows if it can.
+        device != null && home != null -> true
         device != null -> reached[device] != false
         cloud -> places.getValue(null).providerId in withKey
         else -> nearby[places.getValue(null).providerId] != false
     }
     val place = when {
         places.isEmpty() -> return null
+        // That's where the work is done, so it needn't come back here for it.
+        cloud && home != null && home!!.id in places -> home!!.id
         null in places && ready(null) -> null
         ref.device != null && ref.device in places && ready(ref.device) -> ref.device
         else -> places.keys.filterNotNull().let { others -> others.firstOrNull { reached[it] == true } ?: others.firstOrNull(::ready) } ?: if (cloud && null in places) null else if (ref.device in places) ref.device else places.keys.first()
@@ -94,10 +98,10 @@ private fun SwarmState.only(ref: ModelRef, device: String?): ModelRef? {
     return group.on(device, ref.model)?.takeIf { same(it.providerId, was.providerId) || ref.model in group.offers.getValue(device).models }
 }
 
-/** [ref] on the device it's [tied] to, or where it's best run if it isn't, or null if it can't be. */
-fun SwarmState.usable(ref: ModelRef?, tied: String? = null): ModelRef? = when (tied) {
+/** [ref] on the device it's [tied] to, or where it's best run if it isn't, or null if it can't be. A server that does the work gets its models from anywhere, and then that's only about files. */
+fun SwarmState.usable(ref: ModelRef?, tied: String? = null): ModelRef? = when (tied.takeIf { !central }) {
     null -> ref?.let(::automatic)
-    else -> ref?.let { only(it, tied.takeIf { t -> t != HERE }) }
+    else -> ref?.let { only(it, tied!!.takeIf { t -> t != HERE }) }
 }
 
 /** What a chat runs on now. */
@@ -114,7 +118,10 @@ private fun SwarmState.elsewhere(ref: ModelRef): List<String>? = settings.provid
 fun SwarmState.obstacle(ref: ModelRef?, tied: String?): String? {
     if (ref == null) return null
     val model = usable(ref, tied)
+    val home = home
     return when {
+        home != null && reached[home.id] == false -> "${nameOf(home.id)} isn't answering, and it does the work. " + if (shutOut) "It's closed with a key from your Matrix account that this device doesn't have. Verify this device in Settings, under Account and sync." else "Check that it's on, and that this device is online. If it just restarted, it's back in a moment."
+        home != null && model != null && model.device != null -> null
         model == null && tied != null && tied != HERE && settings.devices.none { it.id == tied } -> "This chat only runs on ${nameOf(tied)}${if (settings.known.any { it.id == tied }) ", which isn't linked to this device now" else " to this one any more"}. Link it, or pick another place under Runs on."
         model == null && tied != null -> "${ref.model} isn't on ${nameOf(tied)}, the only place this chat runs. Pick another model, or another place under Runs on."
         model == null && !elsewhere(ref).isNullOrEmpty() -> "${ref.model} only runs on ${elsewhere(ref)!!.joinToString(" or ") { nameOf(it) }}, and Swarm hasn't heard from there yet. Open Swarm on it, or pick another model."

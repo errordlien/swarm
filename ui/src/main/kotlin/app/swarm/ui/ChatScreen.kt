@@ -145,6 +145,7 @@ import app.swarm.core.obstacle
 import app.swarm.core.refines
 import app.swarm.core.spot
 import app.swarm.core.thread
+import app.swarm.core.visible
 import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -316,7 +317,7 @@ private fun Starters(state: SwarmState, swarm: SwarmController, platform: Platfo
         if (state.searches) Starter(Icons.Outlined.TravelExplore, "Research a topic") { onChange { it.copy(research = true, review = false, skill = null) } }
         Starter(Icons.Outlined.Description, "Make a document") { onChange { it.copy(text = "Make a Word document about ") } }
         Starter(Icons.Outlined.RateReview, "Review code") { onChange { it.copy(research = false, review = true, skill = null) } }
-        if (platform.isDesktop && state.device == null) Starter(Icons.Outlined.FolderOpen, "Work in a folder") { scope.launch { platform.pickFolder()?.let { swarm.workIn(it, HERE) } } }
+        if (platform.isDesktop && (state.device == null || state.home != null)) Starter(Icons.Outlined.FolderOpen, "Work in a folder") { scope.launch { platform.pickFolder()?.let { swarm.workIn(it, HERE) } } }
     }
 }
 
@@ -498,7 +499,7 @@ private fun used(message: Message): String = when (val n = message.tokens) {
 
 /** The model that wrote it, and where if not here. */
 private fun writer(message: Message, state: SwarmState): String =
-    message.model?.model.orEmpty() + message.model?.device?.let { id -> state.settings.devices.firstOrNull { it.id == id }?.name }?.let { " on $it" }.orEmpty()
+    message.model?.model.orEmpty() + message.model?.device?.takeIf { it != state.home?.id }?.let { id -> state.settings.devices.firstOrNull { it.id == id }?.name }?.let { " on $it" }.orEmpty()
 
 @Composable
 private fun Thinking(text: String, now: Boolean) {
@@ -599,9 +600,9 @@ internal fun Composer(
         if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { it.copy(files = it.files - gone) } }
         state.open?.takeIf { it.isCoordinator && state.onTeam(it) }?.let { TeamStrip(it, state, swarm) }
         state.folder?.let { folder ->
-            Tag(Icons.Outlined.FolderOpen, "Working in $folder" + state.device?.let { " on ${it.name}" }.orEmpty(), "Stop working in this folder", !state.replying) { swarm.workIn(null) }
+            Tag(Icons.Outlined.FolderOpen, "Working in $folder" + state.folderDevice?.let { " on ${it.name}" }.orEmpty(), "Stop working in this folder", !state.replying) { swarm.workIn(null) }
         }
-        state.tied?.takeIf { state.folder == null }?.let { place ->
+        state.tied?.takeIf { state.folder == null && state.home == null }?.let { place ->
             Tag(Icons.Outlined.Computer, "Only runs on ${state.nameOf(place)}", "Let it run on any device", !state.replying) { swarm.runOn(null) }
         }
         val obstacle = state.obstacle?.takeIf { !state.replying }
@@ -644,9 +645,10 @@ internal fun Composer(
             },
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val device = state.device
+            // With a server that does the work, a folder can be on any device, and the model on another.
+            val device = state.device.takeIf { state.home == null }
             // From a phone, any computer's folders will do, and the chat then runs there.
-            val away = if (device != null) listOf(device) else if (platform.isDesktop) emptyList() else state.settings.devices.filter { it.folders.isNotEmpty() && it.offers.isNotEmpty() && (state.tied == null || state.tied == it.id) }
+            val away = if (device != null) listOf(device) else if (platform.isDesktop) emptyList() else state.settings.devices.filter { it.folders.isNotEmpty() && (it.offers.isNotEmpty() || state.home != null) && (state.home != null || state.tied == null || state.tied == it.id) }
             fun attach() {
                 scope.launch {
                     problem = null
@@ -692,7 +694,7 @@ internal fun Composer(
                     Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = ButtonRole.Button, onClickLabel = "Pick a model") { if (state.settings.providers.isEmpty() && state.settings.devices.isEmpty()) onSettings() else picking = true }.heightIn(min = 40.dp).padding(start = 12.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(state.picked?.model?.plus(state.device?.let { " on ${it.name}" }.orEmpty()) ?: "Pick a model", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(state.picked?.model?.plus(state.lender?.let { " on ${it.name}" }.orEmpty()) ?: "Pick a model", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -739,7 +741,11 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
     val devices = state.settings.devices.filter { it.offers.isNotEmpty() || it.id == tied }
     Popup("Pick a model", onClose, scrolls = false) {
         SearchBox(query, { query = it }, "Search models", Icons.Outlined.Search, Modifier.fillMaxWidth())
-        if (onTie != null && (devices.isNotEmpty() || tied != null)) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        state.home?.let { home ->
+            val problem = state.obstacle(picked, null)
+            Text(problem ?: "${visible(home.name)} does the work, with models from any of your devices.", Modifier.padding(start = 2.dp), style = small, color = if (problem != null) MaterialTheme.colorScheme.error else quiet)
+        }
+        if (onTie != null && state.home == null && (devices.isNotEmpty() || tied != null)) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Runs on", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.labelMedium, color = quiet)
             // One that's gone still shows, so it's clear what the chat is waiting for.
             val gone = tied?.takeIf { it != HERE && devices.none { d -> d.id == it } }
@@ -779,7 +785,7 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
                         Column(Modifier.weight(1f)) {
                             Text(if (listed) model else "Use \"$model\"", style = MaterialTheme.typography.titleSmall, color = if (asleep) quiet else MaterialTheme.colorScheme.onSurface)
                             if (ref == null) Text("Not on ${state.nameOf(tied ?: HERE)}", style = small, color = quiet)
-                            else if (place != null && place != tied) Text("Runs on ${state.nameOf(place)}" + if (asleep) ", which isn't answering" else "", style = small, color = quiet)
+                            else if (place != null && place != tied && place != state.home?.id) Text("Runs on ${state.nameOf(place)}" + if (asleep) ", which isn't answering" else "", style = small, color = quiet)
                         }
                         if (on) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                     }

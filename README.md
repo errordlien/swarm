@@ -94,10 +94,12 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
   At work it can also read shared mailboxes: name each one in its settings.
-- **Sign-ins stay on the device you made them on.** A chat uses the services
-  connected on the device it runs on, so for "on GAME" in the model picker, sign
-  in on GAME too. The model is told which services have no tools there and why,
-  so it can say so.
+- **Sign in once.** With [your server doing the work](#your-server-does-the-work),
+  a sign-in made in any app moves to the server and is deleted from the app, so
+  every chat can use it. Tool servers on one of your own devices stay there, and
+  the server borrows their tools while that device is on. Without such a server,
+  a sign-in stays on the device it was made on. Either way, the model is told
+  which services have no tools and why, so it can say so.
 - **Passwords and keys** can stay in Proton Pass. See [Passwords](#passwords).
 - **Web pages** can be read. Swarm asks when an address could carry something out
   of the chat.
@@ -501,6 +503,26 @@ from another AI in the same place. Copy the prompt it shows, send it to that
 assistant, paste its answer back and tick what to keep. It can also read the memories in Claude's data
 export. It doesn't bring over past chats.
 
+## Your server does the work
+
+With Swarm on [Honeycomb](https://github.com/errordlien/honeycomb), new enough and linked
+to your devices, every chat, thread and watch runs on the server. The apps show what
+happens there as it happens, on all your devices at once, and it carries on when they're
+closed.
+
+- Say something, stop it or answer its questions from any device.
+- The server gets what it needs from your devices while Swarm is open there: models
+  that run on them, folders you let the AI work in, commands, the tool servers on their
+  home network, and the browser on a PC. Folders, commands and the browser also need
+  "Can use this PC's folders and the AI's browser", under Devices, and ask first like always.
+- The first time, what an app is still writing is finished there. Its waiting threads and its
+  watches then move to the server.
+- If the server isn't answering, Swarm says so and doesn't quietly do the work itself.
+  Your chats can still be read. Hide or unlink the server, or stop sharing chats with it,
+  and each device does its own work again.
+
+Without such a server, the rest of this page applies as it is: chats run on your devices.
+
 ## Linking devices
 
 If you're [signed in with Matrix](#the-same-settings-everywhere), your devices link
@@ -565,8 +587,9 @@ This is optional.
   first", and uses that for a server if any of its tools isn't allowed.
 - Models at `localhost` are in the list with the devices that have them. The others
   never try that address themselves.
-- Tool servers at `localhost` and folders don't go there. You sign in
-  to tool servers on each device.
+- Tool servers at `localhost` and folders don't go there, and neither do sign-ins
+  to tool servers. Those are kept by [your server](#your-server-does-the-work), or
+  else by each device.
 - Signing out leaves the settings on the device.
 
 All Hive apps store settings [the same way](https://github.com/errordlien/Honeycomb/blob/main/docs/SETTINGS-SYNC.md).

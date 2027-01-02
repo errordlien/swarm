@@ -90,6 +90,7 @@ import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Project
 import app.swarm.core.ProjectGroup
 import app.swarm.core.Stage
+import app.swarm.core.SettingsLock
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
@@ -127,6 +128,8 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     // Which part of Settings is open. Null is the list of them, on a phone.
     var page by remember { mutableStateOf<SettingsPage?>(null) }
     var folded by remember { mutableStateOf(false) }
+    // They just signed in, or still have to.
+    var fresh by rememberSaveable { mutableStateOf(false) }
     fun openSettings(at: SettingsPage?) { page = at; screen = Screen.SETTINGS }
     fun openProject(id: String) { swarm.openProject(id); looking = id; screen = Screen.PROJECTS }
     // Whatever opened a chat, that's what to show.
@@ -160,6 +163,17 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
                 return@Below
             }
+            if (state.settings.hive == null) fresh = true
+            val lock = state.sync.lock
+            if (fresh && (state.settings.hive == null || lock == SettingsLock.LOCKED || (lock == SettingsLock.UNKNOWN && state.sync.problem == null))) {
+                if (state.settings.hive == null) Welcome(state, swarm, platform)
+                else if (lock == SettingsLock.LOCKED) Verify(state, swarm) { fresh = false }
+                else Connecting()
+                state.trust.check?.let { DeviceCheckDialog(it, state.trust.problem, swarm) }
+                SnackbarHost(messages, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
+                return@Below
+            }
+            fresh = false
             val shown = looking?.let(state::project)
             fun closeDrawer() { scope.launch { drawer.close() } }
             val sidebar: @Composable () -> Unit = {

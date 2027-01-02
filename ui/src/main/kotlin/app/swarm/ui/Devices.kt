@@ -65,6 +65,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
             else "This starts once this device is verified. See Account and sync.",
         ) { swarm.linkByItself(it) }
     }
+    if (state.shutOut) Text("Your server is closed with a key from your Matrix account that this device doesn't have. Verify this device under Account and sync, and it lets you in.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
     state.settings.devices.forEach { device ->
         Panel {
             Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -73,11 +74,17 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
                     Text(visible(device.name), style = MaterialTheme.typography.titleSmall)
                     val count = device.offers.sumOf { it.models.size }
                     val status = when (state.reached[device.id]) { true -> "Connected"; false -> "Not answering"; null -> "Looking for it" }
+                    if (device.id == state.home?.id) Text("Does the work for all your devices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     Text("$status, $count ${if (count == 1) "model" else "models"}", style = MaterialTheme.typography.bodySmall, color = quiet)
                 }
                 IconButton({ unlinking = device }) { if (device.id in listed) Icon(Icons.Outlined.VisibilityOff, "Hide ${device.name}") else Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }
             }
-            if (!state.sharesThroughServer(device)) {
+            if (device.home) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val on = state.settings.homeDevice?.id == device.id
+                SwitchRow("Does the work for this device", on, if (on) null else "Your chats, settings, keys and sign-ins move there. Only turn this on for your own server.") { swarm.useHome(device.id, it) }
+            }
+            if (!state.sharesThroughServer(device) || device.home) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SwitchRow("Same chats, projects and memory on both", device.chats) { swarm.syncChats(device.id, it) }
             }

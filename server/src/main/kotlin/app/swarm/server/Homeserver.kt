@@ -159,6 +159,30 @@ class Homeserver(private val config: Config) {
     suspend fun toDevice(device: String, type: String, id: String, messages: JsonObject): JsonObject =
         ask("PUT", at("sendToDevice", type, id).on(device), buildJsonObject { put("messages", messages) })
 
+    // People signing in to the page
+
+    private val entrance get() = (config.mas ?: config.synapse).newBuilder().encodedPath("/_matrix/client/v3")
+
+    private suspend fun enter(url: HttpUrl, body: JsonObject?, token: String? = null): JsonObject = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url).apply { if (body != null) post(body.toString().toRequestBody(JSON)); if (token != null) header("Authorization", "Bearer $token") }.build()
+        http.newCall(request).execute().use { response ->
+            val answer = parseObject(response.peekBody(64 * 1024).string())
+            if (!response.isSuccessful) throw RefusedException(answer?.text("errcode"), answer?.text("error")?.take(200) ?: "The homeserver answered ${response.code}.")
+            answer ?: JsonObject(emptyMap())
+        }
+    }
+
+    /** How people can sign in here: "m.login.password", "m.login.sso" and so on. */
+    suspend fun ways(): Set<String> = enter(entrance.addPathSegment("login").build(), null).list("flows").orEmpty().mapNotNullTo(HashSet()) { (it as? JsonObject)?.text("type") }
+
+    /** Who [login] is, which is all it's used for: the sign-in it gives is ended again right away. */
+    suspend fun who(login: JsonObject): String {
+        val answer = enter(entrance.addPathSegment("login").build(), JsonObject(login + ("initial_device_display_name" to JsonPrimitive("Swarm's page"))))
+        val token = answer.text("access_token")
+        if (token != null) try { enter(entrance.addPathSegment("logout").build(), JsonObject(emptyMap()), token) } catch (e: IOException) { log("Couldn't end a sign-in again: ${e.message}") }
+        return answer.text("user_id") ?: throw IOException("The homeserver didn't say who that is.")
+    }
+
     private companion object {
         val ENCRYPTION = buildJsonObject { put("algorithm", "m.megolm.v1.aes-sha2") }
         const val NO_CHATS = """{"room":{"rooms":[]},"presence":{"not_types":["*"]},"account_data":{"not_types":["*"]}}"""

@@ -37,7 +37,7 @@ class WatchJob : JobService() {
             try {
                 swarm.runDue()
                 // Swarm may have been started for this and be done before it said.
-                wanted = swarm.nextWatch.first()
+                wanted = swarm.wakeAt.first()
                 done = true
             } finally {
                 running--

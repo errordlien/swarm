@@ -404,7 +404,7 @@ const settingsView = () => [
   state.notes.length > 0 && h('.card', {}, h('h3', {}, 'What I remember'), state.notes.map(n => h('.row', {}, h('p.grow', {}, n.text), h('button.danger', { onclick: act('note/remove', { id: n.id }) }, 'Forget')))),
   h('.card', {}, h('h3', {}, 'What I may do without asking'), state.grants.length ? state.grants.map(g => h('.row', {}, h('p.grow', {}, g.title, h('br'), h('span.quiet', {}, [g.where, g.what].filter(Boolean).join(' · '))), h('button.danger', { onclick: act('grant/remove', { grant: g.grant }) }, 'Ask again'))) : h('p.quiet', {}, 'Nothing. When I ask to use a tool and you say always, it\'s listed here.')),
   lockCard(),
-  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} is end-to-end encrypted, so the Matrix server only has scrambled messages. I run on this server and have to open them, though. They, your keys and your tasks are encrypted on its disk, but while I'm running, whoever has full control of the server could get at them. The AI provider you pick sees what I send it.`)),
+  h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} is end-to-end encrypted, so the Matrix server only has scrambled messages. I run on this server and have to open them, though. They, your keys and your tasks are encrypted on its disk, but while I'm running and unlocked, whoever has full control of the server could get at them. The AI provider you pick sees what I send it.`)),
   h('.row', {}, h('button', { onclick: async () => { await send('leave').catch(() => {}); signedOut() } }, 'Sign out of this page')),
 ]
 
@@ -458,9 +458,9 @@ const codeBody = code => [
 function keepWithMe() {
   const code = newCode()
   ask({
-    title: 'Keep the key on your devices', yes: 'Lock it to my devices',
+    title: 'Lock it to this browser', yes: 'Lock it',
     body: [codeBody(code), field('What to call this browser', 'name', { value: browserName(), required: true, maxLength: 80 }),
-      h('p.quiet', {}, 'If you lose every device and this code, nobody can get back what your assistant keeps. Backups of the server from before now still open with the old key.')],
+      h('p.quiet', {}, 'If you lose every device and this code, nobody can get back what your assistant keeps. Backups of the server from before now still open with the old key. A phone or PC with Swarm can be added later, just by signing in there.')],
     async work(f) {
       mine.check()
       const secret = encode(random(32))
@@ -469,24 +469,14 @@ function keepWithMe() {
   })
 }
 
-const keepThere = () => ask({ title: 'Keep the key on the server?', yes: 'Keep it on the server', body: h('p', {}, 'Your assistant then starts by itself after a restart. Someone who has both the server\'s settings and its files, or a backup of both, could open what it keeps for you.'), work: async () => { await send('lock/server') } })
-
-const newRecovery = () => { const code = newCode(); ask({ title: 'New recovery code', yes: 'Use this one', body: [codeBody(code), h('p.quiet', {}, 'The old one stops working.')], work: async () => { await send('lock/code', { code }) } }) }
-
-const chooseView = () => [
-  h('h2', {}, 'Who keeps the key?'),
-  h('p', {}, 'What I keep for you, like our chats, your tasks and your AI keys, is encrypted on this server. Pick where the key to it is. You can change this later in Settings.'),
-  h('.card', {}, h('h3', {}, 'On your devices (recommended)'), h('p', {}, 'After the server restarts I\'m locked until you unlock me from one of your devices. My answers and your tasks wait until then. A stolen disk, a backup or the server\'s settings can\'t open anything of yours.'),
-    h('.row', {}, h('button.main', { onclick: keepWithMe }, 'Keep it on my devices'))),
-  h('.card', {}, h('h3', {}, 'On the server'), h('p', {}, 'I start by myself after a restart, so your tasks always run. Someone with both the server\'s settings and its files could open what I keep for you.'),
-    h('.row', {}, h('button', { onclick: keepThere }, 'Keep it on the server'))),
-  h('p.quiet', {}, 'Either way, while I\'m running and unlocked, someone with full control of the server could still get at it.'),
-]
+const newRecovery = () => { const code = newCode(); ask({ title: 'New recovery code', yes: 'Use this one', body: [codeBody(code), h('p.quiet', {}, 'An old one stops working.')], work: async () => { await send('lock/code', { code }) } }) }
 
 function lockedView() {
   if (state.changing) return [h('.empty', {}, h('h2', {}, 'One moment'), h('p', {}, 'Everything I keep for you is getting its new key.'))]
   const opener = mine.known
-  const others = state.openers.filter(o => o.id !== 'recovery').map(o => o.name)
+  const others = state.openers.filter(o => !['recovery', 'account', 'keeper'].includes(o.id)).map(o => o.name)
+  const apps = state.openers.some(o => o.id === 'account')
+  const written = state.openers.some(o => o.id === 'recovery')
   const problem = h('p.bad', { role: 'alert' })
   const go = async (event, id, secret, after) => {
     event.preventDefault()
@@ -503,22 +493,29 @@ function lockedView() {
     !opener && h('label.switch', {}, h('input', { type: 'checkbox', name: 'stay', checked: true }), 'Let this browser unlock it from now on'),
     h('.row', {}, h('button', { className: opener ? '' : 'main', type: 'submit' }, 'Unlock with the code')))
   return [h('.empty', {}, h('h2', {}, 'Your assistant is locked'),
-    h('p', {}, 'The server restarted, and the key to what I keep for you is only on your devices. Your tasks and my answers wait until you unlock me.'),
+    h('p', {}, 'The server restarted, and what I keep for you only opens with something of yours. Your tasks and my answers wait until then.'),
+    apps && h('p', {}, 'Open Swarm on your phone or PC. It unlocks me by itself.'),
     opener ? h('button.main', { onclick: event => go(event, opener.id, opener.secret) }, 'Unlock')
-      : h('p', {}, others.length ? `This browser can't do that. Open this page in one that can (${others.join(', ')}), or use your recovery code.` : 'Use your recovery code.')),
-  problem, opener ? h('details', {}, h('summary', {}, 'Use the recovery code instead'), code) : code]
+      : others.length > 0 && h('p', {}, `This browser can't do that. These can: ${others.join(', ')}.`)),
+  problem, written && (opener || apps ? h('details', {}, h('summary', {}, 'Use the recovery code instead'), code) : code)]
 }
 let tellLater = null
 
 function lockCard() {
-  if (state.keptHere) return h('.card', {}, h('h3', {}, 'Who keeps the key'), h('p.quiet', {}, 'The server does, so I start by myself after a restart. Someone with both its settings and its files could open what I keep for you.'), h('.row', {}, h('button', { onclick: keepWithMe }, 'Keep it on my devices instead')))
+  if (state.keptHere) return h('.card', {}, h('h3', {}, 'What opens this'), h('p', {}, 'Nothing of yours yet. Someone with a copy of this server\'s disk could open what I keep for you.'),
+    h('p.quiet', {}, 'Open Swarm on your phone or PC, signed in to this account, and it locks everything to your Matrix account by itself. Without the app, you can lock it to this browser.'),
+    h('.row', {}, h('button', { onclick: keepWithMe }, 'Lock it to this browser')))
   const here = mine.known
-  return h('.card', {}, h('h3', {}, 'Who keeps the key'), h('p.quiet', {}, 'Only your devices do. After the server restarts, one of these has to unlock me. A browser that isn\'t listed needs your recovery code.'),
-    state.openers.map(o => h('.row', {}, h('p.grow', {}, o.name, o.id === here?.id && ' (this one)', h('br'), h('span.quiet', {}, `Since ${new Date(o.added).toLocaleDateString()}`)),
+  const own = state.openers.filter(o => o.id !== 'keeper')
+  const note = { account: 'Your apps do it by themselves. Your Matrix recovery key gets you back in.' }
+  return h('.card', {}, h('h3', {}, 'What opens this'), h('p.quiet', {}, 'What I keep for you is encrypted with a key that isn\'t on the server\'s disk. These open it:'),
+    own.map(o => h('.row', {}, h('p.grow', {}, o.name, o.id === here?.id && ' (this one)', h('br'), h('span.quiet', {}, note[o.id] || `Since ${new Date(o.added).toLocaleDateString()}`)),
       o.id === 'recovery' ? h('button', { onclick: newRecovery }, 'Get a new one')
-        : h('button.danger', { onclick: confirm(`Remove ${o.name}?`, 'It can\'t unlock your assistant after the next restart.', 'Remove', 'lock/remove', { id: o.id }) }, 'Remove'))),
-    h('.row', {}, !here && h('button.main', { onclick: () => ask({ title: 'Let this browser unlock it', yes: 'Add', body: field('What to call it', 'name', { value: browserName(), required: true, maxLength: 80 }), work: async f => { await addThis(f.get('name')) } }) }, 'Add this browser'),
-      h('button', { onclick: keepThere }, 'Keep it on the server instead')))
+        : o.id !== 'account' && h('button.danger', { onclick: confirm(`Remove ${o.name}?`, 'It can\'t unlock your assistant after the next restart.', 'Remove', 'lock/remove', { id: o.id }) }, 'Remove'))),
+    state.canBeAlone && toggle('Open by itself after a restart', state.alone, on => send('lock/alone', { on })),
+    state.canBeAlone && h('p.quiet', {}, !state.alone ? 'After each restart I wait for one of the above.' : state.tpm ? 'Honeycomb holds the key in memory, and behind this machine\'s security chip (TPM) for when it was off. A disk in another machine stays closed. If the chip ever refuses, I wait for one of the above.' : 'Honeycomb holds the key in memory, so updates go by without you. This machine has no security chip (TPM) that Honeycomb can use, so after it was off I wait for one of the above.'),
+    h('.row', {}, !here && h('button', { onclick: () => ask({ title: 'Let this browser unlock it', yes: 'Add', body: field('What to call it', 'name', { value: browserName(), required: true, maxLength: 80 }), work: async f => { await addThis(f.get('name')) } }) }, 'Add this browser'),
+      !own.some(o => o.id === 'recovery') && h('button', { onclick: newRecovery }, 'Get a recovery code')))
 }
 
 // Drawing
@@ -531,7 +528,7 @@ let gate = null
 function show(name) {
   tab = name in TABS ? name : 'chat'
   history.replaceState(null, '', `#${tab}`)
-  if (state.locked || !state.chosen) return draw()
+  if (state.locked) return draw()
   const main = $('main')
   if (tab === 'chat') {
     const [parts, draw] = chatView()
@@ -553,7 +550,7 @@ function show(name) {
 function draw() {
   if (!state) return
   $('who').textContent = state.user
-  const [closed, view] = state.locked ? [`locked ${state.changing} ${JSON.stringify(state.openers)}`, lockedView] : !state.chosen ? ['choose', chooseView] : [null]
+  const [closed, view] = state.locked ? [`locked ${state.changing} ${JSON.stringify(state.openers)}`, lockedView] : [null]
   if (closed) {
     // Only when it's another one, or what's being typed would be gone.
     if (gate !== closed) $('main').replaceChildren(...view().flat(9).filter(Boolean))
@@ -580,13 +577,29 @@ function draw() {
 }
 
 let out = false
-function signedOut() {
+function signedOut(why) {
   out = true
   dialog.close()
   $('tabs').replaceChildren()
   $('notices').replaceChildren()
   $('who').textContent = ''
-  $('main').replaceChildren(h('.empty', {}, h('h2', {}, 'You need a link to get in'), h('p', {}, 'Send your assistant the word "settings" in your Matrix chat with it, and open the link it answers with. Or open Swarm from your account page in Honeycomb.')))
+  const problem = h('p.bad', { role: 'alert' }, why)
+  const ways = h('div', {}, h('p.quiet', {}, 'One moment.'))
+  $('main').replaceChildren(h('.empty', {}, h('h2', {}, 'Sign in to Swarm'), h('p', {}, 'Use your Matrix account on this server.'), problem, ways))
+  send('ways').then(way => ways.replaceChildren(...[
+    way.sso && h('.row.middle', {}, h('button.main', { onclick: () => { location.href = way.sso } }, 'Sign in with Matrix')),
+    way.password && h('form.card', {
+      async onsubmit(event) {
+        event.preventDefault()
+        problem.textContent = ''
+        event.submitter.disabled = true
+        const f = new FormData(this)
+        try { await send('signin', { user: f.get('user'), password: f.get('password') }); location.reload() } catch (e) { problem.textContent = e.message; event.target.querySelector('button').disabled = false }
+      },
+    }, field(`Name on ${way.server}`, 'user', { required: true, autocomplete: 'username', autocapitalize: 'none', spellcheck: false }), field('Password', 'password', { type: 'password', required: true, autocomplete: 'current-password' }),
+    h('.row', {}, h('button', { className: way.sso ? '' : 'main', type: 'submit' }, 'Sign in'))),
+    h('p.quiet', {}, 'Or write "settings" to your assistant in Matrix, and open the link it answers with.'),
+  ].filter(Boolean))).catch(e => { ways.replaceChildren(); problem.textContent = e.message })
 }
 
 async function follow() {
@@ -616,7 +629,7 @@ async function start() {
     history.replaceState(null, '', location.pathname)
     try { await send('enter', { ticket: at.slice(2) }) } catch (e) {
       const known = await fetch('api/state?since=').catch(() => null)
-      if (!known?.ok) { signedOut(); $('main').firstChild.prepend(h('p.bad', {}, e.message)); return }
+      if (!known?.ok) return signedOut(e.message)
     }
   } else if (at in TABS) tab = at
   follow()

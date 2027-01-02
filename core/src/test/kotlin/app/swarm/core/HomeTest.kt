@@ -1,0 +1,173 @@
+package app.swarm.core
+
+import computer.iroh.presetMinimal
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** Apps linked to a server that does the work: what's said in one is answered there, and seen in all. */
+class HomeTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val model = MockWebServer().apply { start() }
+    private val made = mutableListOf<Node>()
+
+    private inner class Node(val name: String, val leads: Boolean = false, val dir: File = folder.newFolder(name), val secrets: Secrets = Secrets()) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val swarm = SwarmController(ChatStore(dir), secrets, scope, asksRoom = false, computer = if (name != "pc") null else ({ computerTools(it) }), usualName = name, network = Network(::presetMinimal, relayed = false), places = FolderPlaces({ LocalFiles(File(it)) }, paths = true).takeIf { name == "pc" }, runsWatches = true, leads = leads)
+        init { made += this; runBlocking { until("loading") { it.loaded } } }
+        val now get() = swarm.state.value
+        suspend fun until(what: String = "", test: (SwarmState) -> Boolean): SwarmState = try { withTimeout(30_000) { swarm.state.first(test) } } catch (e: kotlinx.coroutines.TimeoutCancellationException) { throw AssertionError("$name: $what. Alert: ${now.alert}. Chats: ${now.chats.values}") }
+        suspend fun ended(id: String, text: String) = until("waiting for $text") { s -> s.chats[id]?.let { !it.busy && it.path().lastOrNull()?.text == text } == true }.chats.getValue(id)
+        suspend fun quit() { swarm.close(); scope.cancel(); made -= this }
+    }
+    private class Secrets : SecretStore {
+        @Volatile var text: String? = null
+        override fun read() = text
+        override fun write(text: String) { this.text = text }
+    }
+
+    @After fun stop() = runBlocking { made.toList().forEach { it.quit() }; model.close() }
+
+    private suspend fun link(server: Node, app: Node) {
+        server.swarm.invite()
+        assertTrue(app.swarm.offered(server.until { it.code != null }.code!!))
+        app.swarm.acceptInvitation()
+        app.swarm.useHome(app.until { it.settings.devices.any { d -> d.home } }.settings.devices.first { it.home }.id, true)
+        app.until("moving in") { it.home != null && it.settings.movedTo != null }
+        server.until { s -> s.settings.devices.any { it.name == app.name && it.lends } }
+    }
+
+    private suspend fun server(): Node = Node("server", leads = true).also {
+        model.enqueue(MockResponse(body = """{"data":[{"id":"m1"}]}"""))
+        it.swarm.saveProvider(Provider(id = "p", name = "Cloud", baseUrl = model.url("/v1").toString()), "key")
+        model.takeRequest()
+    }
+
+    private var heard = 0
+    private suspend fun writing() { withTimeout(20_000) { while (model.requestCount <= heard) kotlinx.coroutines.delay(20) }; heard = model.requestCount }
+
+    private fun sse(text: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+    private fun slow(text: String) = MockResponse.Builder().body(sse(text).body!!.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }).headersDelay(20, TimeUnit.SECONDS).build()
+    private fun call(name: String, arguments: String) = MockResponse(body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"$name\",\"arguments\":${kotlinx.serialization.json.JsonPrimitive(arguments)}}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+
+    @Test fun `what's said in one app is answered on the server and seen in the other`() = runBlocking {
+        val server = server()
+        val phone = Node("phone"); val pc = Node("pc")
+        link(server, phone); link(server, pc)
+        phone.swarm.goSolo(true)
+        phone.until { it.model != null || it.settings.devices.any { d -> d.offers.isNotEmpty() } }
+        phone.swarm.pickModel(phone.now.modelGroups.single().on(phone.now.home!!.id, "m1")!!)
+        model.enqueue(sse("Hi"))
+        assertTrue(phone.swarm.send("Hello", listOf(phone.swarm.attach("a.txt", "text/plain", "milk".toByteArray()))))
+        val id = phone.now.openId!!
+        phone.ended(id, "Hi"); server.ended(id, "Hi")
+        val seen = pc.ended(id, "Hi")
+        assertEquals(listOf("Hello", "Hi"), seen.path().map { it.text })
+        assertTrue("milk" in model.takeRequest().body!!.utf8())
+        // The next goes at the end, from wherever it's said.
+        pc.swarm.open(id)
+        model.enqueue(sse("Again"))
+        assertTrue(pc.swarm.send("More"))
+        assertEquals(4, phone.ended(id, "Again").path().size)
+        // Another version of a reply.
+        phone.swarm.open(id)
+        model.enqueue(sse("Otherwise"))
+        phone.swarm.retry(phone.now.open!!.path().last())
+        assertEquals(5, pc.ended(id, "Otherwise").messages.size)
+        assertEquals(4, pc.now.chats.getValue(id).path().size)
+    }
+
+    @Test fun `corrections, stopping and a closed app`() = runBlocking {
+        val server = server()
+        val dir = folder.newFolder("phone-files"); val secrets = Secrets()
+        var phone = Node("phone", dir = dir, secrets = secrets)
+        link(server, phone)
+        phone.swarm.goSolo(true)
+        phone.swarm.pickModel(phone.until { it.modelGroups.isNotEmpty() }.modelGroups.single().on(phone.now.home!!.id, "m1")!!)
+        heard = model.requestCount
+        model.enqueue(slow("never"))
+        phone.swarm.send("Go")
+        val id = phone.now.openId!!
+        writing()
+        model.enqueue(sse("Right"))
+        phone.swarm.send("No, this")
+        val path = phone.ended(id, "Right").path()
+        assertEquals(listOf("Go", "", "No, this", "Right"), path.map { it.text })
+        assertEquals(STOPPED, path[1].notice)
+        heard = model.requestCount
+        model.enqueue(slow("never"))
+        phone.swarm.send("Wait")
+        writing()
+        phone.swarm.stop()
+        phone.until("stopped") { it.chats[id]?.busy == false }
+        assertEquals(MessageState.STOPPED, server.until { it.chats[id]?.busy == false }.chats.getValue(id).path().last().state)
+        // The app closes while it's written, and sees it when it's back.
+        model.enqueue(MockResponse.Builder().body("data: {\"choices\":[{\"delta\":{\"content\":\"Later\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").headersDelay(3, TimeUnit.SECONDS).build())
+        phone.swarm.send("Once more")
+        writing()
+        phone.quit()
+        server.ended(id, "Later")
+        phone = Node("phone", dir = dir, secrets = secrets)
+        assertEquals(8, phone.ended(id, "Later").path().size)
+    }
+
+    @Test fun `files on a PC, asked about on the phone`() = runBlocking {
+        val server = server()
+        val phone = Node("phone"); val pc = Node("pc")
+        link(server, phone); link(server, pc)
+        val work = folder.newFolder("work")
+        pc.swarm.goSolo(true)
+        pc.swarm.pickModel(pc.until { it.modelGroups.isNotEmpty() }.modelGroups.first().on(pc.now.home!!.id, "m1")!!)
+        pc.swarm.workIn(work.path, HERE)
+        assertEquals(work.path, pc.now.folder)
+        model.enqueue(call("run_command", "{\"folder\":\"work\",\"command\":\"echo ham > out.txt\"}"))
+        model.enqueue(sse("done"))
+        pc.swarm.send("Go")
+        val id = pc.now.openId!!
+        val asked = phone.until("asking") { s -> s.chats[id]?.path()?.lastOrNull()?.steps?.firstOrNull()?.calls?.firstOrNull()?.asking == true }.chats.getValue(id).path().last()
+        phone.swarm.answer(asked, 0, 0, Answer.ONCE)
+        pc.ended(id, "done")
+        // PowerShell writes it in UTF-16.
+        assertEquals("ham", File(work, "out.txt").readText().filter(Char::isLetter))
+        assertEquals(work.path, pc.now.run { swarmFolder(id) })
+    }
+
+    private fun SwarmState.swarmFolder(id: String) = copy(openId = id).folder
+
+    @Test fun `a server that can't be reached is said so, and watches move to it`() = runBlocking {
+        val server = server()
+        val phone = Node("phone")
+        phone.swarm.saveWatch(MAIN_CHANNEL.id, Watch(newId(), "Look", "Look at it", Plan("2099-01-01T09:00"), "UTC", ""))
+        link(server, phone)
+        val me = phone.now.home!!.id
+        server.until("the watch") { s -> s.channels.first().watching.singleOrNull()?.on == me }
+        phone.swarm.goSolo(true)
+        phone.swarm.pickModel(phone.now.modelGroups.single().on(me, "m1")!!)
+        server.quit()
+        assertTrue(phone.swarm.send("Go"))
+        val last = phone.until("failing") { it.open?.busy == false }.open!!.path().last()
+        assertEquals(MessageState.FAILED, last.state)
+        assertTrue(last.notice!!, "Can't reach server" in last.notice!!)
+        assertNotNull(phone.now.obstacle)
+        // Without it, the phone is on its own again.
+        phone.swarm.unlink(me)
+        phone.until { it.homeId == null }
+        assertNull(phone.now.home)
+    }
+}

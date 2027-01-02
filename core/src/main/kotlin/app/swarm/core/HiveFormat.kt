@@ -32,7 +32,7 @@ internal fun bytes64(text: String): ByteArray? = runCatching { Base64.getDecoder
 internal fun text64(bytes: ByteArray): String = Base64.getEncoder().withoutPadding().encodeToString(bytes)
 internal fun randomBytes(size: Int) = ByteArray(size).also(SecureRandom()::nextBytes)
 internal fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
-private fun hmac(key: ByteArray, data: ByteArray) = Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(data) }
+internal fun hmac(key: ByteArray, data: ByteArray) = Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(data) }
 
 /** The same text for the same JSON, whatever order it came in. */
 private fun canonical(json: JsonElement): String = when (json) {

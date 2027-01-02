@@ -32,6 +32,9 @@ p { margin: 0; }
 .card { background: var(--card); border-radius: 14px; padding: 1rem; display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
 .row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .row > .grow { flex: 1; min-width: 8rem; }
+.middle { justify-content: center; }
+.empty > div { align-self: stretch; }
+form.card { display: flex; flex-direction: column; gap: .9rem; text-align: left; color: var(--text); }
 .notice { background: var(--soft); color: var(--on-soft); border-radius: 14px; padding: .8rem 1rem; display: flex; gap: .8rem; align-items: center; margin-bottom: 1rem; }
 .notice p { flex: 1; overflow-wrap: anywhere; }
 button, .button { font: inherit; font-weight: 550; border: 0; border-radius: 999px; padding: .55rem 1.1rem; background: var(--raised); color: var(--text); cursor: pointer; text-decoration: none; display: inline-block; }

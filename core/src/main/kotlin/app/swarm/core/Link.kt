@@ -76,6 +76,8 @@ data class Device(
     val folderAccess: Boolean = true,
     /** Its Swarm is new enough to lend its models and tools to one that does the work: see [Lender]. */
     val lends: Boolean = false,
+    /** It does all the work of the chats it shares, as a server does, and this one only shows them. See [Home]. */
+    val home: Boolean = false,
 )
 
 /** One of the person's devices as their Matrix account lists it, encrypted. Whoever is on the list gets linked. */
@@ -121,6 +123,20 @@ internal sealed interface Ask {
     @Serializable data class Look(val place: FarPlace, val tool: String, val arguments: JsonObject, val outside: Boolean, val alone: Boolean) : Ask
     /** Use it. The person has been asked, if they had to be. */
     @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject) : Ask
+    /**
+     * The person said something, and the server is to answer it. [chat] is how it looks here, with what they [said]
+     * and the blank [reply], and the rest of its messages only after a [Told.Behind]. [next]: it goes at the end of
+     * the chat, rather than being another version of something in it.
+     */
+    @Serializable data class Work(val chat: Conversation, val said: List<String>, val reply: String, val next: Boolean, val project: Project? = null) : Ask
+    /** What else the person can do to chats that a server works on. */
+    @Serializable data class Do(val act: Act, val id: String) : Ask
+    /** Has the server use the person's settings, and answers with a [Told.Settings]. Only ever sent to one they let do the work. */
+    @Serializable data class Settings(val settings: HandedSettings) : Ask
+    /** Sign-ins to services move to the server, as two that share one would undo each other's. [fresh]: the person just made them. Answered with a [Told.Taken]. */
+    @Serializable data class SignIns(val tokens: Map<String, Tokens>, val fresh: Boolean) : Ask
+    /** Say how the chats are now, and keep saying it. [prints] are of those that are here already. [mail] and [awaited] are left from when this device did the work. */
+    @Serializable data class Live(val prints: Map<String, String>, val mail: List<Mail> = emptyList(), val awaited: Map<String, String> = emptyMap()) : Ask
     /** Whether an [Code] would get anywhere now. */
     @Serializable data object Ready : Ask
     /** Something with the files in a linked folder. A [size] means that much content comes next. [passOn]: ask the device that holds it, if this one doesn't. */
@@ -130,12 +146,16 @@ internal sealed interface Ask {
     ) : Ask
 }
 
+/** [HALT] and [CARRY_ON] take a chat, [THREAD] a thread, [TEAM] a project, and [REFRESH] a tool server. */
+@Serializable
+internal enum class Act { HALT, THREAD, TEAM, CARRY_ON, REFRESH }
+
 @Serializable
 internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false, val lends: Boolean = false) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false, val lends: Boolean = false, val home: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */
@@ -159,6 +179,22 @@ internal sealed interface Told {
     @Serializable data class Look(val look: FarLook) : Told
     /** What came of an [Ask.Use]. Its [files] come next, one frame each. */
     @Serializable data class Used(val text: String, val failed: Boolean, val files: List<FarFile> = emptyList()) : Told
+    /** It doesn't have the message that this goes after, so it needs the whole chat. */
+    @Serializable data object Behind : Told
+    /** A chat as it is now, with the messages that are new or different since the last time, or all of them the first time. */
+    @Serializable data class Chat(val chat: Conversation) : Told
+    /** More of a reply. */
+    @Serializable data class Grew(val chatId: String, val messageId: String, val text: String, val reasoning: String) : Told
+    /** Watches' own chats that aren't there any more. Other chats go by [Buried]. */
+    @Serializable data class Gone(val chats: List<String>) : Told
+    /** What's waiting for threads and coordinators. */
+    @Serializable data class Waiting(val mail: List<Mail>, val awaited: Map<String, String>) : Told
+    @Serializable data class Settings(val sections: Map<String, JsonObject>) : Told
+    @Serializable data class Taken(val ids: List<String>) : Told
+    /** The tools of each tool server that the server can use, and which it's signed in to. */
+    @Serializable data class Services(val tools: Map<String, List<ServerTool>>, val signedIn: Set<String>) : Told
+    /** That's everything there was. From here on, it's news. */
+    @Serializable data object Caught : Told
     @Serializable data object Ok : Told
     /** Asking again won't help. */
     @Serializable data class No(val reason: String) : Told

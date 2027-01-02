@@ -139,8 +139,10 @@ class ScreensTest {
         override fun write(text: String) = Unit
     }
 
-    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, before: (SwarmController) -> Unit = {}, on: DesktopPlatform = DesktopPlatform(), content: (@Composable () -> Unit)? = null) {
+    private fun draw(name: String, width: Int, height: Int, dark: Boolean, open: String?, settings: Boolean = false, page: SettingsPage? = null, signedIn: Boolean = true, before: (SwarmController) -> Unit = {}, on: DesktopPlatform = DesktopPlatform(), content: (@Composable () -> Unit)? = null) {
         val scope = CoroutineScope(Dispatchers.Default)
+        // With content of its own, a test may have a controller that saves there too.
+        if (signedIn && content == null) ChatStore(folder.root).run { loadSettings().let { if (it.hive == null) saveSettings(it.copy(hive = HiveCopy("@ada:example.org", sealed = true))) } }
         val swarm = SwarmController(ChatStore(folder.root), noKeys, scope, pcBrowser = PcBrowser(File(folder.root, "browser"), File("msedge.exe")), browses = true)
         runBlocking { swarm.state.first { it.loaded } }
         swarm.open(open)
@@ -170,6 +172,14 @@ class ScreensTest {
                 }
             }
         }
+    }
+
+    @Test fun `draws signing in first`() {
+        draw("sign-in-wide", 1180, 800, dark = false, open = null, signedIn = false)
+        draw("sign-in-phone", 412, 860, dark = true, open = null, signedIn = false)
+        val state = SwarmState(loaded = true, settings = Settings(hive = HiveCopy("@ada:example.org")), trust = app.swarm.core.DeviceTrustStatus(available = true))
+        var asked: SwarmController? = null
+        draw("verify-phone", 412, 860, dark = false, open = null, before = { asked = it }) { app.swarm.ui.Verify(state, asked!!) {} }
     }
 
     @Test fun `draws an update`() {

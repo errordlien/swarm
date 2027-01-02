@@ -30,6 +30,8 @@ class Config(
     val homeNetwork: Boolean,
     val zone: ZoneId,
 ) {
+    /** Where Honeycomb holds on to what opens people's assistants. Its reverse proxy doesn't let anyone else get there. */
+    val keeper: HttpUrl? get() = honeycomb?.newBuilder()?.encodedPath("/api/swarm/keys")?.build()
     val botId get() = "@$bot:$serverName"
     /** The page's address, ending in a slash. */
     val page: String get() = publicUrl.newBuilder().encodedPath("$PATH/").build().toString()

@@ -50,6 +50,8 @@ said = []  # what the model was asked
 script = []  # what it answers, in order; otherwise it repeats what it heard
 mail = []
 gateway = None
+# What Honeycomb holds to open people's assistants after a restart, or None for one that can't do that.
+held = None
 
 
 class Fakes(http.server.BaseHTTPRequestHandler):
@@ -71,6 +73,9 @@ class Fakes(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
+        if url.path == '/api/swarm/keys' and held is not None:
+            assert self.headers['Authorization'] == f"Bearer {TOKENS['ADMIN']}"
+            return self.out(200, json.dumps(held))
         if url.path == '/v1/models':
             return self.out(200, json.dumps({'data': [{'id': 'tiny'}, {'id': 'large'}]}))
         if url.path == '/cas/login':
@@ -79,6 +84,12 @@ class Fakes(http.server.BaseHTTPRequestHandler):
         if url.path == '/cas/proxyValidate':
             return self.out(200, '<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas"><cas:authenticationSuccess><cas:user>errol</cas:user></cas:authenticationSuccess></cas:serviceResponse>', 'text/xml')
         self.out(404, '{}')
+
+    def do_PUT(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert self.path == '/api/swarm/keys' and self.headers['Authorization'] == f"Bearer {TOKENS['ADMIN']}"
+        held['keys'] = body['keys']
+        self.out(200, '{}')
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or '{}')
@@ -230,7 +241,7 @@ BOT = '@swarm:hive.test'
 
 
 def start_swarm(image=IMAGE):
-    env = {'SWARM_SERVER_NAME': 'hive.test', 'SWARM_PUBLIC_URL': URL, 'SWARM_SYNAPSE_URL': 'http://synapse:8008', 'SWARM_HOME_NETWORK': '1', 'TZ': 'Australia/Brisbane',
+    env = {'SWARM_SERVER_NAME': 'hive.test', 'SWARM_PUBLIC_URL': URL, 'SWARM_SYNAPSE_URL': 'http://synapse:8008', 'SWARM_HOME_NETWORK': '1', 'SWARM_HONEYCOMB_URL': f'http://{gateway}:{FAKES}', 'SWARM_PATIENCE': '1000', 'TZ': 'Australia/Brisbane',
            **{f'SWARM_{k}_TOKEN' if k != 'KEY' else 'SWARM_KEY': v for k, v in TOKENS.items()}}
     docker('run', '-d', '--name', 'swarmtest-swarm', '--network', 'swarmtest', '--network-alias', 'swarm', '-p', '127.0.0.1::8095', '-v', 'swarmtest-data:/data', '--memory', '700m',
            '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'SETUID', '--cap-add', 'SETGID', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges',
@@ -288,7 +299,7 @@ def main():
     docker('run', '--rm', '-v', 'swarmtest-synapse:/data', '-e', 'SYNAPSE_SERVER_NAME=hive.test', '-e', 'SYNAPSE_REPORT_STATS=no', SYNAPSE, 'generate')
     extra = {'app_service_config_files': ['/data/swarm.yaml'], 'public_baseurl': URL + '/', 'cas_config': {'enabled': True, 'server_url': f'http://{gateway}:{FAKES}/cas', 'service_url': URL},
              'registration_shared_secret': 'shared', 'rc_login': {k: {'per_second': 99, 'burst_count': 99} for k in ('address', 'account', 'failed_attempts')}, 'rc_message': {'per_second': 99, 'burst_count': 99},
-             'suppress_key_server_warning': True,
+             'suppress_key_server_warning': True, 'sso': {'client_whitelist': [URL + '/']},
              'listeners': [{'port': 8008, 'type': 'http', 'tls': False, 'x_forwarded': True, 'bind_addresses': ['0.0.0.0'], 'resources': [{'names': ['client'], 'compress': False}]}], 'trusted_key_servers': [], 'ip_range_whitelist': [f'{gateway}/32']}
     put = "import json,sys; d=json.load(sys.stdin); json.dump(d['r'],open('/data/swarm.yaml','w')); f=open('/data/homeserver.yaml'); t=f.read(); import yaml; c=yaml.safe_load(t); c.update(d['e']); yaml.safe_dump(c,open('/data/homeserver.yaml','w'))"
     subprocess.run(['docker', 'run', '--rm', '-i', '-v', 'swarmtest-synapse:/data', '--entrypoint', 'python', SYNAPSE, '-c', put], input=json.dumps({'r': registration('swarm-service'), 'e': extra}), text=True, check=True)
@@ -458,6 +469,32 @@ def main():
     sam('POST', f'join/{invited}', {})
     sam.hear("I'm Swarm")
 
+    step('Signing in with Matrix')
+    had = len(errol('GET', 'devices')['devices'])
+    browser = Http()
+    _, ways = browser('POST', PAGE + 'api/ways', {})
+    assert ways['password'] and ways['server'] == 'hive.test', ways
+    assert browser('POST', PAGE + 'api/signin', {'user': 'sam', 'password': 'wrong'})[0] == 403
+    assert browser('GET', PAGE + 'api/state?since=')[0] == 401
+    assert browser('POST', PAGE + 'api/signin', {'user': 'sam', 'password': 'pass-word'}, {'Origin': 'https://evil.example'})[0] == 403
+    assert browser('POST', PAGE + 'api/signin', {'user': 'sam', 'password': 'pass-word'})[0] == 200
+    assert browser('GET', PAGE + 'api/state?since=')[1]['user'] == sam.id
+    # On the homeserver's own page, which comes back with a token that works once.
+    browser = Http()
+    at = browser('POST', PAGE + 'api/ways', {})[1]['sso']
+    while '/entered?' not in at:
+        status, answer = browser('GET', at)
+        assert status in (302, 303), (at, status, answer)
+        at = urllib.parse.urljoin(at, browser.last.headers['Location'])
+    # Somebody else's browser didn't ask for that.
+    assert Http()('GET', at)[0] == 403
+    assert browser('GET', at)[0] == 303, at
+    assert browser('GET', PAGE + 'api/state?since=')[1]['user'] == errol.id
+    assert browser('GET', at)[0] == 403
+    assert browser('POST', PAGE + 'api/leave', {})[0] == 200
+    # It doesn't leave a sign-in behind in the account.
+    assert len(errol('GET', 'devices')['devices']) == had
+
     step('Rooms it stays out of')
     group = errol('POST', 'createRoom', {'invite': [BOT, sam.id]})['room_id']
     errol.hear('between the two of us')
@@ -508,14 +545,14 @@ def main():
     assert found == '10095', found
 
     step('With the key only on their devices')
-    assert not state()['chosen'] and state()['keptHere']
+    assert state()['keptHere'] and not state()['canBeAlone']
     phone = {'secret': secrets.token_urlsafe(32), 'name': 'Phone'}
     code = secrets.token_hex(16).upper()
     do('lock/mine', {'name': 'Phone', 'secret': 'short', 'code': code}, ok=False)
     phone['id'] = do('lock/mine', {**phone, 'code': code})['id']
     assert anyone('POST', PAGE + 'api/lock/open', {'id': phone['id'], 'secret': phone['secret']})[0] == 401
     after = state()
-    assert after['chosen'] and not after['keptHere'] and [o['name'] for o in after['openers']] == ['Phone', 'Recovery code'], after['openers']
+    assert not after['keptHere'] and [o['name'] for o in after['openers']] == ['Phone', 'Recovery code'], after['openers']
     assert after['tasks'][0]['title'] == 'Morning brief' and after['providers'][0]['key'] and after['grants'] and after['chat']['messages'], after
     assert phone['secret'] not in json.dumps(after)
     errol.say(room, 'Still there?')
@@ -524,7 +561,7 @@ def main():
     found = inside_data(f'grep -rslE "{phone["secret"]}|{code}|Still there" /data; ls /data/people | grep "[.]"; true')
     assert not found, found
     restart()
-    errol.hear("I've restarted, so I'm locked", 60)
+    errol.hear("I've restarted and am still locked", 60)
     after = state()
     assert after['locked'] and set(after) == {'locked', 'changing', 'user', 'bot', 'openers', 'version'}, after
     assert page('POST', PAGE + 'api/chat', {'text': 'x'})[0] == 423 and page('GET', PAGE + 'api/file?id=' + made[0]['id'])[0] == 423
@@ -548,14 +585,31 @@ def main():
     sam.hear('I need a model')
     restart()
     do('lock/open', {'id': 'recovery', 'secret': code})
-    do('lock/server')
+    # With a Honeycomb that holds on to what opens it, nobody has to do anything.
+    global held
+    held = {'ready': True, 'tpm': True, 'run': 'one', 'keys': {}}
+    until('Honeycomb to have it', lambda: held['keys'] and state()['tpm'], 30)
+    assert 'keeper' in [o['id'] for o in state()['openers']]
+    key = next(iter(held['keys'].values()))
+    assert not inside_data(f'grep -rsl "{key}" /data; true')
     restart()
-    assert state()['keptHere'] and state()['tasks'][0]['title'] == 'Morning brief'
+    until('it to open by itself', lambda: not state().get('locked'))
+    assert state()['tasks'][0]['title'] == 'Morning brief'
     errol.say(room, 'By yourself again')
     errol.hear('You said: By yourself again', 60)
+    # Honeycomb starts again too, and its TPM is no use.
+    held = {'ready': True, 'tpm': False, 'run': 'two', 'keys': {}}
+    until('Honeycomb to have it again', lambda: held['keys'] == {k: key for k in held['keys']} and held['keys'])
+    do('lock/alone', {'on': False})
+    until('Honeycomb to let go of it', lambda: not held['keys'])
+    ask = lambda **more: anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/link", {'user': errol.id, **more}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})
+    assert ask() == (200, {'locked': False, 'changing': False, 'theirs': True}), ask()
+    restart()
+    until('it to stay locked', lambda: state().get('locked'))
+    assert ask(open='ab' * 32)[1]['locked']
+    do('lock/open', {'id': 'recovery', 'secret': code})
 
     if KEEP:
-        # Sam hasn't picked who keeps the key.
         for user in (errol.id, sam.id):
             _, answer = anyone('POST', f"http://127.0.0.1:{ports['swarm']}/internal/ticket", {'user': user}, {'Authorization': f"Bearer {TOKENS['ADMIN']}"})
             print(user, answer['url'], flush=True)

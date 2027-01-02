@@ -66,7 +66,7 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
             if (problem != null) Text("Not syncing right now. $problem", style = body, color = MaterialTheme.colorScheme.error)
             when (state.sync.lock) {
                 SettingsLock.UNKNOWN -> if (problem == null) Text("Connecting…", style = body, color = quiet)
-                SettingsLock.OPEN -> Text("Providers with their keys, tool servers and instructions are encrypted before they leave this device, so your homeserver can't read them. Tool servers at localhost and your folders stay here, and you sign in to each tool server on each device.", style = body, color = quiet)
+                SettingsLock.OPEN -> Text("Providers with their keys, tool servers and instructions are encrypted before they leave this device, so your homeserver can't read them. Tool servers at localhost and your folders stay here. Your server keeps the sign-ins to the others, if it does the work.", style = body, color = quiet)
                 SettingsLock.LOCKED -> {
                     if (state.trust.verified) Text("This device is verified. It's waiting for another device to share the key to your settings. If they were saved before Swarm could verify devices, enter your recovery key once.", style = body)
                     else if (state.trust.available) Text("Verify this device to sync providers, tool servers, instructions and chats. Compare emoji with Nectar, Element or another Swarm you're signed in to, or use your recovery key.", style = body)
@@ -111,15 +111,15 @@ fun AccountSection(state: SwarmState, swarm: SwarmController, platform: Platform
     if (unlocking) UnlockDialog(swarm) { unlocking = false }
     if (leaving) AlertDialog(
         onDismissRequest = { leaving = false },
-        title = { Text("Stop syncing settings here?") },
-        text = { Text("Your settings stay on this device as they are, and in your account for your other devices.") },
+        title = { Text("Sign out of Swarm?") },
+        text = { Text("Swarm needs an account, so you'd have to sign in again to use it here. What's on this device stays on it, and nothing changes for your server and other devices.") },
         confirmButton = { TextButton({ swarm.signOutOfMatrix(); leaving = false }) { Text("Sign out") } },
         dismissButton = { TextButton({ leaving = false }) { Text("Cancel") } },
     )
 }
 
 @Composable
-private fun SignInDialog(swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
+internal fun SignInDialog(swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var address by remember { mutableStateOf("") }
     var server by remember { mutableStateOf<Homeserver?>(null) }
@@ -191,7 +191,7 @@ private fun SignInDialog(swarm: SwarmController, platform: Platform, onClose: ()
 }
 
 @Composable
-private fun UnlockDialog(swarm: SwarmController, onClose: () -> Unit) {
+internal fun UnlockDialog(swarm: SwarmController, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var key by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }

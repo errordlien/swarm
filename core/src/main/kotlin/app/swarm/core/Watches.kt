@@ -56,10 +56,10 @@ internal class Watches(
     }
 
     /** When the next one here is due, or null if there's nothing to wait for. */
-    fun next(s: SwarmState): Long? = if (me.isEmpty()) null else s.all.flatMap { it.watching }.filter { it.on == me && !it.running }.mapNotNull { it.next(now(), s.settings.quietHours) }.minOrNull()
+    fun next(s: SwarmState): Long? = if (me.isEmpty() || s.home != null) null else s.all.flatMap { it.watching }.filter { it.on == me && !it.running }.mapNotNull { it.next(now(), s.settings.quietHours) }.minOrNull()
 
     /** Collects what was going when Swarm last closed. */
-    fun recover() = mine().filter { (_, watch) -> watch.running }.forEach { (_, watch) ->
+    fun recover() = (if (state.value.home != null) emptyList() else mine()).filter { (_, watch) -> watch.running }.forEach { (_, watch) ->
         val reply = state.value.chats[watch.chatId]?.messages?.lastOrNull { it.role == Role.ASSISTANT && it.createdAt >= watch.last!!.at }
         launch(watch.id) { finish(watch.id, reply?.id, watch.last?.text.orEmpty(), counted = false) }
     }
@@ -74,7 +74,8 @@ internal class Watches(
     /** Starts what's due. */
     @Synchronized
     fun tick() {
-        if (!state.value.loaded || me.isEmpty()) return
+        // With a server that does the work, that has them all.
+        if (!state.value.loaded || me.isEmpty() || state.value.home != null) return
         val at = now()
         val s = state.value
         // Taken out, here or on another device, or given to another one.
