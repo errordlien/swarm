@@ -477,8 +477,9 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 val text = need("text")
                 if (text.length > MAX_NOTE) throw ChatException("That's too long. Keep it under $MAX_NOTE characters.")
                 val now = swarm.state.value.notes
-                if (now.size >= MAX_NOTES && now.none { it.id == b.text("id") }) throw ChatException("Memory is full. Delete something first.")
-                swarm.saveNote(text, b.text("id"), b.flag("core"))
+                if (now.size >= MAX_NOTES && now.none { it.id == b.text("id") || it.text == text }) throw ChatException("Memory is full. Delete something first.")
+                // Saying one again can still be to have it used in every chat.
+                swarm.saveNote(text, b.text("id") ?: now.firstOrNull { it.text == text }?.id, b.flag("core"))
             }
             "memories/add" -> {
                 val all = texts("texts")

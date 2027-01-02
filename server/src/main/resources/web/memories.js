@@ -83,7 +83,7 @@ function memoriesPage() {
     // Only what can be seen is changed or deleted, never something a search has hidden since.
     const chosen = picked && some.filter(n => picked.has(n.id))
     if (!picked) {
-      return h('.row', {}, h('button', { onclick: () => change() }, 'Add'), h('button', { onclick: () => importMemories(now) }, 'Import'),
+      return h('.row', {}, h('button', { onclick: () => change() }, 'Add'), h('button', { disabled: had === null, onclick: () => importMemories(now) }, 'Import'),
         some.length > 0 && h('button.text', { onclick: () => { picked = new Set(); list() } }, 'Select'),
         now.all.length > 0 && h('select.short', { 'aria-label': 'Order', onchange() { order = this.value; list() } }, Object.entries(ORDERS).map(([value, name]) => h('option', { value, selected: value === order }, name))))
     }

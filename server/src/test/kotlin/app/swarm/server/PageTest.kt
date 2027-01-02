@@ -67,6 +67,10 @@ class PageTest {
         assertEquals(setOf("Lives in Brisbane", "Likes coffee"), memories().map { it.text("text") }.toSet())
         assertEquals(400, page("memory", """{"text":"${"a".repeat(501)}"}""").first)
 
+        // Said again, it's the same one, and may be for every chat now.
+        done("memory", """{"text":"Lives in Brisbane","core":false}""")
+        assertEquals(listOf(false), memories().filter { it.text("text") == "Lives in Brisbane" }.map { it.flag("core") })
+
         // Only what's new, with what may be secret first.
         val found = page("memories/find", "- Likes coffee\n- Has a boat\n- My password is x", "application/octet-stream").second.list("found")!!.map { it as JsonObject }
         assertEquals(listOf("My password is x" to true, "Has a boat" to false), found.map { it.text("text") to it.flag("twice") })
