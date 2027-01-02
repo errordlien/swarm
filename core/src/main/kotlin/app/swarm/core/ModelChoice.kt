@@ -120,7 +120,7 @@ fun SwarmState.obstacle(ref: ModelRef?, tied: String?): String? {
     val model = usable(ref, tied)
     val home = home
     return when {
-        home != null && reached[home.id] == false -> "${nameOf(home.id)} isn't answering, and it does the work. Check that it's on, and that this device is online."
+        home != null && reached[home.id] == false -> "${nameOf(home.id)} isn't answering, and it does the work. " + if (shutOut) "It's closed with a key from your Matrix account that this device doesn't have. Verify this device in Settings, under Account and sync." else "Check that it's on, and that this device is online. If it just restarted, it's back in a moment."
         home != null && model != null && model.device != null -> null
         model == null && tied != null && tied != HERE && settings.devices.none { it.id == tied } -> "This chat only runs on ${nameOf(tied)}${if (settings.known.any { it.id == tied }) ", which isn't linked to this device now" else " to this one any more"}. Link it, or pick another place under Runs on."
         model == null && tied != null -> "${ref.model} isn't on ${nameOf(tied)}, the only place this chat runs. Pick another model, or another place under Runs on."

@@ -65,6 +65,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
             else "This starts once this device is verified. See Account and sync.",
         ) { swarm.linkByItself(it) }
     }
+    if (state.shutOut) Text("Your server is closed with a key from your Matrix account that this device doesn't have. Verify this device under Account and sync, and it lets you in.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
     state.settings.devices.forEach { device ->
         Panel {
             Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {

@@ -19,6 +19,7 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -178,9 +180,11 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
     private fun HttpExchange.honeycomb(path: String) {
         mustHave(config.adminToken)
         if (requestMethod != "POST") throw Stop(405, "Use POST.")
-        val user = body(10_000).text("user")?.takeIf(bot::belongs) ?: throw Stop(400, "\"user\" has to be someone on this server.")
+        val body = body(10_000)
+        val user = body.text("user")?.takeIf(bot::belongs) ?: throw Stop(400, "\"user\" has to be someone on this server.")
         when (path) {
             "/internal/ticket" -> answer(200, buildJsonObject { put("url", bot.link(user)) })
+            "/internal/link" -> answer(200, runBlocking { link(bot.get(user), body) })
             // They signed out everywhere, or got a new password. Their tasks carry on.
             "/internal/signout" -> {
                 sessions.endAll(user)
@@ -197,7 +201,43 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         }
     }
 
+    /**
+     * An app of [resident]'s, which Honeycomb saw is signed in to their account, wants the work done here.
+     * It may bring what opens this, made from their settings key. The sign-in alone is enough
+     * the first time, but never again once that key has been here.
+     */
+    private suspend fun link(resident: Resident, b: JsonObject): JsonObject {
+        val secret = b.text("open")?.takeIf { Regex("[0-9a-f]{64}").matches(it) }
+        if (resident.open.value == null && secret != null) bot.unlock(resident, Resident.ACCOUNT, secret)
+        val theirs = if (secret == null) resident.openers.none { it.id == Resident.ACCOUNT } else resident.isTheirs(secret) ?: true
+        val assistant = resident.open.value
+        val id = b.text("id")
+        val ticket = b.text("ticket")
+        val card = if (theirs && assistant != null && id != null && ticket != null) {
+            withTimeoutOrNull(20_000) { assistant.swarm.state.first { it.loaded } }
+            assistant.swarm.welcome(id, b.text("name")?.trim()?.ifEmpty { null } ?: "A device", ticket)
+        } else null
+        return buildJsonObject {
+            put("locked", assistant == null)
+            put("changing", resident.changing)
+            put("theirs", theirs)
+            if (card != null) { put("id", card.id); put("name", card.name); put("ticket", card.ticket) }
+        }
+    }
+
     // The page
+
+    /** Signs someone in to the page who has just shown who they are. */
+    private fun HttpExchange.letIn(user: String) {
+        val resident = bot.get(user)
+        cookie?.let(sessions::end)
+        setCookie(sessions.start(user), Sessions.DAYS)
+        // Without a chat there's nowhere to send what tasks find.
+        try { runBlocking { bot.ensureRoom(resident) } } catch (e: java.io.IOException) { log("Couldn't start a chat with $user: ${e.message}") }
+    }
+
+    private fun who(login: JsonObject): String = try { runBlocking { bot.homeserver.who(login) } } catch (e: RefusedException) { throw Stop(403, if (e.code == "M_FORBIDDEN") "That isn't right. Check your name and password." else e.message!!) }
+        .takeIf(bot::belongs) ?: throw Stop(403, "That account isn't from this server.")
 
     private val HttpExchange.cookie: String? get() = requestHeaders["Cookie"].orEmpty().flatMap { it.split(';') }.map { it.trim() }.firstOrNull { it.startsWith("$COOKIE=") }?.substringAfter('=')
 
@@ -228,12 +268,36 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             name == "api/enter" -> {
                 mustBeOurs()
                 val user = tickets.use(body(1_000).text("ticket").orEmpty()) ?: throw Stop(403, "That link has been used or is too old. Get a new one.")
-                val resident = bot.get(user)
-                cookie?.let(sessions::end)
-                setCookie(sessions.start(user), Sessions.DAYS)
-                // Without a chat there's nowhere to send what tasks find.
-                try { runBlocking { bot.ensureRoom(resident) } } catch (e: java.io.IOException) { log("Couldn't start a chat with $user: ${e.message}") }
+                letIn(user)
                 answer(200, JsonObject(emptyMap()))
+            }
+            name == "api/ways" -> {
+                mustBeOurs()
+                val ways = runBlocking { bot.homeserver.ways() }
+                val back = randomText()
+                answer(200, buildJsonObject {
+                    put("server", config.serverName)
+                    put("password", "m.login.password" in ways)
+                    if ("m.login.sso" in ways) {
+                        // It comes back to this browser only, so nobody can be signed in as somebody else with a link.
+                        setCookie("$TRYING$back", 1)
+                        put("sso", config.publicUrl.newBuilder().encodedPath("/_matrix/client/v3/login/sso/redirect").addQueryParameter("redirectUrl", "${config.page}entered?try=$back").build().toString())
+                    }
+                })
+            }
+            name == "api/signin" -> {
+                mustBeOurs()
+                val b = body(2_000)
+                val user = b.text("user")?.trim()?.ifEmpty { null } ?: throw Stop(400, "Type your Matrix name.")
+                letIn(who(buildJsonObject { put("type", "m.login.password"); putJsonObject("identifier") { put("type", "m.id.user"); put("user", user) }; put("password", b.text("password").orEmpty()) }))
+                answer(200, JsonObject(emptyMap()))
+            }
+            name == "entered" -> {
+                val asked = config.publicUrl.newBuilder().encodedPath("/").encodedQuery(requestURI.rawQuery).build()
+                val back = asked.queryParameter("try").orEmpty()
+                if (back.isEmpty() || !sameText(cookie.orEmpty(), "$TRYING$back")) throw Stop(403, "That sign-in was started somewhere else, or is too old. Go back to Swarm's page and try again.")
+                letIn(who(buildJsonObject { put("type", "m.login.token"); put("token", asked.queryParameter("loginToken").orEmpty()) }))
+                move("${Config.PATH}/")
             }
             name == "api/leave" -> {
                 mustBeOurs()
@@ -281,10 +345,10 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         while (true) {
             // Another one, or none, once it's locked or gets a new key.
             val assistant = resident.open.value
-            val now = if (assistant == null) listOf(null, resident.changing, resident.openers) else listOf(resident.openers, resident.keptHere, assistant.swarm.state.value, assistant.person.value, assistant.questions.value, assistant.problems.value)
+            val now = if (assistant == null) listOf(null, resident.changing, resident.openers) else listOf(resident.openers, resident.keptHere, bot.keeper.tpm, assistant.swarm.state.value, assistant.person.value, assistant.questions.value, assistant.problems.value)
             if (seen == null || now.size != seen!!.size || now.indices.any { now[it] !== seen!![it] }) {
                 seen = now
-                val state = if (assistant == null) lockedView(resident, config) else view(resident, assistant, config)
+                val state = if (assistant == null) lockedView(resident, config) else view(resident, assistant, config, bot.keeper.tpm)
                 val version = sha256(state.toString()).take(16)
                 if (version != has) return answer(200, JsonObject(state + ("version" to JsonPrimitive(version))))
             }
@@ -301,7 +365,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "open" -> if (!bot.unlock(r, need("id"), need("secret"))) throw Stop(403, if (b.text("id") == Resident.RECOVERY) "That isn't your recovery code." else "This browser can't open it any more. Use another one, or your recovery code.")
             "mine" -> return known(bot.keepWithThem(r, need("name"), need("secret"), need("code")))
             "add" -> return known(r.add(need("name"), need("secret")))
-            "server" -> r.keepHere()
+            "alone" -> { val on = b.flag("on") == true; r.alone(on); try { bot.keeper.look() } catch (_: java.io.IOException) { /* It tries again by itself. */ } }
             "remove" -> r.remove(need("id"))
             "code" -> r.recovery(need("code"))
             else -> throw Stop(404, "There's nothing here.")
@@ -434,6 +498,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
 
     private companion object {
         const val COOKIE = "swarm"
+        /** In front of the cookie of someone who has gone to the homeserver to sign in. */
+        const val TRYING = "try_"
         val FILES = mapOf(
             "" to "text/html; charset=utf-8", "app.js" to "text/javascript; charset=utf-8", "app.css" to "text/css; charset=utf-8", "swarm.png" to "image/png",
         )

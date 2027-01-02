@@ -56,6 +56,11 @@ class SettingsSyncTest {
                 val path = request.url.encodedPathSegments.map { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }
                 fun ok(body: String = "{}") = MockResponse(body = body)
                 fun no(status: Int, code: String) = MockResponse(code = status, body = "{\"errcode\":\"$code\",\"error\":\"No.\"}")
+                if (path.takeLast(4) == listOf("_honeycomb", "client", "v1", "swarm")) {
+                    val body = parse(request.body!!.utf8()) as JsonObject
+                    knocks += body
+                    return if (request.headers["Authorization"] == "Bearer t-ada") honeycomb?.let { ok(it(body).toString()) } ?: no(404, "M_UNRECOGNIZED") else no(401, "M_UNKNOWN_TOKEN")
+                }
                 if (path.last() == "models") {
                     providerKeys += request.headers["Authorization"].orEmpty()
                     return ok("{\"data\":[{\"id\":\"m1\"}]}")
@@ -110,6 +115,10 @@ class SettingsSyncTest {
     }
 
     /** [links]: with the others in the account, on this machine only. */
+    /** What the server that does the work says to an app, by way of Honeycomb. */
+    @Volatile private var honeycomb: ((JsonObject) -> JsonObject)? = null
+    private val knocks = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
+
     private inner class Device(private val name: String, start: Settings? = null, private val links: Boolean = false, private val second: Long = 20, private val leads: Boolean = false, saved: String? = null) {
         val secrets = Secrets().also { it.text = saved }
         val store = ChatStore(folder.newFolder(name)).also { if (start != null) it.saveSettings(start) }
@@ -710,5 +719,41 @@ class SettingsSyncTest {
         other.until("instructions") { it.settings.instructions == "Be brief" }
         // Without a server, how the work is done is each device's own.
         assertTrue(other.settings.routine)
+    }
+
+    @Test fun `signing in is enough to find the server and let it in again`() = runBlocking {
+        recoverable()
+        val home = Device("home", leads = true)
+        home.until("open") { it.loaded }
+        var locked = false
+        honeycomb = { body ->
+            val card = if (locked) null else runBlocking { home.swarm.welcome(body.text("id")!!, body.text("name")!!, body.text("ticket")!!) }
+            kotlinx.serialization.json.buildJsonObject {
+                put("theirs", JsonPrimitive(true)); put("locked", JsonPrimitive(locked))
+                if (card != null) { put("id", JsonPrimitive(card.id)); put("name", JsonPrimitive(card.name)); put("ticket", JsonPrimitive(card.ticket)) }
+            }
+        }
+        val app = Device("app", links = true)
+        app.signIn()
+        app.until("the server") { it.home?.name == "home" && it.settings.devices.single().folderAccess }
+        app.unlock()
+        app.swarm.saveProvider(Provider("prov-1", "Cloud", away), "key")
+        home.until("the provider") { s -> s.settings.providers.singleOrNull()?.baseUrl == away }
+        // Both make the same from the account's key, which is what the server is locked with.
+        assertEquals(app.swarm.opening()!!, home.swarm.opening())
+        assertEquals(64, app.swarm.opening()!!.length)
+        // It goes away, and comes back locked.
+        locked = true
+        knocks.clear()
+        home.swarm.close()
+        app.until("it to be gone") { it.reached[it.settings.devices.single().id] == false }
+        kotlinx.coroutines.withTimeout(10_000) { while (knocks.none { it.text("open") == app.swarm.opening() }) kotlinx.coroutines.delay(50) }
+        // Turned off, it's left alone.
+        app.swarm.useHome(app.settings.devices.single().id, false)
+        app.until("its own work") { it.home == null }
+        kotlinx.coroutines.delay(300)
+        knocks.clear()
+        kotlinx.coroutines.delay(500)
+        assertTrue(knocks.isEmpty())
     }
 }

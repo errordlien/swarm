@@ -48,6 +48,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -89,6 +92,8 @@ data class SwarmState(
     val signingIn: Int = 0,
     /** Linked devices that answered, or didn't, last time they were tried. */
     val reached: Map<String, Boolean> = emptyMap(),
+    /** The person's server is closed with a key from their account that this device doesn't have yet. */
+    val shutOut: Boolean = false,
     /** Whether providers on the home network answered this device, for those that another one could reach instead. */
     val nearby: Map<String, Boolean> = emptyMap(),
     /** This device's code to link another, while one is being shown. */
@@ -307,6 +312,7 @@ class SwarmController(
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
     private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
+    private val knocking = baseHttp.newBuilder().callTimeout(40, TimeUnit.SECONDS).stayPut().build()
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); endLostTeams(); links.changed() }
@@ -353,6 +359,7 @@ class SwarmController(
                 scope.launch { links.keepUp() }
                 scope.launch { links.tellOffers() }
                 if (!leads) scope.launch { links.liveAtHome() }
+                if (!leads) scope.launch { links.seekHome() }
                 if (keepsChats) serverChats.start()
                 // A new Swarm can come with a new sandbox.
                 if (docker != null && settings.dockerCode && settings.dockerTried != docker.version) useDocker(true)
@@ -1435,10 +1442,14 @@ class SwarmController(
     /** When a watch here is next due, for a device that has to be woken for it. */
     val nextWatch: Flow<Long?> = combine(state, watches.name, scheduled) { s, _, ready -> if (ready) watches.next(s) to true else null to false }.filter { it.second }.map { it.first }.distinctUntilChanged()
 
+    /** When a phone should wake Swarm: for that, or now and then to see if the server restarted and has to be let in. */
+    val wakeAt: Flow<Long?> = combine(nextWatch, state.map { it.settings.homeDevice?.id }.distinctUntilChanged()) { at, home -> if (home != null) now() + VISIT else at }
+
     /** Does what's due now, for a device that was woken for it. Returns once that's done, or waits for the person. */
     suspend fun runDue() {
         state.first { it.loaded }
         known()
+        links.callIn()
         do {
             watches.tick()
             delay(500)
@@ -1450,7 +1461,7 @@ class SwarmController(
     /** Whether Swarm is in front of the person, so they needn't be told what's on screen. */
     fun looking(on: Boolean) {
         looking = on
-        if (on) { saw(); links.lookAround(); links.nudge() }
+        if (on) { saw(); links.lookAround(); links.look(); links.nudge() }
     }
 
     private fun saw() {
@@ -2221,6 +2232,70 @@ class SwarmController(
             }
         }
 
+        // Finding the server, and opening it after a restart
+
+        /** Whether the person's Honeycomb should be asked for the server that does the work, or to let it in again. */
+        private fun SwarmState.seeks(): Triple<String, Boolean, String?>? {
+            val hive = settings.hive ?: return null
+            val home = settings.homeDevice
+            // The person doesn't want theirs to do the work.
+            if (home == null && (settings.homes.any { !it.value } || !settings.linksItself)) return null
+            return Triple(hive.userId, sync.lock == SettingsLock.OPEN, home?.id).takeIf { home == null || reached[home.id] != true || home.id !in settings.homes }
+        }
+
+        private val knocks = Channel<Unit>(Channel.CONFLATED)
+
+        suspend fun seekHome() = state.map { it.seeks() }.distinctUntilChanged().collectLatest { wanted ->
+            if (wanted == null) return@collectLatest
+            var pause = 5 * second
+            while (true) {
+                val there = try { knock() } catch (e: Exception) { if (stopped(e)) throw e; null }
+                if (there == true) nudge()
+                // None there, or not one that can do this, isn't soon different.
+                withTimeoutOrNull(if (there == null && (wanted.third == null || state.value.reached[wanted.third] == true)) 15 * 60 * second else pause) { knocks.receive() }
+                pause = (pause * 2).coerceAtMost(60 * second)
+            }
+        }
+
+        /**
+         * Asks the person's Honeycomb for their server, which their Matrix account vouches for.
+         * If that restarted and is locked, this opens it. Null if there's none, and false if it isn't open.
+         */
+        suspend fun knock(): Boolean? {
+            val helper = account.helper() ?: return null
+            val link = link()
+            val body = buildJsonObject {
+                put("id", link.id); put("name", deviceName); put("ticket", link.ticket())
+                account.opening()?.let { put("open", it) }
+            }
+            val request = Request.Builder().url("${helper.address}/swarm").post(body.toString().toRequestBody("application/json".toMediaType())).also { helper.sign(it) }.build()
+            val said = knocking.fetch(request, "Your server") { response -> if (response.isSuccessful) parse(response.source(100_000).readUtf8()) as? JsonObject else null } ?: return null
+            val theirs = said.text("theirs") == "true"
+            mutable.update { it.copy(shutOut = !theirs) }
+            if (!theirs || said.text("locked") != "false") return false
+            val id = said.text("id") ?: return false
+            val ticket = said.text("ticket")?.takeIf { Link.idIn(it) == id } ?: return false
+            val set = state.value.settings
+            if (id in set.hidden || set.homes[id] == false) return null
+            if (set.homeDevice?.id == id && id in set.homes) return true
+            add(Device(id, said.text("name").orEmpty().ifBlank { "My server" }.take(60), ticket, chats = true, home = true))
+            // Being where the work is done, it needs what's here. What it does there still asks first, and both can be turned off again.
+            edit(id) { it.copy(home = true, chats = true, folderAccess = true) }
+            mutable.update { it.copy(settings = it.settings.copy(homes = it.settings.homes + (id to true))) }
+            saveSettings()
+            alert("Your server does the work for this device from now on. You can change that in Settings, under Devices.")
+            hello(id)
+            return true
+        }
+
+        /** For a phone that was woken to see if the server needs it. */
+        suspend fun callIn() {
+            if (state.value.seeks() == null) return
+            try { withTimeoutOrNull(30_000) { if (knock() == true) nudge() } } catch (_: ChatException) { }
+        }
+
+        fun look() { knocks.trySend(Unit) }
+
         /** The settings as the server last said it has them. */
         @Volatile private var heard: Map<String, JsonObject>? = null
 
@@ -2286,6 +2361,14 @@ class SwarmController(
             changed()
         }
 
+        /** The server that did the work for the account that was signed in here isn't this device's any more. */
+        fun leave() {
+            val home = state.value.settings.homeDevice?.id ?: return
+            drop(home)
+            mutable.update { it.copy(settings = it.settings.copy(homes = it.settings.homes - home)) }
+            saveSettings()
+        }
+
         /** There's no server that does the work any more, so this one does again. */
         private fun leaveHome() {
             if (state.value.homeId == null) return
@@ -2303,6 +2386,12 @@ class SwarmController(
                 s.copy(settings = s.settings.copy(devices = s.settings.devices - setOfNotNull(before) + device.copy(chats = before?.chats ?: device.chats, folderAccess = before?.folderAccess ?: device.folderAccess), hidden = s.settings.hidden - device.id))
             }
             saveSettings()
+        }
+
+        suspend fun welcome(id: String, name: String, ticket: String): DeviceCard {
+            if (Link.idIn(ticket) != id) throw ChatException("That isn't a device of Swarm's.")
+            if (device(id)?.chats != true) add(Device(id, name.take(60), ticket, chats = true))
+            return DeviceCard(link().id, deviceName, link().ticket())
         }
 
         /** Does nothing if it's been unlinked meanwhile, or that would bring it back. */
@@ -2998,6 +3087,12 @@ class SwarmController(
         account.signedIn(new)
     }
 
+    /** What opens the assistant that the person signed in here has on their server, if their settings are open. */
+    fun opening(): String? = account.opening()
+
+    /** Links with an app of the person's, for a server they've just proved to be them, and gives what the app needs for that. */
+    suspend fun welcome(id: String, name: String, ticket: String): DeviceCard = links.welcome(id, name, ticket)
+
     /** Opens the encrypted settings with the account's recovery key. Throws a [KeyReplacedException] if that needs a fresh start. */
     suspend fun unlockSettings(recoveryKey: String, startOver: Boolean = false) = account.unlock(recoveryKey, startOver)
 
@@ -3032,7 +3127,7 @@ class SwarmController(
         // It saves the keys, and there are none here to save.
         if (keysUnreadable) { alert("Your saved keys couldn't be read, so signing out now would lose them. Restart Swarm first."); return }
         links.leaving = true
-        scope.launch { try { account.signOut() } finally { links.leaving = false } }
+        scope.launch { try { account.signOut(); links.leave() } finally { links.leaving = false } }
     }
 
     /** Keeps chats, projects and memory on the person's server too, encrypted. What's there already stays when it's turned off. */
@@ -3438,6 +3533,7 @@ class SwarmController(
         private const val NEWS_MS = 24 * 3_600_000L
         private const val SYNC_PAUSE_MS = 500L
         private const val INVITE_MS = 10 * 60 * 1000L
+        private const val VISIT = 30 * 60 * 1000L
 
         /** The ticket and secret in a code, if it is one. */
         internal fun readCode(code: String): Pair<String, String>? =

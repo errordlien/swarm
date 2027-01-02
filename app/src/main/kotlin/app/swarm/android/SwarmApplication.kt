@@ -72,7 +72,7 @@ class SwarmApplication : Application() {
                 .distinctUntilChanged()
                 .collect { replying -> ReplyService.set(this@SwarmApplication, replying) }
         }
-        MainScope().launch { swarm.nextWatch.collect { WatchJob.next(this@SwarmApplication, it) } }
+        MainScope().launch { swarm.wakeAt.collect { WatchJob.next(this@SwarmApplication, it) } }
         MainScope().launch { swarm.news.collect { Notices.show(this@SwarmApplication, it) } }
         // What's on screen needs no notification any more.
         MainScope().launch { combine(swarm.state.map { it.openId }, front) { open, front -> open.takeIf { front } }.distinctUntilChanged().collect { if (it != null) Notices.clear(this@SwarmApplication, it) } }

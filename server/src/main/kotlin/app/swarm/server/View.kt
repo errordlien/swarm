@@ -69,8 +69,11 @@ internal fun lockedView(r: Resident, config: Config): JsonObject = buildJsonObje
 }
 
 /** Everything the page shows. Keys never leave the server. */
-internal fun view(r: Resident, a: Assistant, config: Config): JsonObject = buildJsonObject {
-    put("chosen", r.chosen)
+internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = null): JsonObject = buildJsonObject {
+    // Whether it can open by itself after a restart at all, and after the machine was off.
+    put("canBeAlone", tpm != null)
+    put("tpm", tpm == true)
+    put("alone", r.alone)
     put("keptHere", r.keptHere)
     putOpeners(r)
     val s = a.swarm.state.value

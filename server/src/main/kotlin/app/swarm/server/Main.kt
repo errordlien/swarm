@@ -37,6 +37,8 @@ class Server(private val config: Config) {
         web = Web(config, bot, tickets)
         web.start()
         scope.launch { bot.start(Server::class.java.getResourceAsStream("/swarm.png")!!.readBytes()) }
+        scope.launch { bot.keeper.run() }
+        scope.launch { while (true) { delay(5_000); bot.secure() } }
         scope.launch { while (true) { delay(5_000); bot.all.forEach { a -> try { a.tick() } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; log("Tasks had a problem: $e") } } } }
     }
 

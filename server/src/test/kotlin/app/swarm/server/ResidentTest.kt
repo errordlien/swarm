@@ -84,14 +84,42 @@ class ResidentTest {
         return listOf("person", "keys", "chats.key").any { name -> File(dir, name).isFile && runCatching { sealed.file(name).read() }.isSuccess }
     }
 
-    @Test fun `starts by itself until told otherwise`() = runBlocking {
+    private val theirs = "ab".repeat(32)
+
+    @Test fun `their Matrix account locks it, and what Honeycomb holds opens it again`() = runBlocking {
         val r = open()
-        assertFalse(r.chosen)
         assertTrue(r.keptHere && opensWithServer())
         r.isAllThere()
-        r.keepHere()
+        assertNull(r.hold())
+        assertNull(r.isTheirs(theirs))
+        r.secure(theirs)
+        r.isAllThere()
+        assertFalse(r.keptHere || opensWithServer())
+        val held = r.hold()!!
+        assertEquals(held, r.hold())
+        // None of what opens it is there to be read.
+        assertFalse(File(dir, "door.json").readText().let { held in it || theirs in it })
         r.open.value!!.close()
-        open().let { assertTrue(it.chosen && it.keptHere); it.isAllThere() }
+
+        open().let { assertNull(it.open.value); assertNull(it.hold()); assertTrue(it.unlock(Resident.KEEPER, held)); assertEquals(held, it.hold()); it.isAllThere(); it.open.value!!.close() }
+        val app = open()
+        assertFalse(app.unlock(Resident.ACCOUNT, "cd".repeat(32)) || app.isTheirs("cd".repeat(32))!!)
+        assertTrue(app.unlock(Resident.ACCOUNT, theirs))
+        app.isAllThere()
+        // Without Honeycomb knowing it, a new one replaces the old.
+        val next = app.hold()!!
+        // A new key in the account replaces the old one too.
+        app.secure("cd".repeat(32))
+        app.open.value!!.close()
+        open().let {
+            assertFalse(it.unlock(Resident.KEEPER, held) || it.unlock(Resident.ACCOUNT, theirs))
+            assertTrue(it.unlock(Resident.KEEPER, next))
+            it.awake()
+            it.alone(false)
+            assertNull(it.hold())
+            it.open.value!!.close()
+        }
+        open().let { assertFalse(it.unlock(Resident.KEEPER, next)); assertTrue(it.unlock(Resident.ACCOUNT, "cd".repeat(32))); it.open.value!!.close() }
     }
 
     @Test fun `with the key on their devices only they can open it`() = runBlocking {
@@ -110,7 +138,7 @@ class ResidentTest {
         assertEquals("!r:x", locked.room)
         assertFalse(locked.unlock(id, secret + "2") || locked.unlock("other", secret) || locked.unlock(Resident.RECOVERY, secret))
         assertThrows(LockedException::class.java) { locked.add("Me", secret) }
-        assertThrows(LockedException::class.java) { locked.keepHere() }
+        assertThrows(LockedException::class.java) { locked.alone(false) }
         assertThrows(LockedException::class.java) { locked.recovery(code) }
         assertThrows(LockedException::class.java) { locked.remove(id) }
         assertTrue(locked.unlock(id, secret))
@@ -124,8 +152,7 @@ class ResidentTest {
         assertFalse(again.unlock(id, secret) || again.unlock(Resident.RECOVERY, code))
         assertTrue(again.unlock(pc, secret + "2"))
         again.open.value!!.close()
-        open().let { assertTrue(it.unlock(Resident.RECOVERY, code + "NEW")); it.isAllThere(); it.keepHere(); it.open.value!!.close() }
-        open().let { it.isAllThere(); assertTrue(it.keptHere && it.openers.isEmpty()) }
+        open().let { assertTrue(it.unlock(Resident.RECOVERY, code + "NEW")); it.isAllThere(); it.open.value!!.close() }
     }
 
     @Test fun `a chat left or started while locked counts`() = runBlocking {
@@ -169,10 +196,21 @@ class ResidentTest {
         open().let { assertTrue(it.unlock(id, secret)); it.isAllThere() }
     }
 
-    @Test fun `another server key doesn't pass for a locked one`() {
-        runBlocking { open().let { it.awake(); it.keepWithThem("Phone", secret, code); it.keepHere(); it.open.value!!.close() } }
+    @Test fun `one whose key was left with the server moves to the account too`() = runBlocking {
+        val its = randomBytes(32)
+        fun locked(with: ByteArray, what: ByteArray, about: String) = java.util.Base64.getEncoder().encodeToString(seal(with, what, "swarm key\n$about"))
+        dir.deleteRecursively()
+        dir.mkdirs()
+        File(dir, "door.json").writeText("""{"chosen":true,"check":"${locked(its, ByteArray(32), "check")}","server":"${locked(personKey("master", user), its, "server")}","room":"!r:x"}""")
         val other = Config(root.root, 0, "x", "https://x/".toHttpUrl(), "http://s/".toHttpUrl(), null, null, "as", "hs", "admin", "other", "swarm", false, config.zone)
         assertThrows(IllegalStateException::class.java) { Resident(user, dir, other) { _, _, _ -> error("opened") } }
+        val r = open()
+        assertTrue(r.keptHere)
+        r.awake()
+        r.secure(theirs)
+        assertFalse(r.keptHere || "server\":\"" in File(dir, "door.json").readText())
+        r.open.value!!.close()
+        open().let { assertNull(it.open.value); assertTrue(it.unlock(Resident.ACCOUNT, theirs)); assertEquals("!r:x", it.awake().person.value.room) }
     }
 
     @Test fun `what can't be opened any more is kept as it is`() = runBlocking {

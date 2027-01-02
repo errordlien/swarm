@@ -20,7 +20,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /** The assistants' side of Matrix: one account that everyone on the server has their own private chat with. */
-class Bot(private val config: Config, private val homeserver: Homeserver, private val scope: CoroutineScope, private val link: (String) -> String) : Mouth {
+class Bot(private val config: Config, val homeserver: Homeserver, private val scope: CoroutineScope, private val link: (String) -> String) : Mouth {
     private val folder = File(config.data, "people").apply { mkdirs() }
     private val people = ConcurrentHashMap<String, Resident>()
     /** Each person's events are dealt with in order, without holding up anyone else's. */
@@ -82,6 +82,19 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         return true
     }
 
+    /** Keeps updates and restarts from locking anyone out. */
+    val keeper = Keeper(config, { people.values }, ::release)
+
+    /** Locks what's kept for people to their Matrix accounts, once one of their apps has brought its key. */
+    suspend fun secure() = people.values.forEach { one ->
+        val swarm = one.open.value?.swarm ?: return@forEach
+        if (swarm.state.value.settings.hive?.userId != one.userId) return@forEach
+        val secret = swarm.opening() ?: return@forEach
+        val before = one.open.value
+        // It waits until whatever is going on is done.
+        try { one.secure(secret) } catch (_: ChatException) { } catch (_: LockedException) { } finally { if (one.open.value !== before && one.open.value != null) release(one) }
+    }
+
     /** Changes someone's key, see [Resident.keepWithThem]. */
     suspend fun keepWithThem(resident: Resident, name: String, secret: String, code: String): String =
         try { resident.keepWithThem(name, secret, code) } finally { if (resident.open.value != null) release(resident) }
@@ -113,7 +126,8 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
                 val room = a.room ?: return@forEach
                 try {
                     val now = private(a, room)
-                    if (a.open.value == null) say(now, text(RESTARTED + config.page), a.userId)
+                    // Honeycomb or one of their apps usually opens it before anyone notices.
+                    if (a.open.value == null) scope.launch { delay(PATIENCE); if (a.open.value == null) try { say(now, text(RESTARTED + config.page), a.userId) } catch (e: IOException) { log("Couldn't tell ${a.userId} that they're needed: ${e.message}") } }
                 } catch (e: IOException) { log("Couldn't get to the chat with ${a.userId}: ${e.message}") }
             }
         }
@@ -360,9 +374,11 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         const val LOCKED = "I've turned on encryption in this chat. What's above stays as it was. $PRIVACY"
         const val MOVED = "I can't turn on encryption in this chat, so please write to me in our own encrypted one instead. If you don't see it, look in your invitations."
         const val MAX_HELD = 50
-        const val RESTARTED = "I've restarted, so I'm locked. Your tasks, watches and my answers wait until you unlock me with one of your devices, on my page. If it wants a link to get in, write anything to me here.\n\n"
-        const val WAITS = "I'm locked until you say it's all right to open what I keep for you. I'll answer what you wrote as soon as you've unlocked me here. The link works once, for ten minutes:\n\n"
-        const val FULL = "I'm still locked and can't hold on to any more messages, so please send that again later. This is where you unlock me:\n\n"
+        /** How long someone's apps get to open it, before they're told. */
+        val PATIENCE = System.getenv("SWARM_PATIENCE")?.toLongOrNull() ?: 300_000L
+        const val RESTARTED = "I've restarted and am still locked, because what I keep for you only opens with something of yours. Open Swarm on your phone or PC and I'm back: it unlocks me by itself. Your tasks and my answers wait until then. You can also do it on my page.\n\n"
+        const val WAITS = "I'm locked until something of yours opens what I keep for you. Open Swarm on your phone or PC and I'll answer what you wrote. Or unlock me here. The link works once, for ten minutes:\n\n"
+        const val FULL = "I'm still locked and can't hold on to any more messages, so please send that again later. Open Swarm on your phone or PC to unlock me, or do it here:\n\n"
         const val PUZZLED = "I couldn't open your message, which happens when I was restarting as you sent it. Please send it again. If it keeps happening, start a new chat with me."
         const val CROWD = "I only work in a chat between the two of us, so I'm leaving this one. Start a direct chat with me instead."
     }

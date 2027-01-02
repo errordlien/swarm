@@ -182,6 +182,9 @@ internal class SettingsSync(
         poke()
     }
 
+    /** What opens the person's assistant on their server, made from the key that only they have. It gives nothing else away. */
+    fun opening(): String? = settingsKey?.let { hmac(it.bytes, "net.hive.swarm.server".encodeToByteArray()).joinToString("") { b -> "%02x".format(b) } }
+
     /** The account may not have it all. */
     @Volatile private var behind = false
 
