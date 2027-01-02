@@ -336,6 +336,7 @@ class MainActivity : ComponentActivity(), Platform {
     }
 
     override suspend fun openPage(html: String) = Unit
+    override suspend fun openLivePage(html: (String) -> String, answer: suspend (String) -> String) = Unit
 
     // Android refuses very long clips.
     override fun copy(text: String): Boolean = runCatching { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Swarm", text)) }.isSuccess
