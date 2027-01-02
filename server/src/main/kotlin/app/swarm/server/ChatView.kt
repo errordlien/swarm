@@ -43,7 +43,10 @@ import app.swarm.core.emojiIn
 import app.swarm.core.fileChange
 import app.swarm.core.fileName
 import app.swarm.core.fromMain
+import app.swarm.core.fromGitHub
 import app.swarm.core.fromTeam
+import app.swarm.core.Pull
+import app.swarm.core.PullState
 import app.swarm.core.fromWatch
 import app.swarm.core.ignoresEffort
 import app.swarm.core.inks
@@ -194,6 +197,7 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
         m.fromWatch -> "watch"
         m.fromMain -> "main"
         m.fromProject -> "project"
+        m.fromGitHub -> "github"
         m.fromTeam -> "team"
         m.role == Role.USER && m.text.startsWith(Assistant.RAN) -> "task"
         m.role == Role.USER -> "me"
@@ -231,6 +235,17 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
         }
         m.channelsRead().takeIf { it.isNotEmpty() }?.let { put("read", JsonArray(it.map(::JsonPrimitive))) }
     }
+}
+
+private fun pullView(p: Pull) = buildJsonObject {
+    put("repository", p.repository); put("number", p.number); put("short", visible(p.short)); put("title", visible(p.title)); put("about", p.about); put("link", p.link); put("base", visible(p.base)); put("status", p.status)
+    put("mark", if (p.bad) "bad" else if (p.ready || p.state == PullState.MERGED) "good" else "waits")
+    if (p.ready) put("ready", true)
+    if (p.broken) put("broken", true)
+    if (p.over) put("over", true)
+    put("fixes", p.fixes); put("merges", p.merges)
+    p.trouble?.let { put("trouble", visible(it)) }
+    putAll("checks", p.checksSorted.map { c -> buildJsonObject { put("name", visible(c.name)); put("result", c.result.name); if (c.link.startsWith("https://")) put("link", c.link) } })
 }
 
 private fun chatRow(s: SwarmState, chat: Conversation) = buildJsonObject {
@@ -292,6 +307,7 @@ internal fun JsonObjectBuilder.chats(s: SwarmState, main: String, drawn: Drawn, 
         put("id", open.id)
         if (open.planning) put("planning", true)
         open.checklist()?.let { put("checklist", checksView(it)) }
+        if (open.pulls.isNotEmpty()) putAll("pulls", open.pulls.asReversed().map(::pullView))
         put("path", JsonArray(path.map { JsonPrimitive(it.id) }))
         // Which of its versions each message is.
         putJsonObject("versions") {

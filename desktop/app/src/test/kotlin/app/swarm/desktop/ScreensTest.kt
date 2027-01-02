@@ -48,6 +48,10 @@ import app.swarm.core.PcBrowser
 import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
+import app.swarm.core.PullState
+import app.swarm.core.PullCheck
+import app.swarm.core.Pull
+import app.swarm.core.CheckResult
 import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
 import app.swarm.core.Repeat
@@ -86,6 +90,7 @@ import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.DocEditor
 import app.swarm.ui.DocPopup
+import app.swarm.ui.CodePanel
 import app.swarm.ui.Edits
 import app.swarm.ui.GuideEditor
 import app.swarm.ui.HoneyButton
@@ -716,6 +721,19 @@ class ScreensTest {
         ChatStore(folder.root).saveChat(chat)
         draw("edits-wide", 1180, 700, dark = true, open = "edits")
         draw("edits-phone", 400, 400, dark = false, open = null, before = { swarm = it }) { Edits(chat, first, swarm!!.state.value, swarm!!, shown = true) }
+    }
+
+    @Test fun `draws the pull requests a chat looks after`() {
+        fun check(name: String, result: CheckResult) = PullCheck(name, result, "https://github.com/acme/quotes/runs/1")
+        val failed = Pull("acme/quotes", 12, "Add GST to quotes", "swarm/gst", "main", head = "abc", files = 3, added = 41, removed = 7, trouble = "Swarm didn't push a fix for this. Its last reply says why.",
+            checks = listOf(check("build", CheckResult.PASSED), check("test (windows)", CheckResult.FAILED), check("lint", CheckResult.WAITING), check("deploy preview", CheckResult.SKIPPED)))
+        val ready = Pull("acme/site", 7, "Show prices with GST", "swarm/prices", "main", head = "abc", files = 1, added = 2, removed = 2, ready = true, merges = true, checks = (1..9).map { check("check $it", CheckResult.PASSED) })
+        val news = Message("x-github-team", "b", Role.USER, "quotes#12: Add GST to quotes\n\nThese checks failed on commit abc:\n- test (windows)", createdAt = 3)
+        val chat = Conversation("pulls", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1), Message("b", "a", Role.ASSISTANT, "The pull request is open.", createdAt = 2), news, Message("d", "x-github-team", Role.ASSISTANT, "Having a look.", createdAt = 4)), "d", pulls = listOf(failed, ready, ready.copy(number = 5, title = "Old one", state = PullState.MERGED, ready = false)))
+        ChatStore(folder.root).saveChat(chat)
+        draw("pulls-wide", 1180, 700, dark = true, open = "pulls")
+        draw("pulls-panel", 520, 1500, dark = false, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!, DesktopPlatform()) {} }
+        draw("pulls-phone", 400, 500, dark = false, open = "pulls")
     }
 
     @Test fun `draws changes to code`() {

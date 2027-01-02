@@ -10,9 +10,10 @@ import kotlinx.serialization.json.JsonPrimitive
  * every device with it and there's nothing else to keep.
  */
 
-/** Goes up by one with what an older Swarm can't do for a newer app. 1: plans that come first. 2: undoing changes to files. */
-const val CODING = 2
+/** Goes up by one with what an older Swarm can't do for a newer app. 1: plans that come first. 2: undoing changes to files. 3: what's beside the chat. */
+const val CODING = 3
 const val UNDOES = 2
+const val BESIDE = 3
 
 /** Whether what does the work here knows [what]. An older server would change things without waiting for a plan. */
 fun SwarmState.codes(what: Int): Boolean = home.let { it == null || it.coding >= what }
