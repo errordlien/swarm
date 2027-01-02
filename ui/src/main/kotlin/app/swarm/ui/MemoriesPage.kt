@@ -219,6 +219,7 @@ internal fun NoteDialog(existing: Note?, chat: String?, swarm: SwarmController, 
         OutlinedTextField(text, { text = it.take(MAX_NOTE) }, Modifier.fillMaxWidth(), placeholder = { Text("I run Unraid at home and prefer short answers.") }, minLines = 3)
         SwitchRow("Use in every chat", core, "Otherwise, once you have a lot of memories, it only goes with chats it has something to do with.") { core = it }
         if (existing != null) Text("Last changed ${day(existing.changedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (chat != null) Panel { OpenRow("Picked up from a chat", chat, onChat) }
+        // Not while there's something to save, which going there would lose.
+        if (chat != null && same) Panel { OpenRow("Picked up from a chat", chat, onChat) }
     }
 }
