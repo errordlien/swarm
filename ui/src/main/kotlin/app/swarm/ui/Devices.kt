@@ -78,7 +78,12 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
                 }
                 IconButton({ unlinking = device }) { if (device.id in listed) Icon(Icons.Outlined.VisibilityOff, "Hide ${device.name}") else Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }
             }
-            if (!state.sharesThroughServer(device)) {
+            if (device.home) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val on = state.settings.homeDevice?.id == device.id
+                SwitchRow("Does the work for this device", on, if (on) null else "Your chats, settings, keys and sign-ins move there. Only turn this on for your own server.") { swarm.useHome(device.id, it) }
+            }
+            if (!state.sharesThroughServer(device) || device.home) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SwitchRow("Same chats, projects and memory on both", device.chats) { swarm.syncChats(device.id, it) }
             }

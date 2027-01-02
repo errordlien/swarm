@@ -62,7 +62,7 @@ internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: S
     val scope = rememberCoroutineScope()
     val preset = picked ?: serverPresets.firstOrNull { it.id == existing?.preset }
     val hasKey = existing != null && existing.id in state.withKey
-    val signedIn = existing != null && existing.id + SwarmController.SIGN_IN in state.withKey
+    val signedIn = existing != null && state.signedInTo(existing.id)
     var name by remember { mutableStateOf(existing?.name ?: preset?.name?.let { base -> generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { n -> state.settings.servers.none { it.name == n } } }.orEmpty()) }
     var address by remember { mutableStateOf(existing?.url ?: preset?.url.orEmpty()) }
     var key by remember { mutableStateOf("") }

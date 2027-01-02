@@ -459,6 +459,8 @@ data class Settings(
     val unsentStops: Map<String, String> = emptyMap(),
     /** The server that has taken over this device's work, so nothing's left here for it. */
     val movedTo: String? = null,
+    /** Servers the person does or doesn't let do the work. One from their Matrix account may without asking. */
+    val homes: Map<String, Boolean> = emptyMap(),
     /**
      * Chats that were deleted, with the start of each message's id. Linked
      * devices delete them too, unless theirs has a message that isn't here.
@@ -522,6 +524,9 @@ data class Settings(
     val keysPrint: String? = null,
 ) {
     val linksItself: Boolean get() = autoLink != false
+
+    /** The server that's to do the work. */
+    val homeDevice: Device? get() = devices.firstOrNull { d -> d.home && d.chats && (homes[d.id] ?: known.any { it.id == d.id }) }
 
     /** Providers this device can use itself. The others are in the account for the devices that can. */
     val near: List<Provider> get() = providers.filter { !it.local || me in it.on!! }

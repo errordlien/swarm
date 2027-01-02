@@ -7,6 +7,7 @@ import app.swarm.core.Answer
 import app.swarm.core.Attachment
 import app.swarm.core.ChatException
 import app.swarm.core.ChatStore
+import app.swarm.core.Helper
 import app.swarm.core.Conversation
 import app.swarm.core.Door
 import app.swarm.core.Message
@@ -113,6 +114,8 @@ class Assistant(
     asksRoom: Boolean = true,
     /** Their own sign-in to it, though the tool is shared. */
     passwords: PasswordManager? = null,
+    /** What runs code, searches and has browsers for them, if this server's Honeycomb does. */
+    helper: Helper? = null,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val saved = sealed.file("person")
@@ -133,6 +136,7 @@ class Assistant(
     val swarm = SwarmController(
         ChatStore(folder, sealed::file), sealed.file("keys"), scope, now = now, usualName = "My server",
         tools = ::tools, allowed = allowed, door = { doors.open() }, keepsChats = false, picksImages = false, pdf = PdfBox, runsWatches = true, watchKeeper = Keeper(), asksRoom = asksRoom, passwords = passwords, leads = true,
+        helper = { helper }, owner = userId, browses = true, catchesUp = true,
     )
 
     val zone: ZoneId get() = person.value.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: usualZone

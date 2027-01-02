@@ -51,7 +51,13 @@ data class HiveCopy(
     val startedOver: Boolean = false,
     /** Which settings key [seen] goes with. It's known even while the key itself isn't here. */
     val keyId: String? = null,
+    /** It comes from a linked app, as this server isn't signed in to the account itself. */
+    val relayed: Boolean = false,
 )
+
+/** All that a server needs to have the same settings as an app. The [key] opens them, and everything in [sections] that matters is closed with it. */
+@Serializable
+internal data class HandedSettings(val userId: String, val key: String, val sections: Map<String, JsonObject>, /** For a server where none is picked yet. */ val model: ModelRef? = null)
 
 /** A setting as last synced: a fingerprint of what this device had, null for nothing, and which stored entry that was. */
 @Serializable
@@ -134,7 +140,50 @@ internal class SettingsSync(
     private fun tell(change: (SyncStatus) -> SyncStatus) = mutable.update { it.copy(sync = change(it.sync)) }
 
     /** Something may have changed here. Cheap to call too often. */
-    fun poke() { if (job != null) pokes.trySend(Unit) }
+    fun poke() { if (job != null) pokes.trySend(Unit) else if (copy?.relayed == true) scope.launch { delay(second); if (notice()) host.save() } }
+
+    // To and from a server that does the work
+
+    /** What a server needs, or null while this device doesn't have it all itself. */
+    fun hand(): HandedSettings? {
+        notice()
+        val copy = copy?.takeIf { it.sealed && it.plain } ?: return null
+        return HandedSettings(copy.userId, secrets[KEY] ?: return null, copy.sections)
+    }
+
+    /** Joins an app's settings with the ones here, for a server, and gives the result. Only from a device that may see every setting anyway. */
+    suspend fun taken(handed: HandedSettings): Map<String, JsonObject> {
+        val key = bytes64(handed.key)?.takeIf { it.size == 32 }?.let(::SettingsKey) ?: throw ChatException("That device gave an odd answer.")
+        if (handed.sections.values.any(HiveSection::isNewer)) throw ChatException("Your settings were saved by a newer app. Update Swarm on the server.")
+        val joined = synchronized(this) {
+            val now = copy
+            if (now != null && now.userId != handed.userId && !now.relayed) throw ChatException("The server is signed in as ${now.userId}.")
+            if (now?.userId != handed.userId) mutable.update { s -> s.copy(settings = s.settings.copy(hive = HiveCopy(handed.userId, relayed = true), lastAccount = handed.userId, autoLink = s.settings.autoLink ?: true)) }
+            if (settingsKey?.id != key.id) {
+                // Signed in itself, it finds out about a new key by itself.
+                if (account != null && settingsKey != null) throw ChatException("The server has another settings key. Verify it first.")
+                use(key, null)
+            }
+            takeIn(handed.userId, SECTIONS.associateWith { handed.sections[it] ?: HiveSection.EMPTY })!!
+        }
+        host.save()
+        if (job != null) { behind = true; pokes.trySend(Unit) }
+        return joined
+    }
+
+    /** Takes what the server has over that an app handed its settings. What's new goes on to the account. */
+    suspend fun back(user: String, sections: Map<String, JsonObject>) {
+        if (sections.values.any(HiveSection::isNewer)) return
+        val before = copy?.takeIf { it.userId == user && it.sealed } ?: return
+        val joined = takeIn(user, SECTIONS.associateWith { sections[it] ?: HiveSection.EMPTY }) ?: return
+        if (joined == before.sections) return
+        host.save()
+        behind = true
+        poke()
+    }
+
+    /** The account may not have it all. */
+    @Volatile private var behind = false
 
     /** Whether the person can see Swarm. While they can't, it doesn't ask the server for news. */
     fun showing(on: Boolean) {
@@ -261,7 +310,8 @@ internal class SettingsSync(
             // Typing changes a setting with every letter.
             delay(second)
             pokes.tryReceive()
-            if (!notice()) continue
+            if (!notice() && !behind) continue
+            behind = false
             host.save()
             var pause = 5 * second
             while (trying(run) { exchange(account ?: return@trying true); tell { it.copy(problem = null) }; true } == null) {
@@ -443,6 +493,7 @@ internal class SettingsSync(
         }
         // Apart from the provider, as an older Swarm would leave it out there.
         s.hiddenModels.forEach { (id, hidden) -> put(HIDDEN + id, buildJsonObject { put("all", hidden.all); put("names", JsonArray(hidden.names.sorted().map(::JsonPrimitive))) }) }
+        if (mutable.value.central) work(s)
         // Signing in to one is done on each device: the sign-ins renew themselves, which breaks if two share one.
         s.servers.filter { !isThisDevice(it.url) }.forEach { t ->
             put(SERVER + t.id, buildJsonObject {
@@ -453,6 +504,43 @@ internal class SettingsSync(
                 if (t.mailboxes.isNotEmpty()) put("mailboxes", JsonArray(t.mailboxes.map(::JsonPrimitive)))
                 t.rules?.let { r -> putJsonObject("rules") { put("all", r.all.name); putJsonObject("each") { r.each.forEach { (tool, may) -> put(tool, may.name) } } } }
             })
+        }
+    }
+
+    /**
+     * How the work is done. With a server that does it all, this belongs to the
+     * person. Without one it's each device's own, and stays out of the account.
+     */
+    private fun MutableMap<String, JsonElement>.work(s: Settings) {
+        val me = host.ownDevice()
+        fun ref(it: ModelRef) = buildJsonObject { put("provider", it.providerId); put("model", it.model); (it.device ?: me)?.let { at -> put("device", at) } }
+        val usual = Settings()
+        if (!s.routine) put(WORK + "routine", JsonPrimitive(false))
+        if (!s.serverTools) put(WORK + "serverTools", JsonPrimitive(false))
+        if (!s.learn) put(WORK + "learn", JsonPrimitive(false))
+        if (s.noImages) put(WORK + "pictures", JsonPrimitive(false)) else s.imageModel?.let { put(WORK + "pictures", ref(it)) }
+        if (s.threadsAuto != usual.threadsAuto || s.threadsAtOnce != usual.threadsAtOnce) put(WORK + "threads", buildJsonObject { put("auto", s.threadsAuto); put("most", s.threadsAtOnce) })
+        if (s.quietHours != usual.quietHours) put(WORK + "quiet", s.quietHours?.let { buildJsonObject { put("from", it.from); put("to", it.to) } } ?: JsonPrimitive(false))
+        s.browser?.let { put(WORK + "browser", JsonPrimitive(if (it == HERE) me ?: it else it)) }
+        if (s.threadModels.isNotEmpty()) put(WORK + "threadModels", buildJsonObject { s.threadModels.toSortedMap().forEach { (project, models) -> put(project, JsonArray(models.map(::ref))) } })
+    }
+
+    private fun Settings.working(what: String, value: JsonElement?): Settings {
+        val me = host.ownDevice()
+        fun ref(it: JsonElement?) = (it as? JsonObject)?.let { o -> ModelRef(o.text("provider") ?: return@let null, o.text("model") ?: return@let null, o.text("device")?.takeIf { at -> at != me }) }
+        val on = (value as? JsonPrimitive)?.booleanOrNull
+        val parts = value as? JsonObject
+        fun number(name: String) = (parts?.get(name) as? JsonPrimitive)?.longOrNull?.toInt()
+        return when (what) {
+            "routine" -> copy(routine = on ?: true)
+            "serverTools" -> copy(serverTools = on ?: true)
+            "learn" -> copy(learn = on ?: true)
+            "pictures" -> copy(noImages = on == false, imageModel = ref(value))
+            "threads" -> copy(threadsAuto = parts?.text("auto") != "false", threadsAtOnce = (number("most") ?: Settings().threadsAtOnce).coerceIn(1, SwarmController.MOST_THREADS))
+            "quiet" -> copy(quietHours = if (on == false) null else number("from")?.let { from -> QuietHours(from.coerceIn(0, 23), (number("to") ?: 7).coerceIn(0, 23)) } ?: QuietHours())
+            "browser" -> copy(browser = (value as? JsonPrimitive)?.contentOrNull?.let { if (it == me) HERE else it })
+            "threadModels" -> copy(threadModels = parts.orEmpty().mapValues { (_, all) -> (all as? JsonArray).orEmpty().mapNotNull(::ref) }.filterValues { it.isNotEmpty() })
+            else -> this
         }
     }
 
@@ -480,6 +568,8 @@ internal class SettingsSync(
         for (name in mine.keys + copy.seen.keys) {
             val sealed = isSealed(name)
             if (if (sealed) !copy.sealed || key == null else !copy.plain) continue
+            // Not gone, only not the person's any more.
+            if (name.startsWith(WORK) && !mutable.value.central) continue
             val value = mine[name]
             val print = value?.let(::fingerprint)
             if (print == seen[name]?.print) continue
@@ -558,7 +648,7 @@ internal class SettingsSync(
         val news = LinkedHashMap<String, JsonElement?>()
         val marks = HashMap<String, String>()
         for ((type, section) in joined) for ((name, entry) in HiveSection.entries(section)) {
-            if (!isKnown(type, name) || (isSealed(name) && key == null)) continue
+            if (!isKnown(type, name) || (name.startsWith(WORK) && !mutable.value.central) || (isSealed(name) && key == null)) continue
             val known = before.seen[name]?.entry == mark(entry)
             val lacks = if (known) mayLack(name) else emptyList()
             if (known && lacks.isEmpty()) continue
@@ -599,6 +689,7 @@ internal class SettingsSync(
                 name == THEME -> { set { copy(theme = text?.takeIf { it == "light" || it == "dark" }) }; true }
                 name == WEB_PAGES -> { set { copy(webPages = (value as? JsonPrimitive)?.booleanOrNull ?: true) }; true }
                 name == MEMORY -> { set { copy(memory = (value as? JsonPrimitive)?.booleanOrNull ?: true) }; true }
+                name.startsWith(WORK) -> { set { working(id, value) }; true }
                 name == INSTRUCTIONS -> { set { copy(instructions = text.orEmpty()) }; true }
                 name.startsWith(DEVICE) && value == null -> {
                     val gone = now.known.firstOrNull { cardName(it.id) == name }
@@ -710,6 +801,7 @@ internal class SettingsSync(
         private const val HIDDEN = "hidden/"
         private const val SERVER = "server/"
         private const val DEVICE = "device/"
+        private const val WORK = "work/"
 
         /** Names are readable on the server, and with a device's id anyone could look up where it is. */
         private fun cardName(id: String) = DEVICE + SettingsKey.name("device", id)
@@ -722,10 +814,10 @@ internal class SettingsSync(
         /** Of the keys that go with settings, and not Swarm's own. */
         fun keysPrint(secrets: Map<String, String>): String = fingerprint(JsonObject(secrets.filterKeys { '#' !in it }.mapValues { JsonPrimitive(it.value) }))
 
-        private fun isSealed(name: String) = name == INSTRUCTIONS || name.startsWith(PROVIDER) || name.startsWith(HIDDEN) || name.startsWith(SERVER) || name.startsWith(DEVICE)
+        private fun isSealed(name: String) = name == INSTRUCTIONS || name.startsWith(PROVIDER) || name.startsWith(HIDDEN) || name.startsWith(SERVER) || name.startsWith(DEVICE) || name.startsWith(WORK)
 
         /** Ids go among this device's own secrets, so they can't be just anything. */
-        private val NAMED = Regex("(provider|hidden|server|device)/[A-Za-z0-9-]{4,64}")
+        private val NAMED = Regex("(provider|hidden|server|device|work)/[A-Za-z0-9-]{4,64}")
         private fun isKnown(type: String, name: String) = if (type == SHARED) name == THEME else name == WEB_PAGES || name == MEMORY || name == INSTRUCTIONS || NAMED.matches(name)
     }
 }

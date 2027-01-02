@@ -1,5 +1,6 @@
 package app.swarm.server
 
+import app.swarm.core.Helper
 import app.swarm.core.ProtonPass
 import app.swarm.core.Attachment
 import app.swarm.core.ChatException
@@ -68,7 +69,10 @@ class Bot(private val config: Config, private val homeserver: Homeserver, privat
         return new
     }
 
-    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved, passwords = ProtonPass(File(config.data, "proton-pass"))) }
+    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved, passwords = ProtonPass(File(config.data, "proton-pass")), helper = helper(userId)) }
+
+    /** Honeycomb next door runs code and searches for [userId], on this server's word that it's them. */
+    private fun helper(userId: String) = config.honeycomb?.let { Helper("${config.publicUrl.toString().trimEnd('/')}/_honeycomb/client/v1") { r -> r.header("Authorization", "Bearer ${config.adminToken}").header("X-Honeycomb-User", userId) } }
 
     /** Opens someone's assistant with what their browser or recovery code has. */
     fun unlock(resident: Resident, id: String, secret: String): Boolean {

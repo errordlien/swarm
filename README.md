@@ -94,10 +94,12 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   OneDrive, for work and personal accounts, and can't send or change anything.
   Add it twice to use both. A workplace's admin may have to approve it once.
   At work it can also read shared mailboxes: name each one in its settings.
-- **Sign-ins stay on the device you made them on.** A chat uses the services
-  connected on the device it runs on, so for "on GAME" in the model picker, sign
-  in on GAME too. The model is told which services have no tools there and why,
-  so it can say so.
+- **Sign in once.** With [your server doing the work](#your-server-does-the-work),
+  a sign-in made in any app moves to the server and is deleted from the app, so
+  every chat can use it. Tool servers on one of your own devices stay there, and
+  the server borrows their tools while that device is on. Without such a server,
+  a sign-in stays on the device it was made on. Either way, the model is told
+  which services have no tools and why, so it can say so.
 - **Passwords and keys** can stay in Proton Pass. See [Passwords](#passwords).
 - **Web pages** can be read. Swarm asks when an address could carry something out
   of the chat.
@@ -585,8 +587,9 @@ This is optional.
   first", and uses that for a server if any of its tools isn't allowed.
 - Models at `localhost` are in the list with the devices that have them. The others
   never try that address themselves.
-- Tool servers at `localhost` and folders don't go there. You sign in
-  to tool servers on each device.
+- Tool servers at `localhost` and folders don't go there, and neither do sign-ins
+  to tool servers. Those are kept by [your server](#your-server-does-the-work), or
+  else by each device.
 - Signing out leaves the settings on the device.
 
 All Hive apps store settings [the same way](https://github.com/errordlien/Honeycomb/blob/main/docs/SETTINGS-SYNC.md).

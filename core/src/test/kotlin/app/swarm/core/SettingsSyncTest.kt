@@ -110,14 +110,14 @@ class SettingsSyncTest {
     }
 
     /** [links]: with the others in the account, on this machine only. */
-    private inner class Device(private val name: String, start: Settings? = null, private val links: Boolean = false, private val second: Long = 20) {
-        val secrets = Secrets()
+    private inner class Device(private val name: String, start: Settings? = null, private val links: Boolean = false, private val second: Long = 20, private val leads: Boolean = false, saved: String? = null) {
+        val secrets = Secrets().also { it.text = saved }
         val store = ChatStore(folder.newFolder(name)).also { if (start != null) it.saveSettings(start) }
         private var life = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default)
         val swarm = open()
         /** Closes Swarm here. Left open, it could still write its settings over what the test puts in the file. */
         suspend fun close() { life.coroutineContext[Job]!!.cancelAndJoin(); life = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default) }
-        fun open() = SwarmController(store, secrets, life, client = ChatClient(http), usualName = name, second = second, network = Network(::presetMinimal, relayed = false))
+        fun open() = SwarmController(store, secrets, life, client = ChatClient(http), usualName = name, second = second, network = Network(::presetMinimal, relayed = false), leads = leads, owner = "@ada:example.org".takeIf { leads })
         val settings get() = swarm.state.value.settings
         suspend fun signIn(user: String = "ada") {
             swarm.state.first { it.loaded }
@@ -678,5 +678,37 @@ class SettingsSyncTest {
         val phone = Device("phone", Settings(listOf(Provider("aaaa", "AI", away), Provider("bbbb", "AI", away))))
         phone.signIn(); phone.unlock()
         listOf(phone, pc).forEach { d -> d.until("one with all its ids") { it.settings.providers.singleOrNull()?.let { p -> p.id == "xxxx" && p.was == listOf("aaaa", "bbbb") } == true } }
+    }
+
+    @Test fun `a server that does the work gets the settings and sign-ins, and can change them`() = runBlocking {
+        recoverable()
+        val tool = ToolServer("tool-1", "Mail", "https://mcp.invalid/mcp", tools = listOf(ServerTool("read", null, "Reads mail", JsonObject(emptyMap()))))
+        val tokens = Json.encodeToString(Tokens.serializer(), Tokens(tool.url, "https://id.invalid", "https://id.invalid/token", clientId = "c", access = "secret"))
+        val app = Device("app", Settings(servers = listOf(tool)), saved = JsonObject(mapOf("tool-1" + SwarmController.SIGN_IN to JsonPrimitive(tokens))).toString())
+        app.signIn(); app.unlock()
+        app.swarm.saveProvider(Provider("prov-1", "Cloud", away), "key")
+        app.until("the account has it") { s -> s.settings.hive?.sealed == true && s.settings.hive!!.seen.containsKey("provider/prov-1") }
+        val home = Device("home", leads = true)
+        home.until("open") { it.loaded }
+        home.swarm.invite()
+        home.until("a code") { it.code != null }
+        app.swarm.offered(home.swarm.state.value.code!!); app.swarm.acceptInvitation()
+        app.until("the link") { s -> s.settings.devices.any { it.home } }
+        // Nothing goes there before the person says so.
+        assertTrue(home.settings.providers.isEmpty())
+        app.swarm.useHome(app.settings.devices.single().id, true)
+        home.until("the provider and its key") { s -> s.settings.providers.singleOrNull()?.baseUrl == away && "prov-1" in s.withKey && s.settings.models["prov-1"] == listOf("m1") }
+        home.until("the sign-in") { "tool-1" + SwarmController.SIGN_IN in it.withKey }
+        app.until("the sign-in is only there") { "tool-1" + SwarmController.SIGN_IN !in it.withKey && it.signedInTo("tool-1") }
+        app.until("the server in the account's devices") { s -> s.settings.known.any { it.name == "home" } }
+        // Both ways, and on to the account.
+        home.swarm.setInstructions("Be brief")
+        app.until("instructions") { it.settings.instructions == "Be brief" }
+        app.swarm.allowRoutine(false)
+        home.until("how it works") { !it.settings.routine }
+        val other = Device("other"); other.signIn(); other.unlock()
+        other.until("instructions") { it.settings.instructions == "Be brief" }
+        // Without a server, how the work is done is each device's own.
+        assertTrue(other.settings.routine)
     }
 }

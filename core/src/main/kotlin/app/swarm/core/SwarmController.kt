@@ -111,9 +111,14 @@ data class SwarmState(
     val leads: Boolean = false,
     /** The linked server that does the work, once this device has handed it over. */
     val homeId: String? = null,
+    /** What that server has saved, like [withKey]. */
+    val homeKeys: Set<String> = emptySet(),
 ) {
+    /** Whether the person signed in to the tool server with this id, here or for the server that does the work. */
+    fun signedInTo(server: String): Boolean = (server + SwarmController.SIGN_IN).let { it in withKey || (home != null && it in homeKeys) }
+
     /** The server that does the work of all chats, if there is one. This device then only shows them. */
-    val home: Device? get() = homeId?.let { id -> settings.devices.firstOrNull { it.id == id && it.home && it.chats } }
+    val home: Device? get() = homeId?.takeIf { it == settings.homeDevice?.id }?.let { id -> settings.devices.first { it.id == id } }
     /** Whether the work is done on a server, this one or another, whatever devices the models and files are on. */
     internal val central: Boolean get() = leads || home != null
 
@@ -267,6 +272,8 @@ class SwarmController(
     private val browses: Boolean = false,
     /** Whether this one does all the work of its chats itself, borrowing models, folders and tools from linked devices rather than handing them the job. */
     private val leads: Boolean = false,
+    /** The only account whose settings this one takes from a linked app. */
+    private val owner: String? = null,
 ) {
     private val mutable = MutableStateFlow(SwarmState(leads = leads))
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
@@ -336,7 +343,7 @@ class SwarmController(
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet() + settings.projects.flatMap { p -> p.docs.flatMap { it.files } }) }
-                mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem, homeId = settings.devices.firstOrNull { d -> !leads && d.home && d.chats }?.id) }
+                mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem, homeId = settings.homeDevice?.id?.takeIf { !leads }) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 // With settings that couldn't be read, every password would look left over.
@@ -1797,6 +1804,12 @@ class SwarmController(
     /** Whether to keep the same chats here and on that device. */
     fun syncChats(device: String, on: Boolean) = links.syncChats(device, on)
 
+    /** Lets a linked server do the work for this device, which also gives it the person's settings, keys and sign-ins. Or stops that. */
+    fun useHome(device: String, on: Boolean) {
+        mutable.update { it.copy(settings = it.settings.copy(homes = it.settings.homes + (device to on))) }
+        saveSettings()
+    }
+
     val deviceName: String get() = state.value.settings.deviceName.ifBlank { usualName }
 
     fun nameDevice(name: String) {
@@ -1974,19 +1987,29 @@ class SwarmController(
                     if (ask is Ask.Compare) sync.serve(link().id, ask, wire, { trusts(from) }, shared)
                     if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
                 }
-                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
+                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
                     val shared = { device(from)?.chats == true }
                     if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
                     when (ask) {
                         is Ask.Work -> wire.send(takeOn(from, ask, wire))
-                        is Ask.Do -> { scope.launch { act(ask) }; wire.send(Told.Ok) }
+                        is Ask.Do -> {
+                            if (ask.act == Act.REFRESH) state.value.settings.servers.firstOrNull { it.id == ask.id }?.let { refreshTools(it) } else scope.launch { act(ask) }
+                            wire.send(Told.Ok)
+                        }
+                        is Ask.Settings -> {
+                            if (owner != null && ask.settings.userId != owner) return wire.send(Told.No("That server works for someone else."))
+                            val joined = account.taken(ask.settings)
+                            ask.settings.model?.let { m -> if (state.value.settings.model == null) state.value.usable(m)?.let { now -> mutable.update { it.copy(settings = it.settings.copy(model = now)) }; saveSettings() } }
+                            wire.send(Told.Settings(joined))
+                        }
+                        is Ask.SignIns -> wire.send(Told.Taken(moveIn(ask)))
                         is Ask.Live -> { takeOver(ask); live.tell(link().id, ask, wire, shared) }
                         is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) }
                         is Ask.Hold -> { mine(ask.messageId)?.let { browsing.hold(it, ask.on) }; wire.send(Told.Ok) }
                         else -> Unit
                     }
                 }
-                ask is Ask.Work || ask is Ask.Do || ask is Ask.Live -> wire.send(Told.No("That device doesn't do the work of others any more."))
+                ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || ask is Ask.Settings || ask is Ask.SignIns -> wire.send(Told.No("That device doesn't do the work of others any more."))
                 else -> host.serve(from, ask, wire)
             }
         }
@@ -2001,6 +2024,19 @@ class SwarmController(
             Act.THREAD -> stopThread(ask.id)
             Act.TEAM -> stopTeam(ask.id)
             Act.CARRY_ON -> carryOn(ask.id)
+            Act.REFRESH -> Unit
+        }
+
+        /** Keeps an app's sign-ins, and says which it needn't any more. */
+        private suspend fun moveIn(ask: Ask.SignIns): List<String> = ask.tokens.mapNotNull { (id, tokens) ->
+            // Only with the address it's for.
+            val server = state.value.settings.servers.firstOrNull { it.id == id && it.url == tokens.serverUrl } ?: return@mapNotNull null
+            val had = keys.containsKey(id + SIGN_IN) && !ask.fresh && try { signIn.access(server) != null } catch (_: ChatException) { false }
+            val old = if (had) tokens else signIn.replace(id, tokens)
+            // For one app, a service may end the sign-in that stays along with the other.
+            if (old != null && old.clientId != (if (had) keys[id + SIGN_IN]?.let { Json.decodeFromString<Tokens>(it).clientId } else tokens.clientId)) scope.launch { signIn.revoke(old) }
+            if (!had) { engine.forget(id); scope.launch { try { refreshTools(server) } catch (_: ChatException) { } } }
+            id
         }
 
         /** What an app was still to do for its threads when it found out that this one does that. */
@@ -2141,7 +2177,7 @@ class SwarmController(
         }
 
         /** Hands the work over to the server that does it, as soon as there is one, and then shows what it does. */
-        suspend fun liveAtHome() = state.map { s -> s.settings.devices.firstOrNull { it.home && it.chats }?.id }.distinctUntilChanged().collectLatest { id ->
+        suspend fun liveAtHome() = state.map { it.settings.homeDevice?.id }.distinctUntilChanged().collectLatest { id ->
             if (id == null) return@collectLatest leaveHome()
             // What's being written here is finished here first.
             while (!synchronized(starting) { (replies.isEmpty() || state.value.homeId == id).also { free -> if (free) mutable.update { it.copy(homeId = id) } } }) delay(500)
@@ -2150,6 +2186,8 @@ class SwarmController(
                 try {
                     val device = device(id) ?: return@collectLatest
                     val me = link().id
+                    moveSettings(id)
+                    moveSignIns(id)
                     // First what changed here while they were apart, so what follows is about the same chats.
                     turns.computeIfAbsent(id) { Mutex() }.withLock { link().call(id, device.ticket) { wire -> sync.ask(me, wire, { trusts(id) }) { device(id)?.chats == true } } }
                     giveWatches(id)
@@ -2157,15 +2195,19 @@ class SwarmController(
                     link().call(id, device.ticket) { wire ->
                         val savedAt = HashMap<String, Long>()
                         try {
+                            coroutineScope {
+                            val telling = launch { tellSettings(id) }
                             live.hear(me, Ask.Live(sync.prints(me), left?.mail.orEmpty(), left?.awaited.orEmpty()), wire, onChat = { chat ->
                                 val busy = state.value.chats[chat]?.busy == true
                                 if (!busy || now() - (savedAt[chat] ?: 0) > SAVE_MS) { savedAt[chat] = now(); scope.launch { keep(chat) } }
                                 if (!busy) { serverChats.poke(); gather(id) }
-                            }) {
+                            }, onSettings = { now -> heard = now; state.value.settings.hive?.let { account.back(it.userId, now) } }) {
                                 pause = second
                                 mutable.update { it.copy(reached = it.reached + (id to true), settings = it.settings.copy(movedTo = id)) }
                                 settleLeft()
                                 saveSettings()
+                            }
+                            telling.cancel()
                             }
                         } finally { withContext(NonCancellable) { runCatching { wire.close() } } }
                     }
@@ -2177,6 +2219,38 @@ class SwarmController(
                 pause = (pause * 2).coerceAtMost(60 * second)
                 link().networkChanged().join()
             }
+        }
+
+        /** The settings as the server last said it has them. */
+        @Volatile private var heard: Map<String, JsonObject>? = null
+
+        /** So the server has the same providers, tool servers and the rest. Without a Matrix account it only has what was set up there, and what this device lends. */
+        suspend fun moveSettings(id: String) {
+            val mine = account.hand() ?: return
+            val me = link().id
+            val told = try { ask(id, Ask.Settings(mine.copy(model = state.value.settings.model?.let { it.copy(device = it.device ?: me) }))) } catch (e: UnreachableException) { throw e } catch (e: ChatException) {
+                alert("Your settings didn't reach ${visible(device(id)?.name.orEmpty())}. ${e.message}")
+                return
+            }
+            (told as? Told.Settings)?.let { heard = it.sections; account.back(mine.userId, it.sections) }
+        }
+
+        /** Passes on what the person changes while the server is listening. */
+        private suspend fun tellSettings(id: String) {
+            state.map { it.settings.hive?.sections }.distinctUntilChanged().collect { now ->
+                if (now == null || now == heard) return@collect
+                try { moveSettings(id) } catch (_: UnreachableException) { /* It all goes again once it's back. */ }
+                moveSignIns(id)
+            }
+        }
+
+        /** Gives the server the sign-ins to services, and then forgets them here. */
+        suspend fun moveSignIns(id: String, fresh: String? = null) {
+            val mine = state.value.settings.servers.filter { it.public && (fresh == null || it.id == fresh) }.mapNotNull { s -> keys[s.id + SIGN_IN]?.let { text -> runCatching { Json.decodeFromString<Tokens>(text) }.getOrNull() }?.let { s.id to it } }.toMap()
+            if (mine.isEmpty()) return
+            val told = try { ask(id, Ask.SignIns(mine, fresh != null)) } catch (e: UnreachableException) { if (fresh != null) return; throw e } catch (e: ChatException) { return }
+            // Only if it didn't change meanwhile.
+            (told as? Told.Taken)?.ids.orEmpty().forEach { one -> if (keys[one + SIGN_IN]?.let { runCatching { Json.decodeFromString<Tokens>(it) }.getOrNull() } == mine[one]) keepTokens(one, null) }
         }
 
         private val gathering = Mutex()
@@ -2815,6 +2889,8 @@ class SwarmController(
         val use = (key?.trim() ?: keys[server.id]?.takeIf { before?.url == server.url })?.ifEmpty { null }
         val moved = before?.url != server.url || before.client != server.client
         var tokens: Tokens? = null
+        // The server that does the work has the sign-in, so it's the one to ask.
+        val there = state.value.run { home != null && use == null && !moved && server.public && !keys.containsKey(server.id + SIGN_IN) && signedInTo(server.id) }
         suspend fun signedIn(needed: SignInNeeded): List<ServerTool> {
             mutable.update { it.copy(signingIn = it.signingIn + 1) }
             val new = try {
@@ -2825,7 +2901,7 @@ class SwarmController(
             tokens = new
             return try { engine.open(server, new.access) } catch (e: SignInNeeded) { throw ChatException("You signed in, but ${server.name} still refused access.", e) }
         }
-        val tools = if (again || (!moved && use == null && signIn.lacks(server))) signedIn(SignInNeeded(null)) else {
+        val tools = if (again || (!moved && use == null && if (there) before!!.mailboxes.isEmpty() && server.mailboxes.isNotEmpty() else signIn.lacks(server))) signedIn(SignInNeeded(null)) else if (there) before!!.tools else {
             // If renewing doesn't work, signing in from scratch may.
             val access = if (use != null || moved) null else try { signIn.access(server) } catch (_: ChatException) { null }
             try {
@@ -2863,11 +2939,19 @@ class SwarmController(
         }
         saveSettings()
         // Only now, so one mailbox that won't open doesn't undo a sign-in or take the rest away.
-        if (server.mailboxes.isNotEmpty()) try {
+        if (server.mailboxes.isNotEmpty() && (!there || tokens != null)) try {
             engine.check(server, use ?: signIn.access(server))
         } catch (e: ChatException) {
             throw ChatException("${server.name} is saved, but there's a problem with its shared mailboxes. ${e.message}", e)
-        }
+        } finally {
+            withContext(NonCancellable) { handOver(server.id, tokens != null) }
+        } else handOver(server.id, tokens != null)
+    }
+
+    /** The server that does the work needs to know of a tool server before it can have the sign-in for it. */
+    private suspend fun handOver(id: String, fresh: Boolean) {
+        val home = state.value.home ?: return
+        try { links.moveSettings(home.id); if (fresh) links.moveSignIns(home.id, id) } catch (_: ChatException) { /* Once it's back. */ }
     }
 
     /** Work that takes the person to their browser, and carries on if the screen that asked goes away meanwhile. */
@@ -3016,6 +3100,9 @@ class SwarmController(
 
     /** Asks [server] again what tools it has. */
     suspend fun refreshTools(server: ToolServer) {
+        val home = state.value.home
+        // What it finds comes back by itself.
+        if (home != null && server.public) { links.ask(home.id, Ask.Do(Act.REFRESH, server.id)); return }
         gotTools(server, engine.open(server, keys[server.id] ?: signIn.access(server)))
     }
 

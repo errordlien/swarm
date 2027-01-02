@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 
 /*
  * With a server that does the work of the chats, the apps only show them. What
@@ -26,6 +27,8 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
         val saying = launch { while (true) { delay(BEAT_MS); turn.withLock { wire.send(Told.Ok) } } }
         val sent = HashMap<String, Conversation>()
         var waiting: Told.Waiting? = null
+        var settings: Map<String, JsonObject>? = null
+        var services: Told.Services? = null
         var first = true
         state.takeWhile { shared() }.collect { s ->
             turn.withLock {
@@ -39,6 +42,10 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
                 }
                 val now = Told.Waiting(s.settings.mail, s.settings.awaited)
                 if (now != waiting) { waiting = now; wire.send(now) }
+                val set = s.settings.hive?.sections
+                if (set != null && set != settings) { settings = set; wire.send(Told.Settings(set)) }
+                val able = Told.Services(s.settings.servers.filter { it.on }.associate { it.id to it.tools }, s.withKey.filterTo(HashSet()) { it.endsWith(SwarmController.SIGN_IN) })
+                if (able != services) { services = able; wire.send(able) }
                 if (first) { first = false; wire.send(Told.Caught) }
             }
             // Changes meanwhile go together in the next one.
@@ -66,7 +73,7 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
      * The app's end. Returns once the server has nothing more to say, or throws
      * when it can't be heard any more. [onChat] gets the id of each chat that's different.
      */
-    suspend fun hear(me: String, ask: Ask.Live, wire: Wire, onChat: suspend (String) -> Unit, onCaught: suspend () -> Unit) {
+    suspend fun hear(me: String, ask: Ask.Live, wire: Wire, onChat: suspend (String) -> Unit, onSettings: suspend (Map<String, JsonObject>) -> Unit, onCaught: suspend () -> Unit) {
         wire.send(ask)
         going = emptySet()
         val heard = HashSet<String>()
@@ -80,6 +87,9 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
             is Told.Gone -> forget(told.chats.filter(::isWatchChat), onChat)
             is Told.Grew -> { grow(told); onChat(told.chatId) }
             is Told.Waiting -> state.update { it.copy(settings = it.settings.copy(mail = told.mail, awaited = told.awaited)) }
+            is Told.Settings -> onSettings(told.sections)
+            // Those at home are this device's own to ask.
+            is Told.Services -> state.update { s -> s.copy(homeKeys = told.signedIn, settings = s.settings.copy(servers = s.settings.servers.map { if (it.public) it.copy(tools = told.tools[it.id] ?: it.tools) else it })) }
             Told.Caught -> { forget(state.value.chats.keys.filter { isWatchChat(it) && it !in heard }, onChat); onCaught() }
             is Told.No -> throw ChatException(told.reason)
             else -> Unit

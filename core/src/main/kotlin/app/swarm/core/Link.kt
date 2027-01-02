@@ -131,6 +131,10 @@ internal sealed interface Ask {
     @Serializable data class Work(val chat: Conversation, val said: List<String>, val reply: String, val next: Boolean, val project: Project? = null) : Ask
     /** What else the person can do to chats that a server works on. */
     @Serializable data class Do(val act: Act, val id: String) : Ask
+    /** Has the server use the person's settings, and answers with a [Told.Settings]. Only ever sent to one they let do the work. */
+    @Serializable data class Settings(val settings: HandedSettings) : Ask
+    /** Sign-ins to services move to the server, as two that share one would undo each other's. [fresh]: the person just made them. Answered with a [Told.Taken]. */
+    @Serializable data class SignIns(val tokens: Map<String, Tokens>, val fresh: Boolean) : Ask
     /** Say how the chats are now, and keep saying it. [prints] are of those that are here already. [mail] and [awaited] are left from when this device did the work. */
     @Serializable data class Live(val prints: Map<String, String>, val mail: List<Mail> = emptyList(), val awaited: Map<String, String> = emptyMap()) : Ask
     /** Whether an [Code] would get anywhere now. */
@@ -142,9 +146,9 @@ internal sealed interface Ask {
     ) : Ask
 }
 
-/** [HALT] and [CARRY_ON] take a chat, [THREAD] a thread, and [TEAM] a project. */
+/** [HALT] and [CARRY_ON] take a chat, [THREAD] a thread, [TEAM] a project, and [REFRESH] a tool server. */
 @Serializable
-internal enum class Act { HALT, THREAD, TEAM, CARRY_ON }
+internal enum class Act { HALT, THREAD, TEAM, CARRY_ON, REFRESH }
 
 @Serializable
 internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
@@ -185,6 +189,10 @@ internal sealed interface Told {
     @Serializable data class Gone(val chats: List<String>) : Told
     /** What's waiting for threads and coordinators. */
     @Serializable data class Waiting(val mail: List<Mail>, val awaited: Map<String, String>) : Told
+    @Serializable data class Settings(val sections: Map<String, JsonObject>) : Told
+    @Serializable data class Taken(val ids: List<String>) : Told
+    /** The tools of each tool server that the server can use, and which it's signed in to. */
+    @Serializable data class Services(val tools: Map<String, List<ServerTool>>, val signedIn: Set<String>) : Told
     /** That's everything there was. From here on, it's news. */
     @Serializable data object Caught : Told
     @Serializable data object Ok : Told

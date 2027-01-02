@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -83,6 +84,9 @@ data class ToolServer(
 
     fun permission(tool: String): Permission = (rules?.of(tool) ?: if (!asks) Permission.ALLOW else if (known) Permission.AUTO else Permission.ASK)
         .let { if (it == Permission.AUTO && !known) Permission.ASK else it }
+
+    /** It's the same one from anywhere, rather than something on this device or its home network. */
+    val public: Boolean get() = url.toHttpUrlOrNull()?.let { !isLocalHost(it.host) } == true
 
     /** The tools models get to see. */
     val offered: List<ServerTool> get() = tools.filter { permission(it.name) != Permission.OFF }

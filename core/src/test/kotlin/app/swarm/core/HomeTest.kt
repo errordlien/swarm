@@ -48,6 +48,7 @@ class HomeTest {
         server.swarm.invite()
         assertTrue(app.swarm.offered(server.until { it.code != null }.code!!))
         app.swarm.acceptInvitation()
+        app.swarm.useHome(app.until { it.settings.devices.any { d -> d.home } }.settings.devices.first { it.home }.id, true)
         app.until("moving in") { it.home != null && it.settings.movedTo != null }
         server.until { s -> s.settings.devices.any { it.name == app.name && it.lends } }
     }
