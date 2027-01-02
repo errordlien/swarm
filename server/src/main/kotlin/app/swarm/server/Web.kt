@@ -14,7 +14,9 @@ import app.swarm.core.Message
 import app.swarm.core.EFFORTS
 import app.swarm.core.ModelRef
 import app.swarm.core.NoModelListException
+import app.swarm.core.LineNote
 import app.swarm.core.PanelAsk
+import app.swarm.core.written
 import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
@@ -563,6 +565,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
 
     private suspend fun act(resident: Resident, a: Assistant, what: String, b: JsonObject): JsonObject? {
         val swarm = a.swarm
+        /** For a path, which may have spaces at its ends. */
+        fun raw(name: String) = b.text(name)?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
         fun need(name: String) = b.text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
         fun on() = b.flag("on") == true
         fun texts(name: String) = b.list(name).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -625,6 +629,20 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "pull" -> {
                 val what = PullAct.entries.firstOrNull { it.name == b.text("act") } ?: throw Stop(400, "That can't be done.")
                 swarm.panel(chat().id, PanelAsk.Pull(what, need("repository"), b.number("number")?.toInt() ?: throw Stop(400, "Something's missing: number.")))
+            }
+            "bench/changes" -> return benchView(swarm.panel(chat().id, PanelAsk.Changes), "")
+            "bench/change" -> return benchView(swarm.panel(chat().id, PanelAsk.Change(raw("key"), raw("path"))), raw("path"))
+            "bench/folder" -> return benchView(swarm.panel(chat().id, PanelAsk.Folder(raw("key"), b.text("path").orEmpty())), "")
+            "bench/file" -> return benchView(swarm.panel(chat().id, PanelAsk.File(raw("key"), raw("path"))), raw("path"))
+            "bench/save" -> return benchView(swarm.panel(chat().id, PanelAsk.Save(raw("key"), raw("path"), b.text("text").orEmpty(), b.text("over"))), "")
+            "bench/inks" -> return buildJsonObject { put("inks", codeView(b.text("text").orEmpty().take(MOST_COLOURED), raw("path").substringAfterLast('.', ""))) }
+            "bench/send" -> here {
+                if (state.value.openId != chat().id) throw ChatException("That chat isn't open any more.")
+                val notes = b.list("notes").orEmpty().take(200).mapNotNull { n ->
+                    (n as? JsonObject)?.let { one -> one.text("text")?.takeIf { it.isNotBlank() }?.let { LineNote("", one.text("file").orEmpty().take(1000), one.number("line")?.toInt(), one.flag("old") == true, one.text("code").orEmpty().take(1000), it.take(4000)) } }
+                }
+                if (notes.isEmpty()) throw ChatException("There were no comments.")
+                if (!send(notes.written()) && state.value.alert == null) throw ChatException("That couldn't be sent. Try again.")
             }
             "version" -> here { showVersion(need("message")) }
             "halt" -> here { stop() }
@@ -814,7 +832,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         /** How files are known: by their SHA-256. */
         val FILE_ID = Regex("[0-9a-f]{64}")
         /** What may hold whole documents. */
-        val LONG = setOf("memories/add", "doc/save", "say", "edit", "guide/save", "skill/save", "draft/send", "screen/ask")
+        val LONG = setOf("memories/add", "doc/save", "say", "edit", "guide/save", "skill/save", "draft/send", "screen/ask", "bench/save", "bench/inks", "bench/send")
         const val COOKIE = "swarm"
         /** How long reading what's saved may take before the page is told. */
         const val LOADING_MS = 15_000L
@@ -823,7 +841,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         /** In front of the cookie of someone who has gone to the homeserver to sign in. */
         const val TRYING = "try_"
         val FILES = mapOf("" to "text/html; charset=utf-8", "swarm.png" to "image/png", "app.css" to "text/css; charset=utf-8") +
-            listOf("app.js", "icons.js", "parts.js", "screen.js", "chat.js", "projects.js", "desk.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
+            listOf("app.js", "icons.js", "parts.js", "screen.js", "chat.js", "code.js", "projects.js", "desk.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
             listOf("regular", "medium", "semibold", "italic", "mono_regular").associate { "font/geist_$it.ttf" to "font/ttf" }
         private fun read(name: String) = Web::class.java.getResourceAsStream(if (name == "swarm.png") "/swarm.png" else if (name == "screen.js") "/screen.js" else "/web/${name.ifEmpty { "index.html" }}")!!.use { it.readBytes() }
         /** Changes with the page, so that one left open knows it's an old one. */

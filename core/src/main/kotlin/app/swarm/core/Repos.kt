@@ -329,6 +329,26 @@ internal class Checkout(
         return all
     }
 
+    /** What this chat changed since its copy was made, pushed or not. */
+    suspend fun changed(most: Int): List<ChangedFile> {
+        if (known()?.changes.isNullOrEmpty()) return emptyList()
+        return with { copy, zip ->
+            withContext(Dispatchers.Default) {
+                copy.changes.entries.take(most).map { (path, change) ->
+                    val was = zip.files[path]
+                    val kind = if (change.content == null) EditKind.DELETED else if (was == null) EditKind.MADE else EditKind.CHANGED
+                    val before = if (was != null && was.size < MAX_COUNTED) zip.read(path)?.let(::plain) else null
+                    val after = change.bytes?.takeIf { it.size < MAX_COUNTED }?.let(::plain)
+                    val rows = if ((was != null && before == null) || (change.content != null && after == null)) null else compare(before.orEmpty(), after.orEmpty())
+                    ChangedFile("", path, kind, rows?.count { !it.same && it.new != null }, rows?.count { !it.same && it.old != null }, change.waits)
+                }
+            }
+        }
+    }
+
+    /** A file as it was when the copy was made, and as it is now. */
+    suspend fun versions(path: String): Pair<ByteArray?, ByteArray?> = with { copy, zip -> withContext(Dispatchers.Default) { clean(path).let { zip.read(it) to bytes(copy, zip, it) } } }
+
     /** What's different from GitHub, as the model and the person can read it. */
     suspend fun changes(): String = with { copy, zip ->
         val waiting = copy.waiting
@@ -619,6 +639,7 @@ try:
 except Exception as e:
     tell({}, "%s: %s" % (type(e).__name__, e))
 """
+        const val MAX_COUNTED = 300_000
         /** What isn't wanted back goes where the sandbox doesn't look for files that were made. */
         const val AROUND = """cd /work && python3 -I before.py "${'$'}FOLDER" || exit 98
 (cd "${'$'}FOLDER" && timeout -k 5 "${'$'}SECONDS_LEFT" bash ../command.sh)

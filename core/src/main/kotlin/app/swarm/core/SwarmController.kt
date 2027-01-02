@@ -878,11 +878,11 @@ class SwarmController(
     }
 
     /** The folder picked for [chat] itself. */
-    private fun picked(chat: Conversation): Mount? {
+    private fun picked(chat: Conversation, beside: List<Mount> = emptyList()): Mount? {
         val path = chat.folder ?: return null
         if (!leads) return state.value.allowed(path, null)?.let { Mount("", it, it, readOnly = false, LocalFiles(File(it))) }
         val device = chat.tied?.takeIf { it != HERE } ?: chat.model?.device ?: return null
-        return folders.picked(device, path, emptyList()).also { links.lentFolders[it.key] = device }
+        return folders.picked(device, path, beside).also { links.lentFolders[it.key] = device }
     }
 
     fun stop() {
@@ -1660,10 +1660,11 @@ class SwarmController(
     }
 
     private suspend fun beside(chatId: String, ask: PanelAsk): PanelAnswer {
-        if (chatId !in state.value.chats) throw ChatException("That chat is gone.")
-        return when (ask) {
-            is PanelAsk.Pull -> { care.act(chatId, ask); PanelAnswer.Done }
-        }
+        val chat = state.value.chats[chatId] ?: throw ChatException("That chat is gone.")
+        if (ask is PanelAsk.Pull) { care.act(chatId, ask); return PanelAnswer.Done }
+        val project = state.value.project(chat.projectId)
+        val linked = folders.mounts(project?.links.orEmpty())
+        return engine.workbench(chatId, linked + listOfNotNull(picked(chat, linked)), project?.onGitHub.orEmpty()).answer(ask)
     }
 
     /** What a linked device needs of these projects' documents to write a reply. Nothing if its Swarm is too old. */

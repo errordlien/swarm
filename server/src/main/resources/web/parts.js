@@ -242,23 +242,26 @@ function coloured(code, inks = []) {
   return h('pre', { tabIndex: 0 }, h('code', {}, all))
 }
 
+const skippedLines = n => h('.skipped', {}, n === 1 ? '1 line that stays the same' : `${n} lines that stay the same`)
+/** The lines of a change in one column. What was taken out comes before what replaced it, a whole stretch at a time. */
+function singleLines(rows) {
+  const all = [], later = []
+  const settle = () => all.push(...later.splice(0))
+  rows.forEach(r => {
+    if (r.skipped) { settle(); all.push(r) }
+    else if (r.old === r.new) { settle(); all.push({ number: r.r, sign: ' ', text: r.new, kind: '' }) }
+    else { if ('old' in r) all.push({ number: r.l, sign: '-', text: r.old, kind: 'gone' }); if ('new' in r) later.push({ number: r.r, sign: '+', text: r.new, kind: 'added' }) }
+  })
+  settle()
+  return all
+}
+
 /** What changed, side by side where there's room and in one column on a phone. */
 function diff(rows, name, end) {
   const added = rows.filter(r => 'new' in r && r.old !== r.new).length, gone = rows.filter(r => 'old' in r && r.old !== r.new).length
-  const skipped = r => h('.skipped', {}, r.skipped === 1 ? '1 line that stays the same' : `${r.skipped} lines that stay the same`)
   const half = (number, text, kind) => [h('span.number', { class: text === undefined ? 'nothing' : kind }, number), h('span.code', { class: text === undefined ? 'nothing' : kind }, text)]
-  const pairs = h('.pairs', {}, rows.map(r => r.skipped ? skipped(r) : [half(r.l, r.old, r.old === r.new ? '' : 'gone'), half(r.r, r.new, r.old === r.new ? '' : 'added')]))
-  const one = (number, sign, text, kind) => [h('span.number', { class: kind }, number), h('span.code', { class: kind }, `${sign} ${text}`)]
-  // What was taken out comes before what replaced it, a whole stretch at a time.
-  const single = [], later = []
-  const settle = () => single.push(...later.splice(0))
-  rows.forEach(r => {
-    if (r.skipped) { settle(); single.push(skipped(r)) }
-    else if (r.old === r.new) { settle(); single.push(one(r.r, ' ', r.new, '')) }
-    else { if ('old' in r) single.push(one(r.l, '-', r.old, 'gone')); if ('new' in r) later.push(one(r.r, '+', r.new, 'added')) }
-  })
-  settle()
-  return h('.diff', {}, h('.bar', {}, h('span.grow', {}, name || 'Changes'), h('span', {}, `+${added}  -${gone}`), end), h('.lines', { tabIndex: 0 }, pairs, h('.single', {}, single)))
+  const pairs = h('.pairs', {}, rows.map(r => r.skipped ? skippedLines(r.skipped) : [half(r.l, r.old, r.old === r.new ? '' : 'gone'), half(r.r, r.new, r.old === r.new ? '' : 'added')]))
+  return h('.diff', {}, h('.bar', {}, h('span.grow', {}, name || 'Changes'), h('span', {}, `+${added}  -${gone}`), end), h('.lines', { tabIndex: 0 }, pairs, h('.single', {}, singleLines(rows).map(l => l.skipped ? skippedLines(l.skipped) : [h('span.number', { class: l.kind }, l.number), h('span.code', { class: l.kind }, `${l.sign} ${l.text}`)]))))
 }
 
 /** Something a model wrote, block by block. [onMade] opens what's worth opening by itself. */

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
@@ -86,7 +87,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,7 +134,7 @@ import app.swarm.core.ThreadState
 import app.swarm.core.answerTo
 import app.swarm.core.artifacts
 import app.swarm.core.checklist
-import app.swarm.core.BESIDE
+import app.swarm.core.PULLS
 import app.swarm.core.codes
 import app.swarm.core.planning
 import app.swarm.core.away
@@ -177,15 +177,17 @@ data class Draft(val text: String = "", val files: List<Attachment> = emptyList(
 }
 
 @Composable
-fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: (SettingsPage?) -> Unit, onProject: (String) -> Unit) {
+internal fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, drafts: MutableMap<String, Draft>, desks: MutableMap<String, CodeDesk>, open: OpenArtifact?, onOpen: (OpenArtifact?) -> Unit, onMenu: (() -> Unit)?, onSettings: (SettingsPage?) -> Unit, onProject: (String) -> Unit) {
     val place = state.openId.orEmpty()
     val draft = drafts[place] ?: Draft()
     val chat = state.open
     val channel = chat?.takeIf { it.isCoordinator }?.let { state.project(it.projectId) }?.takeIf { it.isChannel }
     val made = open?.let { now -> remember(chat) { artifacts(chat?.path().orEmpty()) }.firstOrNull { it.at(now) != null } }
-    var beside by rememberSaveable(place) { mutableStateOf(false) }
-    val coding = beside && made == null && chat != null && chat.pulls.isNotEmpty()
-    platform.OnBack(made != null || coding) { if (made != null) onOpen(null) else beside = false }
+    val desk = desks.getOrPut(place) { CodeDesk() }
+    val parts = chat?.let { codeParts(it, state) }.orEmpty()
+    val coding = desk.shown && made == null && parts.isNotEmpty()
+    platform.OnBack(made != null || coding) { if (made != null) onOpen(null) else desk.shown = false }
+    fun code(part: CodePart?) { onOpen(null); if (part != null) desk.part = part; desk.shown = part != null || !desk.shown }
     LaunchedEffect(open != null && made == null) { if (open != null && made == null) onOpen(null) }
     fun show(spot: String) {
         val newest = artifacts(chat?.path().orEmpty()).any { it.versions.last().spot == spot }
@@ -200,14 +202,14 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
     val corrected = remember(chat) { chat?.path().orEmpty().let { path -> path.indices.filter { path[it].refines }.mapNotNullTo(HashSet()) { at -> path.take(at).lastOrNull { it.role == Role.ASSISTANT }?.id } } }
     val connected = state.settings.providers.isNotEmpty() || state.settings.devices.isNotEmpty()
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val panel: @Composable () -> Unit = { if (made != null && open != null) ArtifactPanel(made, open, platform, onOpen) else if (coding && chat != null) CodePanel(chat, swarm, platform) { beside = false } }
+        val panel: @Composable () -> Unit = { if (made != null && open != null) ArtifactPanel(made, open, platform, onOpen) else if (coding && chat != null) CodePanel(chat, state, swarm, platform, desk) { desk.shown = false } }
         val roomy = maxWidth >= 800.dp
         val centred = fresh && connected && maxWidth >= 600.dp && maxHeight >= 560.dp
         // On a phone it covers the chat, which stays where it was underneath.
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Header(chat, state, swarm, platform, onMenu, onProject)
+                    Header(chat, state, swarm, platform, onMenu, if (parts.isEmpty()) null else ({ code(null) }), onProject)
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = if (centred) Alignment.BottomCenter else Alignment.Center) {
                         when {
                             chat != null && chat.messages.isEmpty() && channel != null && connected -> ChannelStart(channel, state, swarm, platform)
@@ -233,7 +235,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
                             val now = drafts[place] ?: Draft()
                             if (swarm.begin(now.text, now.files, now.research && state.searches, now.review, now.skill, now.plans(state))) drafts.remove(place)
                         },
-                        onCode = { onOpen(null); beside = true },
+                        onCode = { code(CodePart.PULLS) },
                     )
                     if (centred) Box(Modifier.weight(1f)) { if (draft == Draft()) Starters(state, swarm, platform, start) }
                 }
@@ -248,7 +250,7 @@ fun ChatScreen(state: SwarmState, swarm: SwarmController, platform: Platform, dr
 }
 
 @Composable
-private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmController, platform: Platform, onMenu: (() -> Unit)?, onProject: (String) -> Unit) {
+private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmController, platform: Platform, onMenu: (() -> Unit)?, onCode: (() -> Unit)?, onProject: (String) -> Unit) {
     val project = if (chat == null) state.project else state.project(chat.projectId)
     val thread = chat != null && chat.isThread && project != null
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -271,6 +273,7 @@ private fun Header(chat: Conversation?, state: SwarmState, swarm: SwarmControlle
             else if (project != null) Text(if (channel != null) "Back to ${project.name}" else if (thread) "${project.name}, back to the coordinator" else project.name, Modifier.clickable { up() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (back) MaterialTheme.colorScheme.primary else quiet)
         }
         if (project != null && (lead || (chat == null && state.meeting))) WatchButton(project, state) { watching = true }
+        if (onCode != null) IconButton(onCode) { Icon(Icons.Outlined.Code, "Changes and files") }
         if (channel != null && lead) EditChannel(channel, state, swarm)
     }
     if (watching && project != null) WatchList(project, state, swarm, platform) { watching = false }
@@ -636,7 +639,7 @@ internal fun Composer(
         if (draft.files.isNotEmpty()) Files(draft.files, swarm, platform) { gone -> onChange { it.copy(files = it.files - gone) } }
         state.open?.takeIf { it.isCoordinator && state.onTeam(it) }?.let { TeamStrip(it, state, swarm) }
         remember(state.open) { state.open?.checklist() }?.let { Checklist(it, state.openId.orEmpty()) }
-        state.open?.takeIf { it.pullsShown.isNotEmpty() && state.codes(BESIDE) }?.let { PullStrip(it, onCode) }
+        state.open?.takeIf { it.pullsShown.isNotEmpty() && state.codes(PULLS) }?.let { PullStrip(it, onCode) }
         state.folder?.let { folder ->
             Tag(Icons.Outlined.FolderOpen, "Working in $folder" + state.folderDevice?.let { " on ${it.name}" }.orEmpty(), "Stop working in this folder", !state.replying) { swarm.workIn(null) }
         }

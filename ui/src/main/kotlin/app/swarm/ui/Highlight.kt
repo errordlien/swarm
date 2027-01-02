@@ -11,10 +11,10 @@ import app.swarm.core.inks
 @Composable
 fun coloured(code: String, language: String): AnnotatedString {
     val dark = Look.dark
-    return remember(code, language, dark) {
-        AnnotatedString(code, inks(code, language).map { AnnotatedString.Range(SpanStyle(color = colourOf(it.ink, dark)), it.start, it.end) })
-    }
+    return remember(code, language, dark) { inked(code, language, dark) }
 }
+
+internal fun inked(code: String, language: String, dark: Boolean) = AnnotatedString(code, inks(code, language).map { AnnotatedString.Range(SpanStyle(color = colourOf(it.ink, dark)), it.start, it.end) })
 
 private fun colourOf(ink: Ink, dark: Boolean) = when (ink) {
     Ink.WORD -> if (dark) Color(0xFFFFB454) else Color(0xFF9A4B00)

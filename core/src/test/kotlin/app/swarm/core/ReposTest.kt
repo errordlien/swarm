@@ -343,4 +343,34 @@ class ReposTest {
         try { RepoZip(ByteArray(100)); error("taken") } catch (_: ChatException) { }
         try { RepoZip(byteArrayOf(0x50, 0x4b, 5, 6) + ByteArray(6) + byteArrayOf(9, 0) + ByteArray(10)); error("taken") } catch (_: ChatException) { }
     }
+
+    @Test fun `shows the person what changed in a copy, and saves what they type`() = runBlocking<Unit> {
+        start()
+        val copies = checkouts()
+        val copy = copies.open("c", "o/r", null)
+        val desk = Workbench("c", listOf(Mount("r", "github.com/o/r", "k", readOnly = false, copy), Mount("locked", "x", "l", readOnly = true, LocalFiles(temp.newFolder("locked")))), UndoLog(ChatStore(dir)))
+        // Looking doesn't make a copy.
+        assertEquals(listOf("r" to true, "locked" to false), desk.changes().places.map { it.name to it.repository })
+        assertEquals(0, downloads)
+        copy.write("src/a.txt", "one\nTWO\nthree\nfour\n".encodeToByteArray(), copy.version("src/a.txt"))
+        copy.write("b.bin", byteArrayOf(0, 1), null)
+        copy.remove("src/gone.txt")
+        assertEquals(
+            listOf(ChangedFile("k", "b.bin", EditKind.MADE, waits = true), ChangedFile("k", "src/a.txt", EditKind.CHANGED, 2, 1, true), ChangedFile("k", "src/gone.txt", EditKind.DELETED, 0, 1, true)),
+            desk.changes().files,
+        )
+        assertEquals(PanelAnswer.Change("one\ntwo\nthree\n", "one\nTWO\nthree\nfour\n"), desk.change("k", "src/a.txt"))
+        assertEquals("It isn't a text file.", desk.change("k", "b.bin").problem)
+        assertEquals(listOf("src" to true, ".gitattributes" to false), desk.folder("k", "").entries.take(2).map { it.name to it.folder })
+        val file = desk.file("k", "src/a.txt")
+        val saved = desk.answer(PanelAsk.Save("k", "src/a.txt", "one\n", file.version)) as PanelAnswer.Saved
+        assertEquals("one\n" to saved.version, desk.file("k", "src/a.txt").run { text to version })
+        suspend fun no(ask: PanelAsk) = try { desk.answer(ask); "" } catch (e: ChatException) { e.message!! }
+        assertTrue("changed since you opened it" in no(PanelAsk.Save("k", "src/a.txt", "mine", file.version)))
+        assertTrue("already a file" in no(PanelAsk.Save("k", "run.sh", "mine", null)))
+        assertTrue("reading only" in no(PanelAsk.Save("l", "new.txt", "mine", null)))
+        assertTrue("outside" in no(PanelAsk.File("k", "../x")))
+        assertTrue("text file" in no(PanelAsk.File("k", "b.bin")))
+        assertTrue("doesn't work in that folder" in no(PanelAsk.File("other", "a")))
+    }
 }

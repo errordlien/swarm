@@ -45,6 +45,7 @@ import app.swarm.core.HiveCopy
 import app.swarm.core.LocalFiles
 import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Mail
+import app.swarm.core.LineNote
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
@@ -54,11 +55,16 @@ import app.swarm.core.PcBrowser
 import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
+import app.swarm.core.WorkPlace
+import app.swarm.core.PanelAsk
+import app.swarm.core.PanelAnswer
+import app.swarm.core.FolderEntry
+import app.swarm.core.ChangedFile
+import app.swarm.core.PullState
+import app.swarm.core.PullCheck
+import app.swarm.core.Pull
 import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
-import app.swarm.core.Pull
-import app.swarm.core.PullCheck
-import app.swarm.core.PullState
 import app.swarm.core.Repeat
 import app.swarm.core.Role
 import app.swarm.core.Screen
@@ -94,6 +100,9 @@ import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.DocEditor
 import app.swarm.ui.DocPopup
+import app.swarm.ui.CodeDesk
+import app.swarm.ui.CodePart
+import app.swarm.ui.OpenFile
 import app.swarm.ui.Edits
 import app.swarm.ui.GuideEditor
 import app.swarm.ui.HoneyButton
@@ -783,8 +792,29 @@ class ScreensTest {
         val chat = Conversation("pulls", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1), Message("b", "a", Role.ASSISTANT, "The pull request is open.", createdAt = 2), news, Message("d", "x-github-team", Role.ASSISTANT, "Having a look.", createdAt = 4)), "d", pulls = listOf(failed, ready, ready.copy(number = 5, title = "Old one", state = PullState.MERGED, ready = false)))
         ChatStore(folder.root).saveChat(chat)
         draw("pulls-wide", 1180, 700, dark = true, open = "pulls")
-        draw("pulls-panel", 520, 1500, dark = false, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!, DesktopPlatform()) {} }
+        draw("pulls-panel", 520, 1500, dark = false, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!.state.value, swarm!!, DesktopPlatform(), CodeDesk()) {} }
         draw("pulls-phone", 400, 500, dark = false, open = "pulls")
+    }
+
+    @Test fun `draws the changes and files beside a chat`() {
+        val was = "fun total(prices: List<Int>): Int {\n    var sum = 0\n    for (p in prices) sum += p\n    return sum\n}\n"
+        val now = "fun total(prices: List<Int>): Int {\n    val sum = prices.sum()\n    // With GST\n    return sum * 11 / 10\n}\n"
+        val chat = Conversation("desk", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1)), "a", folder = folder.root.path)
+        val file = ChangedFile("k", "src/Quote.kt", EditKind.CHANGED, 3, 3)
+        val answers: suspend (PanelAsk) -> PanelAnswer = { asked ->
+            when (asked) {
+                is PanelAsk.Changes -> PanelAnswer.Changes(listOf(WorkPlace("k", "quotes", "github.com/acme/quotes", repository = true)), listOf(file, ChangedFile("k", "src/main/kotlin/QuoteTest.kt", EditKind.MADE, 12, 0), ChangedFile("k", "old.png", EditKind.DELETED)))
+                is PanelAsk.Change -> PanelAnswer.Change(was, now)
+                else -> PanelAnswer.Folder(listOf(FolderEntry("docs", true), FolderEntry("src", true), FolderEntry("README.md", false), FolderEntry("run.sh", false)))
+            }
+        }
+        val note = LineNote("k", "quotes/src/Quote.kt", 4, false, "    return sum * 11 / 10", "Round this to the cent.")
+        fun desk(part: CodePart) = CodeDesk().apply { shown = true; this.part = part; unfolded += "k" to "src/Quote.kt"; notes = listOf(note); writing = note.copy(line = 3, text = "Say which rate") }
+        var swarm: SwarmController? = null
+        fun panel(name: String, desk: CodeDesk, dark: Boolean) = draw(name, 560, 760, dark, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!.state.value, swarm!!, DesktopPlatform(), desk, answers) {} }
+        panel("desk-changes", desk(CodePart.CHANGES), dark = true)
+        panel("desk-files", desk(CodePart.FILES), dark = false)
+        panel("desk-editor", desk(CodePart.FILES).apply { this.file = OpenFile("k", "src/Quote.kt", now + "\n", now, "1") }, dark = true)
     }
 
     @Test fun `draws changes to code`() {

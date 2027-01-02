@@ -803,12 +803,23 @@ internal class Engine(
     /** The folder picked for a chat that has no others. */
     private fun alone(folder: File, work: Work) = Mount("", "", folder.path, readOnly = false, LocalFiles(folder), folder).recorded(work.recorder)
 
-    private fun copies(work: Work, token: String?): RepoTools {
-        val taken = places(work).mapTo(HashSet()) { it.name.lowercase() }
-        return RepoTools(gitHub, token, work.repos.associate { repository ->
+    /** What each repository goes by beside [folders]. */
+    private fun copyNames(repos: List<String>, folders: List<Mount>): Map<String, String> {
+        val taken = folders.mapTo(HashSet()) { it.name.lowercase() }
+        return repos.associateBy { repository ->
             val (owner, name) = repository.split('/')
-            (sequenceOf(name, "$owner-$name") + generateSequence(2) { it + 1 }.map { "$owner-$name-$it" }).first { taken.add(it.lowercase()) } to checkouts.open(work.chatId, repository, token, work.recorder)
-        })
+            (sequenceOf(name, "$owner-$name") + generateSequence(2) { it + 1 }.map { "$owner-$name-$it" }).first { taken.add(it.lowercase()) }
+        }
+    }
+
+    /** The files of a chat for the person: the [folders] it works in and its copies of [repos]. */
+    suspend fun workbench(chatId: String, folders: List<Mount>, repos: List<String>): Workbench {
+        val token = gitHubToken()
+        return Workbench(chatId, folders + RepoTools(gitHub, token, copyNames(repos, folders).mapValues { (_, repository) -> checkouts.open(chatId, repository, token) }).mounts, undoing)
+    }
+
+    private fun copies(work: Work, token: String?): RepoTools {
+        return RepoTools(gitHub, token, copyNames(work.repos, places(work)).mapValues { (_, repository) -> checkouts.open(work.chatId, repository, token, work.recorder) })
     }
 
     /** Hands a question to a reader that knows nothing else: see [READER]. */

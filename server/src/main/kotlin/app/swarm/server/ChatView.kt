@@ -71,6 +71,9 @@ import app.swarm.core.says
 import app.swarm.core.stage
 import app.swarm.core.thread
 import app.swarm.core.toolArguments
+import app.swarm.core.worksInFiles
+import app.swarm.core.PanelAnswer
+import app.swarm.core.compare
 import app.swarm.core.undoOffer
 import app.swarm.core.visible
 import java.util.IdentityHashMap
@@ -265,6 +268,30 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
     }
 }
 
+/** What's beside a chat that works on code. */
+internal fun benchView(answer: PanelAnswer, path: String): JsonObject = buildJsonObject {
+    when (answer) {
+        is PanelAnswer.Changes -> {
+            val names = answer.places.associate { it.key to it.name }
+            putAll("places", answer.places.map { p -> buildJsonObject { put("key", p.key); put("name", visible(p.name)); put("where", visible(p.where)); if (p.readOnly) put("readOnly", true); if (p.repository) put("repository", true) } })
+            putAll("files", answer.files.map { f ->
+                buildJsonObject {
+                    val whole = visible(names[f.key].orEmpty().let { if (it.isEmpty()) f.path else "$it/${f.path}" })
+                    put("key", f.key); put("path", f.path); put("whole", whole); put("name", whole.substringAfterLast('/')); put("within", whole.substringBeforeLast('/', "")); put("kind", f.kind.name)
+                    f.added?.let { put("added", it); put("removed", f.removed) }
+                }
+            })
+            if (answer.more > 0) put("more", answer.more)
+        }
+        is PanelAnswer.Change -> answer.problem?.let { put("problem", it) } ?: put("rows", rows(compare(answer.before.orEmpty(), answer.after.orEmpty())))
+        is PanelAnswer.Folder -> { putAll("entries", answer.entries.map { e -> buildJsonObject { put("name", e.name); if (e.folder) put("folder", true) } }); if (answer.more > 0) put("more", answer.more) }
+        is PanelAnswer.File -> { put("text", answer.text); put("version", answer.version); put("inks", if (answer.text.length > MOST_COLOURED) JsonArray(emptyList()) else codeView(answer.text, path.substringAfterLast('.', ""))) }
+        is PanelAnswer.Saved -> put("version", answer.version)
+        PanelAnswer.Done -> Unit
+    }
+}
+internal const val MOST_COLOURED = 60_000
+
 private fun pullView(p: Pull) = buildJsonObject {
     put("repository", p.repository); put("number", p.number); put("short", visible(p.short)); put("title", visible(p.title)); put("about", p.about); put("link", p.link); put("base", visible(p.base)); put("status", p.status)
     put("mark", if (p.bad) "bad" else if (p.ready || p.state == PullState.MERGED) "good" else "waits")
@@ -335,6 +362,7 @@ internal fun JsonObjectBuilder.chats(s: SwarmState, main: String, drawn: Drawn, 
         put("id", open.id)
         if (open.planning) put("planning", true)
         open.checklist()?.let { put("checklist", checksView(it)) }
+        if (s.worksInFiles(open)) put("files", true)
         if (open.pulls.isNotEmpty()) putAll("pulls", open.pullsSorted.map(::pullView))
         put("path", JsonArray(path.map { JsonPrimitive(it.id) }))
         // Which of its versions each message is.

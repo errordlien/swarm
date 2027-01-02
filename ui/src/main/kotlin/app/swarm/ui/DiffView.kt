@@ -35,19 +35,19 @@ private val Removed = Color(0xFFF85149).copy(alpha = 0.18f)
 private val Wide = 620.dp
 
 /** One line in a single column: its number, its sign, the text, and how to colour it. */
-private class Line(val number: Int?, val sign: String, val text: String, val colour: Color, val skipped: Int = 0)
+internal class DiffLine(val number: Int?, val sign: String, val text: String, val colour: Color, val skipped: Int = 0)
 
 /** With one column, what was taken out comes before what replaced it, a whole stretch at a time. */
-private fun single(rows: List<DiffRow>): List<Line> = buildList {
-    val added = mutableListOf<Line>()
+internal fun single(rows: List<DiffRow>): List<DiffLine> = buildList {
+    val added = mutableListOf<DiffLine>()
     fun settle() { addAll(added); added.clear() }
     rows.forEach { row ->
         when {
-            row.skipped > 0 -> { settle(); add(Line(null, "", "", Color.Unspecified, row.skipped)) }
-            row.same -> { settle(); add(Line(row.right, " ", row.new!!, Color.Unspecified)) }
+            row.skipped > 0 -> { settle(); add(DiffLine(null, "", "", Color.Unspecified, row.skipped)) }
+            row.same -> { settle(); add(DiffLine(row.right, " ", row.new!!, Color.Unspecified)) }
             else -> {
-                row.old?.let { add(Line(row.left, "-", it, Removed)) }
-                row.new?.let { added += Line(row.right, "+", it, Added) }
+                row.old?.let { add(DiffLine(row.left, "-", it, Removed)) }
+                row.new?.let { added += DiffLine(row.right, "+", it, Added) }
             }
         }
     }
@@ -101,15 +101,15 @@ private fun RowScope.Half(number: Int?, text: String?, colour: Color) {
 }
 
 @Composable
-private fun Number(number: Int?) = DisableSelection {
+internal fun Number(number: Int?) = DisableSelection {
     Text(number?.toString().orEmpty(), Modifier.width(44.dp).padding(end = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), textAlign = TextAlign.End, fontFamily = Look.code, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
-private fun Code(text: String, modifier: Modifier) = Text(text, modifier, fontFamily = Look.code, style = MaterialTheme.typography.bodySmall)
+internal fun Code(text: String, modifier: Modifier) = Text(text, modifier, fontFamily = Look.code, style = MaterialTheme.typography.bodySmall)
 
 @Composable
-private fun Skipped(lines: Int) = DisableSelection {
+internal fun Skipped(lines: Int) = DisableSelection {
     Text(
         if (lines == 1) "1 line that stays the same" else "$lines lines that stay the same",
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 14.dp, vertical = 3.dp),
