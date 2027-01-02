@@ -85,3 +85,17 @@ details > summary { cursor: pointer; color: var(--quiet); }
   nav { margin: 0; width: 100%; }
   nav button { flex: 1; padding: .5rem .2rem; font-size: .9rem; }
 }
+[hidden] { display: none !important; }
+h2.flat { margin: 0; }
+select.short { width: auto; }
+button.open, button.memory { display: flex; align-items: center; gap: .8rem; width: 100%; text-align: left; font-weight: 400; background: none; border-radius: 10px; padding: .6rem .4rem; }
+.open .grow, .memory .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .15rem; overflow-wrap: anywhere; }
+.open:hover, button.memory:hover { background: var(--raised); }
+.memories { display: flex; flex-direction: column; }
+.memories h3 { margin: 1rem 0 .2rem; }
+label.memory { flex-direction: row; align-items: center; gap: .8rem; color: var(--text); font-size: 1rem; padding: .6rem .4rem; cursor: pointer; }
+button.memory, label.memory { border-bottom: 1px solid var(--line); border-radius: 0; }
+mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 3px; }
+.choices button { padding: .35rem .9rem; font-size: .9rem; }
+.choices button[aria-pressed=true] { background: var(--soft); color: var(--on-soft); }
+.prompt { white-space: pre-wrap; overflow-wrap: anywhere; }

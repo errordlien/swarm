@@ -1,14 +1,15 @@
 package app.swarm.server
 
-import app.swarm.core.choice
-import app.swarm.core.isWatchChat
-import app.swarm.core.modelGroups
-import app.swarm.core.nameOf
-import app.swarm.core.moment
 import app.swarm.core.CallState
+import app.swarm.core.ChatException
+import app.swarm.core.MAX_FOUND
+import app.swarm.core.MAX_NOTE
+import app.swarm.core.MAX_NOTES
+import app.swarm.core.MEMORY_PROMPT
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
+import app.swarm.core.Note
 import app.swarm.core.watchDefault
 import app.swarm.core.usable
 import app.swarm.core.here
@@ -17,12 +18,21 @@ import app.swarm.core.ModelPick
 import app.swarm.core.Role
 import app.swarm.core.ServerAccess
 import app.swarm.core.SwarmController
+import app.swarm.core.SwarmState
 import app.swarm.core.ToolServer
+import app.swarm.core.WatchRun
+import app.swarm.core.choice
+import app.swarm.core.isWatchChat
+import app.swarm.core.lookTwice
+import app.swarm.core.memorySources
+import app.swarm.core.modelGroups
+import app.swarm.core.moment
+import app.swarm.core.nameOf
+import app.swarm.core.newTo
 import app.swarm.core.providerPresets
 import app.swarm.core.qrCode
 import app.swarm.core.serverPresets
 import app.swarm.core.visible
-import app.swarm.core.WatchRun
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -31,6 +41,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.time.LocalDate
 
 internal fun JsonObjectBuilder.putAll(name: String, all: Iterable<JsonElement>) { put(name, JsonArray(all.toList())) }
 private fun texts(all: Iterable<String>) = JsonArray(all.map(::JsonPrimitive))
@@ -151,7 +162,12 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
     put("webPages", set.webPages)
     put("routine", set.routine)
     put("memory", set.memory)
-    putAll("notes", s.notes.map { buildJsonObject { put("id", it.id); put("text", it.text) } })
+    put("learn", set.learn)
+    put("learnLimit", set.learnLimit)
+    put("learnSpent", if (set.learnSpentOn == LocalDate.now().toString()) set.learnSpent else 0)
+    put("memories", s.notes.size)
+    // So that the page knows when to ask for them again.
+    put("memoriesAre", sha256(memoriesView(s).toString()).take(16))
     putAll("grants", (p.allowed + set.watchGrants).map { g ->
         val where = when { isWatchChat(g[0]) -> "Watch: ${mine.firstOrNull { it.second.chatId == g[0] }?.let { visible(it.second.title) } ?: "a deleted one"}"; g[0] == Assistant.MAIN -> "In our chat"; g[0].startsWith(Assistant.TASK) -> p.tasks.firstOrNull { it.id == g[0].removePrefix(Assistant.TASK) }?.let { "Task: ${it.title}" } ?: "A deleted task"; else -> "A chat in the Swarm app" }
         // For a web page that's the site. For a tool server it repeats the name.
@@ -179,4 +195,29 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
 /** Each of a server's tools, and what it may do. Only for who asks: it's too much to send with every change of the page. */
 internal fun toolsView(x: ToolServer): List<JsonObject> = x.tools.map { t ->
     buildJsonObject { put("name", t.name); put("title", visible(t.title ?: t.name).take(100)); put("about", visible(t.description).take(300)); put("reads", t.reads); put("may", x.permission(t.name).name) }
+}
+
+/** Everything that's remembered. Only for who asks: it's too much to send with every change of the page. */
+internal fun memoriesView(s: SwarmState): JsonObject = buildJsonObject {
+    put("prompt", MEMORY_PROMPT)
+    put("most", MAX_NOTES)
+    put("longest", MAX_NOTE)
+    putAll("sources", memorySources.map { (name, url) -> buildJsonObject { put("name", name); put("url", url) } })
+    putAll("all", s.notes.map { n ->
+        buildJsonObject {
+            put("id", n.id); put("text", n.text); put("at", n.changedAt); put("core", n.core)
+            if (n.from != null) { put("later", true); s.chats[n.from]?.let { put("chat", visible(it.title)) } }
+        }
+    })
+}
+
+/** What was found in another assistant's memories, those to look at twice first. */
+internal fun foundView(raw: List<String>, notes: List<Note>): JsonObject {
+    val all = raw.newTo(notes).sortedByDescending(::lookTwice)
+    if (all.isEmpty()) throw ChatException("Swarm didn't find anything new in that.")
+    return buildJsonObject {
+        putAll("found", all.map { buildJsonObject { put("text", it); put("twice", lookTwice(it)) } })
+        if (raw.size >= MAX_FOUND) put("cut", MAX_FOUND)
+        put("room", (MAX_NOTES - notes.size).coerceAtLeast(0))
+    }
 }
