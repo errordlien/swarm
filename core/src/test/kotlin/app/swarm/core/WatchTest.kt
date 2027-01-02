@@ -3,7 +3,9 @@ package app.swarm.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -307,11 +309,13 @@ class WatchTest {
         val me = watch().on
         suspend fun cut(vararg calls: ToolCall) {
             swarm.close()
+            // All of it, or something it was still saving could land on top of what's written here.
+            scope.coroutineContext[Job]!!.cancelAndJoin()
             val store = ChatStore(folder.root)
             val at = now()
             store.saveSettings(store.loadSettings().let { s -> s.copy(projects = s.projects.map { p -> p.watch("w1") { it.copy(last = WatchRun(at)) } }) })
             store.saveChat(Conversation("watch-w1", "Price", at, at, listOf(Message("a", null, Role.USER, "Check the price", createdAt = at), Message("b", "a", Role.ASSISTANT, "", steps = calls.map { Step(calls = listOf(it)) }, createdAt = at + 1, state = MessageState.STREAMING)), "b", projectId = MAIN_CHANNEL.id))
-            scope.cancel(); scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             asked.clear()
             create()
         }
