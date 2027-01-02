@@ -457,6 +457,8 @@ data class Settings(
     val sharedFolders: List<String> = emptyList(),
     /** Replies stopped here that a linked device hasn't been told about yet: message to device. */
     val unsentStops: Map<String, String> = emptyMap(),
+    /** The server that has taken over this device's work, so nothing's left here for it. */
+    val movedTo: String? = null,
     /**
      * Chats that were deleted, with the start of each message's id. Linked
      * devices delete them too, unless theirs has a message that isn't here.

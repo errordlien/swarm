@@ -107,7 +107,16 @@ data class SwarmState(
     val arrived: Int = 0,
     /** Something to tell the person once. */
     val alert: String? = null,
+    /** This is the server that does the work. */
+    val leads: Boolean = false,
+    /** The linked server that does the work, once this device has handed it over. */
+    val homeId: String? = null,
 ) {
+    /** The server that does the work of all chats, if there is one. This device then only shows them. */
+    val home: Device? get() = homeId?.let { id -> settings.devices.firstOrNull { it.id == id && it.home && it.chats } }
+    /** Whether the work is done on a server, this one or another, whatever devices the models and files are on. */
+    internal val central: Boolean get() = leads || home != null
+
     val open: Conversation? get() = openId?.let(chats::get)
     /** Whose coordinator hears what's said next, with no chat open: the project on screen, or Main. Null for a separate chat. */
     val host: Project? get() = if (openId != null || solo) null else project ?: channels.first()
@@ -132,6 +141,10 @@ data class SwarmState(
 
     /** The linked device the picked model runs on, or null for this one. */
     val device: Device? get() = model?.device?.let { id -> settings.devices.firstOrNull { it.id == id } }
+    /** The device to name beside a model, or null if that says nothing: it's this one, or the server that does the work anyway. */
+    val lender: Device? get() = device?.takeIf { it.id != home?.id }
+    /** The linked device that has [folder], or null for this one. */
+    val folderDevice: Device? get() = tied?.let { id -> settings.devices.firstOrNull { it.id == id } }
     val folder: String? get() = if (target == null) draftFolder else target?.let { allowed(it.folder, it.tied?.takeIf { place -> place != HERE }) }
 
     /** [folder], if the AI may work there. A chat from a linked device can name one that nobody allowed. */
@@ -255,7 +268,7 @@ class SwarmController(
     /** Whether this one does all the work of its chats itself, borrowing models, folders and tools from linked devices rather than handing them the job. */
     private val leads: Boolean = false,
 ) {
-    private val mutable = MutableStateFlow(SwarmState())
+    private val mutable = MutableStateFlow(SwarmState(leads = leads))
     val state: StateFlow<SwarmState> = mutable.asStateFlow()
 
     private val keys = ConcurrentHashMap<String, String>()
@@ -285,11 +298,12 @@ class SwarmController(
     private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools)
     private val documents = Documents(store, pdf)
     private val folders = LinkedFolders(places, { state.value }, scope, keys::get, ::cloudFiles) { device, ask, content -> links.folder(device, ask, content) }
-    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client) { busy -> mutable.update { it.copy(hosting = busy) } }
+    private val host = Host(scope, store, engine, { state.value.settings }, keys::get, folders, { links.trusts(it) }, runsWatches, watchKeeper != null, { storage().takeIf { keepsChats && state.value.settings.hive?.chats == true } }, ::ownBox, ::ownBrowser, browsing::hold, client, leads) { busy -> mutable.update { it.copy(hosting = busy) } }
     private val matrix = Matrix(baseHttp, door)
     private val trust = DeviceTrust(mutable, keys, matrix, store.matrix, { writeKeys() }, second)
     private val account = SettingsSync(mutable, keys, matrix, scope, now, Synced(), trust, second)
     private val sync = ChatSync(mutable, store) { ids -> ids.forEach { keep(it) }; saveSettings(); endLostTeams(); links.changed() }
+    private val live = Live(mutable, sync)
     private val links: Links = Links()
     private val serverChats = ServerChats(mutable, sync, store, scope, baseHttp, now, account::session, { links.identity() }, { ids -> ids.forEach { keep(it) }; saveSettings(); endLostTeams(); links.changed() }, second)
     private val watches = Watches(mutable, scope, now, Watching(), watchKeeper)
@@ -322,7 +336,7 @@ class SwarmController(
                     .onSuccess { it?.let(keys::putAll) }
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet() + settings.projects.flatMap { p -> p.docs.flatMap { it.files } }) }
-                mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem) }
+                mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem, homeId = settings.devices.firstOrNull { d -> !leads && d.home && d.chats }?.id) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
                 // With settings that couldn't be read, every password would look left over.
@@ -331,6 +345,7 @@ class SwarmController(
                 account.loaded()
                 scope.launch { links.keepUp() }
                 scope.launch { links.tellOffers() }
+                if (!leads) scope.launch { links.liveAtHome() }
                 if (keepsChats) serverChats.start()
                 // A new Swarm can come with a new sandbox.
                 if (docker != null && settings.dockerCode && settings.dockerTried != docker.version) useDocker(true)
@@ -343,7 +358,8 @@ class SwarmController(
                 scope.launch { watchRequests() }
                 if (runsWatches) scope.launch { startWatches() }
                 if (catchesUp) scope.launch { catchUp() }
-                chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> if (handedTo(m) == null) show(chat.id, m.stopped(CLOSED)) else start(chat.id, m) { links.follow(chat.id, m, null) } } }
+                // The server says how those are, if it does the work.
+                if (state.value.home == null) chats.forEach { chat -> chat.messages.filter { it.state == MessageState.STREAMING }.forEach { m -> if (handedTo(m) == null) show(chat.id, m.stopped(CLOSED)) else start(chat.id, m) { links.follow(chat.id, m, null) } } }
             }
         }
     }
@@ -552,7 +568,7 @@ class SwarmController(
     }
 
     fun delete(id: String) {
-        halt(id)
+        if (state.value.chats[id]?.busy == true || state.value.home == null) halt(id)
         browsing.forget(id)
         dropMail(setOf(id))
         mutable.update { s ->
@@ -589,14 +605,14 @@ class SwarmController(
         val s = state.value
         val id = s.target?.id
         if (folder == null) return if (id == null) mutable.update { it.copy(draftFolder = null) } else change(id) { it.copy(folder = null) }
-        val place = on ?: s.tied ?: s.model?.device ?: HERE
+        val place = on ?: s.tied ?: s.model?.device?.takeIf { s.home == null } ?: HERE
         if (place == HERE) {
             mutable.update { it.copy(settings = it.settings.copy(pickedFolders = it.settings.pickedFolders.orEmpty() + folder)) }
             saveSettings()
         }
         val model = s.usable(s.picked, place)
         // The folder ties the chat by itself, for as long as it's there. Only a choice from before has to follow.
-        val explicit = place.takeIf { model == null || (if (id == null) s.draftRunsOn else s.target?.runsOn) != null }
+        val explicit = place.takeIf { s.home != null || model == null || (if (id == null) s.draftRunsOn else s.target?.runsOn) != null }
         if (id == null) mutable.update { it.copy(draftFolder = folder, draftModel = model ?: it.draftModel, draftRunsOn = explicit) }
         else change(id) { it.copy(folder = folder, model = model ?: it.model, runsOn = explicit, runsOnAt = if (explicit == it.runsOn) it.runsOnAt else maxOf(now(), it.runsOnAt + 1)) }
     }
@@ -655,7 +671,7 @@ class SwarmController(
         )
         // What was waiting for this chat goes ahead of it, so it's all answered together.
         val said = Message(if (cut != null) refiningId() else newId(), parentId = null, role = Role.USER, text = text.trim(), attachments = attachments, research = research, review = review, skill = skill, createdAt = 0)
-        val sent = deliver(chat, if (s.onTeam(chat)) s.mailFor(chat.id) else emptyList(), model, said, quiet = false, cut = cut)
+        val sent = deliver(chat, if (s.home == null && s.onTeam(chat)) s.mailFor(chat.id) else emptyList(), model, said, quiet = false, cut = cut)
         // Only now that the chat is busy again, or whatever waits for it to be free would get in first.
         cut?.job?.cancel()
         sent
@@ -674,7 +690,8 @@ class SwarmController(
             cut = Cut(reply, replies[chatId], reply.id in s.settings.awaited)
             s.copy(chats = s.chats + (chatId to chat.replace(reply.stopped(STOPPED))), settings = s.settings.copy(awaited = s.settings.awaited - reply.id))
         }
-        cut?.reply?.run { handedTo(this)?.let { links.stop(it, id) } }
+        // A server that does the work sees to that when it gets what was said instead.
+        if (state.value.home == null) cut?.reply?.run { handedTo(this)?.let { links.stop(it, id) } }
         return cut
     }
 
@@ -738,6 +755,7 @@ class SwarmController(
 
     /** Stops a project's coordinator and all its threads, and forgets what was still to be done. */
     fun stopTeam(projectId: String) {
+        if (links.tellHome(Act.TEAM, projectId)) return
         val ids = state.value.chats.values.filter { it.projectId == projectId && (it.isThread || it.isCoordinator) }.map { it.id }.toSet()
         // First, or stopping one would let the next one start.
         dropMail(ids)
@@ -746,6 +764,7 @@ class SwarmController(
 
     /** Stops one thread, including what it was about to do. */
     fun stopThread(id: String) {
+        if (links.tellHome(Act.THREAD, id)) return
         dropMail(setOf(id))
         halt(id)
         pump()
@@ -753,6 +772,7 @@ class SwarmController(
 
     /** Lets a coordinator that's waiting for the person answer its threads. */
     fun carryOn(chatId: String) {
+        if (links.tellHome(Act.CARRY_ON, chatId)) return
         val s = state.value
         val chat = s.chats[chatId] ?: return
         deliver(chat, s.mailFor(chatId), s.model.takeIf { s.openId == chatId } ?: s.modelOf(chat), null, quiet = true)
@@ -760,7 +780,7 @@ class SwarmController(
 
     /** Won't have the waiting mail of these chats answered. It's put in them all the same, so nobody loses it. */
     private fun dropMail(chats: Set<String>) {
-        if (state.value.settings.mail.none { it.to in chats }) return
+        if (state.value.home != null || state.value.settings.mail.none { it.to in chats }) return
         mutable.update { s -> chats.fold(s) { now, id -> now.shelving(id) } }
         saveSettings()
         chats.forEach { id -> scope.launch { keep(id) } }
@@ -784,7 +804,7 @@ class SwarmController(
     }
 
     /** A project can be deleted on another device while its threads work here. */
-    private fun endLostTeams() = state.value.settings.projects.filter { it.deleted }.forEach { project ->
+    private fun endLostTeams() = if (state.value.home != null) Unit else state.value.settings.projects.filter { it.deleted }.forEach { project ->
         val s = state.value
         val team = s.chats.values.filter { it.projectId == project.id && (it.isThread || it.isCoordinator) }
         if (team.any { chat -> chat.busy || s.mailFor(chat.id).isNotEmpty() }) stopTeam(project.id)
@@ -848,8 +868,8 @@ class SwarmController(
                 val models = s.threadModels(coordinator)
                 val model = models[change.model] ?: models.values.firstOrNull() ?: coordinator.model
                 // A folder belongs to one device.
-                val folder = coordinator.folder.takeIf { model?.device == coordinator.model?.device }
-                val chat = Conversation(change.id, change.title, now(), now(), model = model, folder = folder, projectId = coordinator.projectId, projectAt = now(), runsOn = coordinator.runsOn, runsOnAt = if (coordinator.runsOn == null) 0 else now())
+                val folder = coordinator.folder.takeIf { s.leads || model?.device == coordinator.model?.device }
+                val chat = Conversation(change.id, change.title, now(), now(), model = model, folder = folder, projectId = coordinator.projectId, projectAt = now(), runsOn = coordinator.runsOn ?: coordinator.tied.takeIf { s.leads }, runsOnAt = if (coordinator.runsOn == null) 0 else now())
                 if (change.id in s.chats) s else s.copy(chats = s.chats + (chat.id to chat)).posting(Mail(mailId(chat.id), chat.id, change.task, now()))
             }
             is TeamChange.Tell -> if (s.chats[change.thread]?.let { it.isThread && it.projectId == coordinator.projectId } == true) s.posting(Mail(change.id, change.thread, change.text, now())) else s
@@ -909,6 +929,7 @@ class SwarmController(
 
     /** Picks up where threads were when Swarm last closed. */
     private fun resumeTeams() {
+        if (state.value.home != null) return
         mutable.update { s ->
             s.settings.awaited.entries.fold(s) { now, (id, chat) ->
                 val reply = s.chats[chat]?.messages?.firstOrNull { it.id == id }
@@ -925,7 +946,7 @@ class SwarmController(
 
     /** Gives waiting mail to every chat that's free for it. */
     private fun pump() = synchronized(starting) {
-        while (!closing) {
+        while (!closing && state.value.home == null) {
             val s = state.value
             val lost = s.settings.mail.map { it.to }.filter { to -> s.chats[to]?.let(s::onTeam) != true }.toSet()
             if (lost.isNotEmpty()) dropMail(lost)
@@ -937,16 +958,16 @@ class SwarmController(
     }
 
     /** Puts mail in a chat, and then what the person said, if anything, and has it answered. */
-    private fun deliver(chat: Conversation, mail: List<Mail>, model: ModelRef?, message: Message?, quiet: Boolean, cut: Cut? = null): Boolean = synchronized(starting) {
+    private fun deliver(chat: Conversation, mail: List<Mail>, model: ModelRef?, message: Message?, quiet: Boolean, cut: Cut? = null, replyId: String = newId()): Boolean = synchronized(starting) {
         val first = now()
         val at = first + mail.size
         val posted = mail.inside(chat.leafId, first)
         val parent = posted.lastOrNull()?.id ?: chat.leafId
         val said = posted + listOfNotNull(message?.copy(parentId = parent, createdAt = at))
         if (said.isEmpty()) return false
-        if (model != null) return ask(chat, said, model, quiet = quiet, mail = mail, reports = mail.isNotEmpty() || cut?.awaited == true, cut = cut)
+        if (model != null) return ask(chat, said, model, quiet = quiet, mail = mail, reports = mail.isNotEmpty() || cut?.awaited == true, cut = cut, replyId = replyId)
         // Its model is gone. Said in the chat, or this would be tried over and over.
-        val reply = Message(parentId = said.last().id, role = Role.ASSISTANT, text = "", createdAt = at + 1, state = MessageState.FAILED, notice = state.value.obstacle(chat.model, chat.tied) ?: "The model for this isn't set up any more. Pick another one, then try again.")
+        val reply = Message(replyId, said.last().id, Role.ASSISTANT, "", createdAt = at + 1, state = MessageState.FAILED, notice = state.value.obstacle(chat.model, chat.tied) ?: "The model for this isn't set up any more. Pick another one, then try again.")
         mutable.update { s ->
             val put = s.copy(
                 chats = s.chats + (chat.id to chat.copy(messages = chat.messages + said + reply, leafId = reply.id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1))),
@@ -962,6 +983,7 @@ class SwarmController(
 
     /** Settles it on the spot, so closing Swarm right after can't leave a linked device working. */
     private fun halt(chatId: String) {
+        if (links.tellHome(Act.HALT, chatId)) return
         val job = replies[chatId]
         state.value.chats[chatId]?.messages?.firstOrNull { it.state == MessageState.STREAMING }?.let { reply ->
             handedTo(reply)?.let { device ->
@@ -1062,9 +1084,9 @@ class SwarmController(
     }
 
     /** The device that's writing [reply], or null if that's this one. */
-    private fun handedTo(reply: Message): String? = reply.model?.device?.takeIf { id -> !leads || state.value.settings.devices.none { it.id == id && it.lends } }
+    private fun handedTo(reply: Message): String? = state.value.home?.id ?: reply.model?.device?.takeIf { id -> !leads || state.value.settings.devices.none { it.id == id && it.lends } }
 
-    private fun ask(chat: Conversation, said: List<Message>, model: ModelRef, turn: Turn? = null, quiet: Boolean = turn != null, mail: List<Mail> = emptyList(), reports: Boolean = mail.isNotEmpty(), cut: Cut? = null): Boolean = synchronized(starting) {
+    private fun ask(chat: Conversation, said: List<Message>, model: ModelRef, turn: Turn? = null, quiet: Boolean = turn != null, mail: List<Mail> = emptyList(), reports: Boolean = mail.isNotEmpty(), cut: Cut? = null, replyId: String = newId()): Boolean = synchronized(starting) {
         val settings = state.value.settings
         val borrowed = borrowed(model)
         val provider = borrowed?.first ?: settings.provider(model.providerId)
@@ -1073,18 +1095,20 @@ class SwarmController(
         if (state.value.chats[chat.id]?.messages.orEmpty().any { it.state == MessageState.STREAMING }) return false
         val at = maxOf(now(), said.lastOrNull()?.createdAt ?: 0)
         val reply = Message(
-            parentId = said.lastOrNull()?.id ?: chat.leafId, role = Role.ASSISTANT, text = "", model = model,
+            id = replyId, parentId = said.lastOrNull()?.id ?: chat.leafId, role = Role.ASSISTANT, text = "", model = model,
             // Sorts after the message it answers, even within one millisecond.
             createdAt = at + 1, state = MessageState.STREAMING,
         )
         val started = chat.copy(
             messages = chat.messages + said + reply, leafId = reply.id, updatedAt = at, changedAt = maxOf(at, chat.changed + 1), model = model,
         ).let { if (it.archived) it.filed(false) else it }
+            // Its model can come from anywhere, so that doesn't say any more where the folder is.
+            .let { if (state.value.central && it.folder != null && it.runsOn == null) it.copy(runsOn = chat.tied, runsOnAt = at) else it }
         fun history(now: Conversation) = if (turn?.alone != null) said else now.path(reply.parentId).let { if (turn == null && !chat.isCoordinator) it else recent(it, said.size) }
         val folder = if (leads) null else state.value.allowed(started.folder, model.device)
         mutable.update { s ->
             // A coordinator wants to hear how something it asked for ends.
-            val awaited = if (reports && chat.isThread) s.settings.awaited + (reply.id to chat.id) else s.settings.awaited
+            val awaited = if (reports && chat.isThread && s.home == null) s.settings.awaited + (reply.id to chat.id) else s.settings.awaited
             // The one that was cut short may have got a little further since.
             val end = cut?.let { s.chats[started.id]?.messages?.firstOrNull { m -> m.id == it.reply.id } }
             val next = s.copy(chats = s.chats + (started.id to if (end != null) started.replace(end) else started), settings = s.settings.copy(mail = s.settings.mail - mail.toSet(), awaited = awaited))
@@ -1092,6 +1116,7 @@ class SwarmController(
         }
         if (mail.isNotEmpty() || reports) saveSettings()
         val project = state.value.project(started.projectId)
+        state.value.home?.let { home -> links.handIn(home.id, started, said, reply, next = cut != null || chat.leafId == said.firstOrNull()?.parentId, project); return true }
         fun SwarmState.past() = (chats[started.id] ?: started).let { history(it) to team(it) }
         val before = if (cut == null) state.value.run { history(started) to team(started) } else null
         /** What was said, and how the team is, once the reply that made way has ended. */
@@ -1349,7 +1374,7 @@ class SwarmController(
     private suspend fun known(): String = watches.me.ifEmpty { links.identity().also { watches.me = it } }
 
     /** The devices a watch can run on, by id. Blank is this one, before it has an id. */
-    fun watchDevices(s: SwarmState): Map<String, String> = (if (runsWatches) mapOf(watches.me to "This device") else emptyMap()) + s.settings.devices.filter { it.watches && it.chats }.associate { it.id to it.name }
+    fun watchDevices(s: SwarmState): Map<String, String> = s.home?.let { mapOf(it.id to it.name) } ?: (if (runsWatches) mapOf(watches.me to "This device") else emptyMap()) + s.settings.devices.filter { it.watches && it.chats }.associate { it.id to it.name }
 
     /** Whether a watch is running here, or waits here for an answer. */
     val watchRunning: Boolean get() = watches.active
@@ -1366,7 +1391,7 @@ class SwarmController(
         if (watch.title.isBlank() || watch.task.isBlank()) throw ChatException("A watch needs a name and something to do.")
         if (watch.title.length > Watch.MAX_TITLE || watch.task.length > Watch.MAX_TASK) throw ChatException("That's too long for a watch.")
         if (!runNow && watch.plan.next(Instant.ofEpochMilli(now()), watch.clock) == null) throw ChatException("That time has already gone.")
-        val on = watch.on.ifEmpty { known() }
+        val on = watch.on.ifEmpty { state.value.home?.id ?: known() }
         if (projectId == MAIN_CHANNEL.id && state.value.project(projectId) == null) saveProject(MAIN_CHANNEL)
         val project = state.value.project(projectId) ?: throw ChatException("That channel was deleted.")
         val old = project.watching.firstOrNull { it.id == watch.id }
@@ -1418,7 +1443,7 @@ class SwarmController(
     /** Whether Swarm is in front of the person, so they needn't be told what's on screen. */
     fun looking(on: Boolean) {
         looking = on
-        if (on) { saw(); links.lookAround() }
+        if (on) { saw(); links.lookAround(); links.nudge() }
     }
 
     private fun saw() {
@@ -1666,6 +1691,8 @@ class SwarmController(
     private suspend fun catchUp() {
         val reader = CatchUp(client, { state.value }, keys::get, now, engine.rooms)
         while (!closing) {
+            // The server does this, if it does the work.
+            if (state.value.home != null) { delay(60 * second); continue }
             // It can be switched on another device too, so this goes by what it finds.
             state.value.settings.run { if (!memory) Long.MAX_VALUE else if (learnFrom == Long.MAX_VALUE) now() else learnFrom }.let { from ->
                 if (from != state.value.settings.learnFrom) { mutable.update { it.copy(settings = it.settings.copy(learnFrom = from)) }; saveSettings() }
@@ -1947,8 +1974,252 @@ class SwarmController(
                     if (ask is Ask.Compare) sync.serve(link().id, ask, wire, { trusts(from) }, shared)
                     if (ask is Ask.File) sync.file(ask.id)?.let { wire.send(Told.Ok); wire.send(it) } ?: wire.send(Told.No("It isn't here."))
                 }
+                leads && (ask is Ask.Work || ask is Ask.Do || ask is Ask.Live || (ask is Ask.Reply && mine(ask.messageId) != null) || (ask is Ask.Hold && mine(ask.messageId) != null)) -> {
+                    val shared = { device(from)?.chats == true }
+                    if (!shared()) return wire.send(Told.No("That device isn't sharing chats."))
+                    when (ask) {
+                        is Ask.Work -> wire.send(takeOn(from, ask, wire))
+                        is Ask.Do -> { scope.launch { act(ask) }; wire.send(Told.Ok) }
+                        is Ask.Live -> { takeOver(ask); live.tell(link().id, ask, wire, shared) }
+                        is Ask.Reply -> { engine.answer(ask.messageId, ask.step, ask.call, ask.answer); wire.send(Told.Ok) }
+                        is Ask.Hold -> { mine(ask.messageId)?.let { browsing.hold(it, ask.on) }; wire.send(Told.Ok) }
+                        else -> Unit
+                    }
+                }
+                ask is Ask.Work || ask is Ask.Do || ask is Ask.Live -> wire.send(Told.No("That device doesn't do the work of others any more."))
                 else -> host.serve(from, ask, wire)
             }
+        }
+
+        // A server that does the work: this one
+
+        /** The chat of a reply that's being written here. */
+        private fun mine(messageId: String): String? = state.value.chats.values.firstOrNull { c -> c.messages.any { it.id == messageId && it.state == MessageState.STREAMING } }?.id
+
+        private fun act(ask: Ask.Do) = when (ask.act) {
+            Act.HALT -> halt(ask.id)
+            Act.THREAD -> stopThread(ask.id)
+            Act.TEAM -> stopTeam(ask.id)
+            Act.CARRY_ON -> carryOn(ask.id)
+        }
+
+        /** What an app was still to do for its threads when it found out that this one does that. */
+        private fun takeOver(ask: Ask.Live) {
+            if (ask.mail.isEmpty() && ask.awaited.isEmpty()) return
+            mutable.update { s ->
+                val new = ask.mail.filter { m -> s.settings.mail.none { it.id == m.id } && s.chats[m.to]?.let { c -> c.messages.none { it.id == m.id } } == true }
+                val ended = ask.awaited.filter { (id, chat) -> id !in s.settings.awaited && s.chats[chat]?.messages?.any { it.id == id && it.state != MessageState.STREAMING } == true }
+                ended.keys.fold(s.copy(settings = s.settings.copy(mail = s.settings.mail + new, awaited = s.settings.awaited + ended))) { now, id ->
+                    now.reporting(now.chats.getValue(ended.getValue(id)).messages.first { it.id == id }, cutOff = true)
+                }
+            }
+            saveSettings()
+            pump()
+        }
+
+        /** Answers what the person said in an app. */
+        private suspend fun takeOn(from: String, ask: Ask.Work, wire: Wire): Told {
+            val me = link().id
+            val id = ask.chat.id
+            if (isWatchChat(id)) return Told.No("A watch's own chat can't be written in.")
+            fun here() = state.value.chats[id]
+            // Asked twice, because the first answer got lost on the way.
+            if (here()?.messages?.any { it.id == ask.reply } == true) return Told.Ok
+            val blank = ask.chat.messages.firstOrNull { it.id == ask.reply } ?: return Told.No("There was nothing to answer.")
+            val said = ask.said.mapNotNull { one -> ask.chat.messages.firstOrNull { it.id == one } }
+            val rest = ask.chat.messages.filter { it.id != ask.reply && it.id !in ask.said }
+            val parent = (said.firstOrNull() ?: blank).parentId
+            if (parent != null && rest.none { it.id == parent } && here()?.messages?.any { it.id == parent } != true) return Told.Behind
+            ask.project?.let { sync.adopt(listOf(it), emptyList(), emptyList(), me.takeIf { !trusts(from) }) }
+            val missing = withContext(Dispatchers.IO) { said.flatMap { it.files }.distinctBy { it.id }.filter { !store.hasFile(it.id) } }
+            if (missing.isNotEmpty()) {
+                wire.send(Told.Need(missing.map { it.id }))
+                missing.forEach { file ->
+                    val bytes = wire.read(MAX_FILE.toInt())
+                    if (withContext(Dispatchers.IO) { store.addFile(file.name, file.mime, bytes, file.kind) }.id != file.id) return Told.No("\"${file.name}\" was damaged on the way.")
+                }
+            }
+            return synchronized(starting) {
+                if (here()?.messages?.any { it.id == ask.reply } == true) return@synchronized Told.Ok
+                val last = here()?.leafId
+                val cut = interrupt(id)
+                sync.take(me, ask.chat.copy(messages = rest, leafId = parent))
+                val s = state.value
+                val chat = s.chats[id] ?: return@synchronized Told.No("This chat was deleted on another device.")
+                // Something may have come in since, like a thread's report. What the person said goes after that.
+                val leaf = last?.takeIf { l -> parent == null || chat.path(l).any { it.id == parent } } ?: parent
+                val model = with(ChatSync) { ask.chat.copy(messages = listOf(blank)).local(me).messages.single().model }.let { s.usable(it) }
+                val done = when {
+                    ask.next && said.size == 1 -> deliver(chat.copy(leafId = leaf), if (s.onTeam(chat)) s.mailFor(id) else emptyList(), model, said.single(), quiet = true, cut = cut, replyId = ask.reply)
+                    model == null -> return@synchronized Told.No(s.obstacle(blank.model, null) ?: "That model isn't set up on the server.")
+                    else -> ask(chat.copy(leafId = parent), said, model, quiet = true, reports = said.isEmpty() && chat.messages.firstOrNull { it.id == parent }?.fromTeam == true, cut = cut, replyId = ask.reply)
+                }
+                cut?.job?.cancel()
+                if (done) Told.Ok else Told.No("The server is still busy with the last thing in this chat.")
+            }
+        }
+
+        // A server that does the work: another one
+
+        private val nudges = Channel<Unit>(Channel.CONFLATED)
+        /** What's on its way to the server, by the reply's id. */
+        private val handing = ConcurrentHashMap<String, Job>()
+
+        /** It may be there again. */
+        fun nudge() { nudges.trySend(Unit) }
+
+        /** Has the server do something to a chat or project, if there's one that does the work. */
+        fun tellHome(act: Act, id: String): Boolean {
+            val home = state.value.home ?: return false
+            // Not there yet, so it ends here.
+            if (act == Act.HALT || act == Act.THREAD) state.value.chats[id]?.messages?.forEach { m -> handing[m.id]?.cancel() }
+            launch {
+                try { ask(home.id, Ask.Do(act, id)) } catch (e: UnreachableException) { lost(home.id); throw ChatException("Can't reach ${visible(home.name)}, so that didn't get through. Try again when it's back.", e) }
+            }
+            return true
+        }
+
+        private fun lost(id: String) = mutable.update { it.copy(reached = it.reached + (id to false)) }
+
+        /** Gives the server what the person said. How it goes from there, it says over the line that [liveAtHome] keeps open. */
+        fun handIn(home: String, chat: Conversation, said: List<Message>, reply: Message, next: Boolean, project: Project?) {
+            fun end(message: Message) {
+                mutable.update { s ->
+                    val now = s.chats[chat.id] ?: return@update s
+                    // Unless the server has it after all.
+                    val left = now.messages.firstOrNull { it.id == reply.id }?.takeIf { it.state == MessageState.STREAMING && it.text.isEmpty() && it.steps.isEmpty() } ?: return@update s
+                    s.copy(chats = s.chats + (chat.id to now.replace(message.copy(createdAt = left.createdAt))))
+                }
+                scope.launch { save(chat.id) }
+            }
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                save(chat.id)
+                try {
+                    val whole = with(ChatSync) { chat.shared(link().id) }
+                    val ids = said.map { it.id }
+                    val slim = whole.copy(messages = whole.messages.filter { it.id == reply.id || it.id in ids })
+                    var full = false
+                    var tries = 0
+                    val began = now()
+                    while (true) {
+                        val device = device(home) ?: throw ChatException("That device isn't linked any more.")
+                        try {
+                            val told = link().call(home, device.ticket) { wire ->
+                                wire.send(Ask.Work(if (full) whole else slim, ids, reply.id, next, project))
+                                var told = wire.told()
+                                while (told is Told.Need) {
+                                    told.files.forEach { file ->
+                                        if (said.none { m -> m.files.any { it.id == file } }) throw ChatException("The server asked for a file it shouldn't.")
+                                        wire.send(store.readFile(file) ?: throw ChatException("An attached file is no longer on this device."))
+                                    }
+                                    told = wire.told()
+                                }
+                                told
+                            }
+                            when {
+                                told == Told.Ok -> break
+                                told == Told.Behind && !full -> full = true
+                                else -> throw ChatException((told as? Told.No)?.reason ?: "The server gave an odd answer.")
+                            }
+                        } catch (e: UnreachableException) {
+                            // A brief drop is worth another try, but the person is waiting to hear.
+                            if (++tries >= 3 || now() - began > 10_000) throw e
+                            delay(1_000L * tries)
+                            link().networkChanged().join()
+                        }
+                    }
+                    if (state.value.reached[home] != true) nudge()
+                } catch (e: Exception) {
+                    if (stopped(e)) { end(reply.stopped(STOPPED)); throw e }
+                    if (e is UnreachableException) lost(home)
+                    end(reply.copy(state = MessageState.FAILED, notice = if (e is UnreachableException) "Can't reach ${state.value.nameOf(home)}, which does the work. Check that it's on and that this device is online, then try again." else (e as? ChatException)?.message ?: "Something went wrong: ${e.message ?: e::class.simpleName}"))
+                }
+            }
+            handing[reply.id] = job
+            job.invokeOnCompletion { handing.remove(reply.id, job) }
+            job.start()
+        }
+
+        /** Hands the work over to the server that does it, as soon as there is one, and then shows what it does. */
+        suspend fun liveAtHome() = state.map { s -> s.settings.devices.firstOrNull { it.home && it.chats }?.id }.distinctUntilChanged().collectLatest { id ->
+            if (id == null) return@collectLatest leaveHome()
+            // What's being written here is finished here first.
+            while (!synchronized(starting) { (replies.isEmpty() || state.value.homeId == id).also { free -> if (free) mutable.update { it.copy(homeId = id) } } }) delay(500)
+            var pause = second
+            while (true) {
+                try {
+                    val device = device(id) ?: return@collectLatest
+                    val me = link().id
+                    // First what changed here while they were apart, so what follows is about the same chats.
+                    turns.computeIfAbsent(id) { Mutex() }.withLock { link().call(id, device.ticket) { wire -> sync.ask(me, wire, { trusts(id) }) { device(id)?.chats == true } } }
+                    giveWatches(id)
+                    val left = state.value.settings.takeIf { it.movedTo != id }
+                    link().call(id, device.ticket) { wire ->
+                        val savedAt = HashMap<String, Long>()
+                        try {
+                            live.hear(me, Ask.Live(sync.prints(me), left?.mail.orEmpty(), left?.awaited.orEmpty()), wire, onChat = { chat ->
+                                val busy = state.value.chats[chat]?.busy == true
+                                if (!busy || now() - (savedAt[chat] ?: 0) > SAVE_MS) { savedAt[chat] = now(); scope.launch { keep(chat) } }
+                                if (!busy) { serverChats.poke(); gather(id) }
+                            }) {
+                                pause = second
+                                mutable.update { it.copy(reached = it.reached + (id to true), settings = it.settings.copy(movedTo = id)) }
+                                settleLeft()
+                                saveSettings()
+                            }
+                        } finally { withContext(NonCancellable) { runCatching { wire.close() } } }
+                    }
+                } catch (e: Exception) {
+                    if (stopped(e)) throw e
+                    if (e is UnreachableException) lost(id)
+                }
+                withTimeoutOrNull(pause) { nudges.receive() }
+                pause = (pause * 2).coerceAtMost(60 * second)
+                link().networkChanged().join()
+            }
+        }
+
+        private val gathering = Mutex()
+
+        /** Gets the files that chats mention. */
+        private fun gather(id: String) = scope.launch {
+            if (gathering.tryLock()) try {
+                withContext(Dispatchers.IO) { sync.missingFiles() }.forEach { file -> try { fetch(id, file) } catch (e: Exception) { if (stopped(e) || e is UnreachableException) throw e } }
+            } catch (_: ChatException) { } finally { gathering.unlock() }
+        }
+
+        /** Replies that look like they're being written, though the server isn't. */
+        private fun settleLeft() {
+            val lost = HashSet<String>()
+            mutable.update { s ->
+                lost.clear()
+                s.copy(chats = s.chats.mapValues { (id, chat) ->
+                    if (chat.messages.none { it.id in s.stale(chat) }) chat
+                    else chat.copy(messages = chat.messages.map { if (it.id in s.stale(chat)) it.stopped(CLOSED) else it }).also { lost += id }
+                })
+            }
+            lost.forEach { id -> scope.launch { keep(id) } }
+        }
+
+        private fun SwarmState.stale(chat: Conversation): Set<String> = chat.messages.filter { it.state == MessageState.STREAMING && !handing.containsKey(it.id) && it.id !in live.going }.mapTo(HashSet()) { it.id }
+
+        /** Watches that ran here run on the server from now on. */
+        private fun giveWatches(home: String) {
+            val me = own() ?: return
+            if (state.value.all.none { p -> p.watching.any { it.on == me } }) return
+            mutable.update { s -> s.copy(settings = s.settings.copy(projects = s.settings.projects.map { p -> p.copy(watches = p.watches.map { w -> if (w.on == me && !w.gone) w.copy(on = home, at = maxOf(now(), w.at + 1)) else w }) })) }
+            saveSettings()
+            changed()
+        }
+
+        /** There's no server that does the work any more, so this one does again. */
+        private fun leaveHome() {
+            if (state.value.homeId == null) return
+            // What was waiting there is the server's to see to.
+            mutable.update { it.copy(homeId = null, settings = it.settings.copy(movedTo = null, mail = emptyList(), awaited = emptyMap())) }
+            live.going = emptySet()
+            settleLeft()
+            saveSettings()
         }
 
         /** Only linking adds a device. Linking it again leaves the choice about chats as it was. */
@@ -2007,7 +2278,7 @@ class SwarmController(
             val (ticket, secret) = readCode(code) ?: throw ChatException("That isn't a Swarm code.")
             val id = Link.idIn(ticket) ?: throw ChatException("That isn't a Swarm code.")
             val hi = one(link(), id, ticket, Ask.Pair(secret, deviceName, link().ticket())) as? Told.Hi ?: throw ChatException("That device gave an odd answer.")
-            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends))
+            add(Device(id, hi.name.take(60), ticket, hi.offers, hi.folders, chats = true, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home))
             mutable.update { it.copy(reached = it.reached + (id to true)) }
             alert("Linked with ${hi.name.take(60)}.")
         }
@@ -2065,8 +2336,9 @@ class SwarmController(
             mutable.update { it.copy(reached = it.reached + (id to (hi != null))) }
             if (hi != null) {
                 greeted += id
-                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends) }
+                edit(id) { it.copy(name = hi.name.take(60), offers = hi.offers, folders = hi.folders, threads = hi.threads, projectFolders = hi.projectFolders, docs = hi.docs, skills = hi.skills, watches = hi.watches, server = hi.server, channels = hi.channels, chatsInAccount = hi.chatsIn != null && hi.chatsIn == storage(), sandbox = hi.sandbox, browser = hi.browser, lends = hi.lends, home = hi.home) }
                 sendStops()
+                if (hi.home) nudge()
                 sync(id)
             }
         }

@@ -146,7 +146,7 @@ fun WatchRow(project: Project, watch: Watch, state: SwarmState, swarm: SwarmCont
     // Without an answer there's no telling a locked assistant from a server that's off.
     val server = state.settings.devices.firstOrNull { it.id == watch.on && it.server }
     val locked = server != null && !watch.paused && state.reached[server.id] == false
-    val where = if (locked) "waiting for ${server!!.name}, which isn't answering. If it restarted, unlock it on your assistant's page" else here[watch.on].let { if (it == "This device") null else "on ${it ?: "a device that isn't linked"}" }
+    val where = if (locked) "waiting for ${server!!.name}, which isn't answering. If it restarted, unlock it on your assistant's page" else here[watch.on].let { if (it == "This device" || watch.on == state.home?.id) null else "on ${it ?: "a device that isn't linked"}" }
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Change it", onClick = onEdit).heightIn(min = 56.dp).padding(start = 14.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (watch.running) ThreadMark(if (how == "needs you") ThreadState.NEEDS_YOU else ThreadState.WORKING)
         else Icon(if (watch.paused) Icons.Outlined.PauseCircle else Icons.Outlined.Schedule, null, Modifier.size(20.dp), tint = if (watch.paused) colors.onSurfaceVariant else colors.primary)

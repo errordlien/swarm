@@ -73,6 +73,7 @@ fun DevicesSection(state: SwarmState, swarm: SwarmController, platform: Platform
                     Text(visible(device.name), style = MaterialTheme.typography.titleSmall)
                     val count = device.offers.sumOf { it.models.size }
                     val status = when (state.reached[device.id]) { true -> "Connected"; false -> "Not answering"; null -> "Looking for it" }
+                    if (device.id == state.home?.id) Text("Does the work for all your devices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     Text("$status, $count ${if (count == 1) "model" else "models"}", style = MaterialTheme.typography.bodySmall, color = quiet)
                 }
                 IconButton({ unlinking = device }) { if (device.id in listed) Icon(Icons.Outlined.VisibilityOff, "Hide ${device.name}") else Icon(Icons.Outlined.LinkOff, "Unlink ${device.name}") }

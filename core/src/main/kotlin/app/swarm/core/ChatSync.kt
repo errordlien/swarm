@@ -65,11 +65,10 @@ internal class ChatSync(
         // What a watch does stays where it does it. Its reports are in its channel.
         val chats = state.value.chats.filterKeys { !isWatchChat(it) }
         prints.keys.retainAll(chats.keys)
-        return chats.mapValues { (id, chat) ->
-            if (chat.busy) BUSY else prints[id]?.takeIf { it.first === chat }?.second
-                ?: print(chat.shared(me)).also { prints[id] = chat to it }
-        }
+        return chats.mapValues { (id, chat) -> if (chat.busy) BUSY else print(me, id, chat) }
     }
+
+    fun print(me: String, id: String, chat: Conversation): String = prints[id]?.takeIf { it.first === chat }?.second ?: print(chat.shared(me)).also { prints[id] = chat to it }
 
     private suspend fun send(me: String, id: String, wire: Wire) {
         val bytes = state.value.chats[id]?.takeIf { !it.busy }?.let { json.encodeToString(it.shared(me)).encodeToByteArray() }
@@ -103,6 +102,24 @@ internal class ChatSync(
             s.copy(chats = s.chats + (joined.id to joined))
         }
         return changed
+    }
+
+    /** What a server needn't send, for [Ask.Live]. */
+    fun prints(me: String): Map<String, String> = overview(me).filterValues { it != BUSY }
+
+    /** Shows a chat the way the server that works on it says it is. Its word on a message is the last. False if it's been deleted here. */
+    fun show(me: String, theirs: Conversation): Boolean {
+        if (!ID.matches(theirs.id)) return false
+        var shown = false
+        state.update { s ->
+            shown = theirs.id !in s.settings.deleted || s.chats.containsKey(theirs.id) || !theirs.gone(s.settings.deleted[theirs.id])
+            if (!shown) return@update s
+            val mine = s.chats[theirs.id] ?: return@update s.copy(chats = s.chats + (theirs.id to theirs.local(me)))
+            val new = theirs.messages.associateBy { it.id }
+            val all = mine.shared(me).let { it.copy(messages = (it.messages.filter { m -> m.id !in new } + theirs.messages).sortedWith(inOrder)) }
+            s.copy(chats = s.chats + (mine.id to join(all, theirs.copy(messages = all.messages)).local(me)))
+        }
+        return shown
     }
 
     /** Deletes what was deleted elsewhere, except chats that have been added to since. */
@@ -187,14 +204,17 @@ internal class ChatSync(
         /** The chat as every device would write it: each model with its device's name, and messages in one order. */
         internal fun Conversation.shared(me: String): Conversation {
             fun ModelRef.named() = if (device == null) copy(device = me) else this
-            return copy(changedAt = changed, model = model?.named(), runsOn = if (runsOn == HERE) me else runsOn, messages = messages.map { it.copy(model = it.model?.named()) }.sortedWith(inOrder))
+            return copy(changedAt = changed, model = model?.named(), runsOn = if (runsOn == HERE) me else runsOn, messages = messages.map { it.copy(model = it.model?.named()).browsing(HERE, me) }.sortedWith(inOrder))
         }
 
         /** The other way round, for keeping on this device. */
         internal fun Conversation.local(me: String): Conversation {
             fun ModelRef.here() = if (device == me) copy(device = null) else this
-            return copy(model = model?.here(), runsOn = if (runsOn == me) HERE else runsOn, messages = messages.map { it.copy(model = it.model?.here()) })
+            return copy(model = model?.here(), runsOn = if (runsOn == me) HERE else runsOn, messages = messages.map { it.copy(model = it.model?.here()).browsing(me, HERE) })
         }
+
+        private fun Message.browsing(from: String, to: String) =
+            if (steps.none { step -> step.calls.any { it.browser == from } }) this else copy(steps = steps.map { step -> step.copy(calls = step.calls.map { if (it.browser == from) it.copy(browser = to) else it }) })
 
         /** Every message from both. The title comes from the last rename, the project from the last move, where it runs and whether it's archived from the last choice of those, and the model, folder and version shown from the last change to those. */
         internal fun join(a: Conversation, b: Conversation): Conversation {

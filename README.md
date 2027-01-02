@@ -501,6 +501,26 @@ from another AI in the same place. Copy the prompt it shows, send it to that
 assistant, paste its answer back and tick what to keep. It can also read the memories in Claude's data
 export. It doesn't bring over past chats.
 
+## Your server does the work
+
+With Swarm on [Honeycomb](https://github.com/errordlien/honeycomb), new enough and linked
+to your devices, every chat, thread and watch runs on the server. The apps show what
+happens there as it happens, on all your devices at once, and it carries on when they're
+closed.
+
+- Say something, stop it or answer its questions from any device.
+- The server gets what it needs from your devices while Swarm is open there: models
+  that run on them, folders you let the AI work in, commands, the tool servers on their
+  home network, and the browser on a PC. Folders, commands and the browser also need
+  "Can use this PC's folders and the AI's browser", under Devices, and ask first like always.
+- The first time, what an app is still writing is finished there. Its waiting threads and its
+  watches then move to the server.
+- If the server isn't answering, Swarm says so and doesn't quietly do the work itself.
+  Your chats can still be read. Hide or unlink the server, or stop sharing chats with it,
+  and each device does its own work again.
+
+Without such a server, the rest of this page applies as it is: chats run on your devices.
+
 ## Linking devices
 
 If you're [signed in with Matrix](#the-same-settings-everywhere), your devices link
