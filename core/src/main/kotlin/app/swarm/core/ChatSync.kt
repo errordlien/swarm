@@ -229,7 +229,7 @@ internal class ChatSync(
             val kept = if (a.archivedAt != b.archivedAt) maxOf(a, b, compareBy { it.archivedAt }) else newest
             val following = if (a.followsAt != b.followsAt) maxOf(a, b, compareBy { it.followsAt }) else newest
             val reminded = if (a.remindSetAt != b.remindSetAt) maxOf(a, b, compareBy { it.remindSetAt }) else newest
-            return newest.copy(remindAt = reminded.remindAt, remindSetAt = reminded.remindSetAt, follows = following.follows, followsAt = following.followsAt, archived = kept.archived, archivedAt = kept.archivedAt, runsOn = tied.runsOn, runsOnAt = tied.runsOnAt, projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt))
+            return newest.copy(remindAt = reminded.remindAt, remindSetAt = reminded.remindSetAt, follows = following.follows, followsAt = following.followsAt, archived = kept.archived, archivedAt = kept.archivedAt, runsOn = tied.runsOn, runsOnAt = tied.runsOnAt, projectId = placed.projectId, projectAt = placed.projectAt, title = titled.title, titledAt = titled.titledAt, messages = messages.sortedWith(inOrder), createdAt = minOf(a.createdAt, b.createdAt), updatedAt = maxOf(a.updatedAt, b.updatedAt), learnedAt = maxOf(a.learnedAt, b.learnedAt), seenAt = maxOf(a.seenAt, b.seenAt))
         }
     }
 }

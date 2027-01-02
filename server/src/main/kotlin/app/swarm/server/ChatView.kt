@@ -16,10 +16,21 @@ import app.swarm.core.Project
 import app.swarm.core.Role
 import app.swarm.core.Step
 import app.swarm.core.SwarmState
+import app.swarm.core.ThreadIdea
 import app.swarm.core.ToolCall
 import app.swarm.core.artifactKind
 import app.swarm.core.artifactName
 import app.swarm.core.away
+import app.swarm.core.answerTo
+import app.swarm.core.draftId
+import app.swarm.core.fromProject
+import app.swarm.core.limits
+import app.swarm.core.openQuestion
+import app.swarm.core.question
+import app.swarm.core.rule
+import app.swarm.core.standing
+import app.swarm.core.threadIdeas
+import app.swarm.core.waits
 import app.swarm.core.channel
 import app.swarm.core.channelsRead
 import app.swarm.core.checklist
@@ -155,8 +166,17 @@ private fun callView(call: ToolCall) = buildJsonObject {
     call.browser?.let { put("browser", it) }
     if (call.files.isNotEmpty()) putAll("files", call.files.map(::fileView))
     call.thread()?.let { put("thread", it) }
+    // What these become is in what's sent for every tab: this is only where they came from.
+    if (call.question() != null) put("question", true)
+    call.draftId()?.let { put("draft", it) }
+    call.rule()?.let { r -> putJsonObject("rule") { put("id", r.id); put("text", visible(r.text)); put("limits", visible(r.limits())) } }
+    call.threadIdeas().takeIf { it.isNotEmpty() }?.let { put("ideas", ideasView(it)) }
     call.channel()?.let { c -> putJsonObject("channel") { put("id", c.id); put("name", visible(c.name)); put("purpose", visible(c.purpose)); put("icon", c.icon); put("notes", visible(c.notes)); put("why", visible(c.why)) } }
 }
+
+internal fun ideasView(ideas: Map<String, ThreadIdea>) = JsonArray(ideas.map { (id, idea) -> buildJsonObject { put("id", id); put("title", visible(idea.title)); put("task", visible(idea.task)) } })
+
+private fun JsonObjectBuilder.question(m: Message) { m.question()?.let { q -> putJsonObject("question") { put("text", visible(q.text)); put("choices", texts(q.choices.map(::visible))); if (q.several) put("several", true) } } }
 
 private fun stepView(step: Step) = buildJsonObject {
     if (step.reasoning.isNotBlank()) put("reasoning", visible(step.reasoning.trim()))
@@ -168,6 +188,7 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
     val from = when {
         m.fromWatch -> "watch"
         m.fromMain -> "main"
+        m.fromProject -> "project"
         m.fromTeam -> "team"
         m.role == Role.USER && m.text.startsWith(Assistant.RAN) -> "task"
         m.role == Role.USER -> "me"
@@ -179,7 +200,11 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
     if (from != null) {
         put("from", from)
         // A report starts with the watch's name.
-        if (from == "watch") { put("title", visible(m.text.substringBefore('\n'))); put("text", markdownView(m.text.substringAfter('\n', "").trim())) }
+        if (from == "watch") { put("title", visible(m.text.substringBefore('\n'))); put("text", markdownView(m.text.substringAfter('\n', "").trim()))
+            // What it prepared or asks.
+            if (m.steps.isNotEmpty()) putAll("steps", m.steps.map { step -> drawn.of(step) { stepView(step) } })
+            question(m)
+        }
         else put("said", if (from == "task") m.text.removePrefix("[").trimEnd().removeSuffix("]").removeSuffix(":") else m.text)
         if (m.research) put("research", true)
         if (m.review) put("review", true)
@@ -191,6 +216,7 @@ private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
         if (m.steps.isNotEmpty()) putAll("steps", m.steps.map { step -> drawn.of(step) { stepView(step) } })
         if (m.reasoning.isNotBlank()) put("reasoning", visible(m.reasoning.trim()))
         put("text", markdownView(m.text))
+        question(m)
         m.notice?.let { put("notice", it) }
         if (m.tokens > 0) put("tokens", m.tokens)
         m.channelsRead().takeIf { it.isNotEmpty() }?.let { put("read", JsonArray(it.map(::JsonPrimitive))) }
@@ -204,7 +230,12 @@ private fun chatRow(s: SwarmState, chat: Conversation) = buildJsonObject {
         if (chat.isWatch) put("kind", "watch") else if (chat.isCoordinator) put("kind", "lead") else if (chat.isThread) { put("kind", "thread"); put("stage", s.stage(chat).name); if (chat.remindAt > chat.updatedAt) put("remindAt", chat.remindAt) }
     }
     if (chat.busy) put("busy", true)
-    if (chat.busy || chat.isThread || chat.isCoordinator) put("state", s.threadState(chat).name)
+    val asks = chat.openQuestion()
+    if (chat.busy || chat.isThread || chat.isCoordinator || asks != null) put("state", s.threadState(chat).name)
+    asks?.let { put("asks", visible(it.text)) }
+    // A reminder that came due since this was drawn is for the page to see.
+    if (chat.isThread && s.onTeam(chat)) put("standing", s.standing(chat).name)
+    if (s.waits(chat)) put("waits", true)
     if (chat.messages.isEmpty()) put("empty", true)
 }
 
@@ -259,6 +290,8 @@ internal fun JsonObjectBuilder.chats(s: SwarmState, main: String, drawn: Drawn, 
         }
         put("corrected", JsonArray(path.indices.filter { path[it].refines }.mapNotNull { at -> path.take(at).lastOrNull { it.role == Role.ASSISTANT }?.id }.distinct().map(::JsonPrimitive)))
         s.watch(open)?.let { put("watch", it.id) }
+        // What was said to each question.
+        putJsonObject("answers") { path.filter { it.question() != null }.forEach { m -> open.answerTo(m)?.let { put(m.id, it) } } }
         putJsonObject("messages") { path.forEach { m -> put(m.id, drawn.of(m) { messageView(m, drawn) }) } }
     }
 }

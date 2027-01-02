@@ -81,6 +81,7 @@ internal fun shared(chats: List<Pair<Project, Conversation?>>, about: (Watch) ->
 private fun Message.writer() = when {
     role != Role.USER -> "The AI there"
     fromMain -> "Main"
+    fromProject -> "Another project"
     fromWatch -> "A watch"
     fromTeam -> "A thread"
     else -> "The person"
@@ -88,6 +89,19 @@ private fun Message.writer() = when {
 
 private fun TeamChannel.heading() = "## ${name.replace(Regex("\\s+"), " ")} ($id)"
 private fun TeamSaid.line() = "[$n] $who, $at:\n$text"
+
+/** What was said there before the message with this number, or at the end, with what it's about. */
+internal fun TeamChannel.page(before: Int = Int.MAX_VALUE): String {
+    var size = 0
+    val until = said.filter { it.n < before }
+    val some = until.takeLastWhile { size += it.text.length; size <= PAGE || size == it.text.length }
+    val about = if (before != Int.MAX_VALUE) "" else "\nPurpose: ${purpose.ifEmpty { "not said" }}" + (if (watches.isEmpty()) "" else "\nWatches: ${watches.joinToString("; ")}")
+    return heading() + about + "\n\n" + when {
+        some.isNotEmpty() -> some.joinToString("\n\n") { it.line() } + if (some.size < until.size) "\n\nThere's more before [${some.first().n}]." else if (older > 0) "\n\nWhat came before this is too old to be read here." else ""
+        before == Int.MAX_VALUE -> "Nothing has been said there yet."
+        else -> "There's nothing before that."
+    }
+}
 
 /** The channel [args] name, by its name or id. */
 internal fun List<TeamChannel>.named(args: JsonObject): TeamChannel? = args.word("channel")?.trim('"', '[', ']', '#')?.trim()?.let { wanted -> firstOrNull { it.id == wanted } ?: firstOrNull { it.name.equals(wanted, ignoreCase = true) } }
@@ -123,16 +137,7 @@ internal fun channelTools(channels: List<TeamChannel>, alone: Boolean, take: (St
             schema(Triple("channel", "string", "Its name"), Triple("before?", "integer", "To go further back: the number in [ ] of the oldest message you have")), asks = false, extra = true,
         ) { args ->
             val place = find(args) ?: return@Tool unknown()
-            val before = args.word("before")?.toIntOrNull() ?: Int.MAX_VALUE
-            var size = 0
-            val until = place.said.filter { it.n < before }
-            val some = until.takeLastWhile { size += it.text.length; size <= PAGE || size == it.text.length }
-            val about = if (before != Int.MAX_VALUE) "" else "\nPurpose: ${place.purpose.ifEmpty { "not said" }}" + (if (place.watches.isEmpty()) "" else "\nWatches: ${place.watches.joinToString("; ")}")
-            ToolResult(place.heading() + about + "\n\n" + when {
-                some.isNotEmpty() -> some.joinToString("\n\n") { it.line() } + if (some.size < until.size) "\n\nThere's more before [${some.first().n}]." else if (place.older > 0) "\n\nWhat came before this is too old to be read here." else ""
-                before == Int.MAX_VALUE -> "Nothing has been said there yet."
-                else -> "There's nothing before that."
-            })
+            ToolResult(place.page(args.word("before")?.toIntOrNull() ?: Int.MAX_VALUE))
         },
     )
     if (alone) return look

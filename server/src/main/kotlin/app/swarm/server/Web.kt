@@ -1,5 +1,7 @@
 package app.swarm.server
 
+import app.swarm.core.WatchEvent
+import app.swarm.core.WatchExtra
 import app.swarm.core.Answer
 import app.swarm.core.Artifact
 import app.swarm.core.Attachment
@@ -299,6 +301,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 if (requestMethod != "GET") throw Stop(405, "Use GET.")
                 answer(200, read(name), FILES.getValue(name))
             }
+            name.startsWith("hook/") -> called(name.removePrefix("hook/"))
             name == "api/enter" -> {
                 mustBeOurs()
                 val user = tickets.use(body(1_000).text("ticket").orEmpty()) ?: throw Stop(403, "That link has been used or is too old. Get a new one.")
@@ -407,6 +410,25 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 answer(200, runBlocking { act(resident(), assistant, what, body(if (what in LONG) 4_000_000 else 200_000)) } ?: JsonObject(emptyMap()))
             }
             else -> throw Stop(404, "There's nothing here.")
+        }
+    }
+
+    /**
+     * Something out on the web starts a watch. Whoever knows the address may, which is all it can do: what
+     * they send is only ever shown to the AI as something from outside.
+     */
+    private fun HttpExchange.called(key: String) {
+        if (requestMethod != "POST") throw Stop(405, "Use POST.")
+        if (!Regex("[0-9a-f]{48}").matches(key)) throw Stop(404, "There's nothing here.")
+        val bytes = requestBody.readNBytes(WatchEvent.MAX_TEXT + 1)
+        if (bytes.size > WatchEvent.MAX_TEXT) throw Stop(413, "That's too long. Send at most ${WatchEvent.MAX_TEXT / 1024} KB.")
+        val text = visible(bytes.decodeToString())
+        val went = bot.all.filter { it.swarm.state.value.loaded }.firstNotNullOfOrNull { it.swarm.called(key, text) }
+        when (went) {
+            true -> answer(202, JsonObject(emptyMap()))
+            false -> { responseHeaders.set("Retry-After", "3600"); throw Stop(429, "That's too often. Try again in an hour.") }
+            // It may be someone's who hasn't unlocked theirs yet. Who can't be said.
+            null -> { if (bot.someLocked) { responseHeaders.set("Retry-After", "300"); throw Stop(503, "Not now. Try again later.") }; throw Stop(404, "There's nothing here.") }
         }
     }
 
@@ -618,7 +640,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
 
             "task" -> {
                 val plan = Plan(need("start").take(16), Repeat.entries.firstOrNull { it.name == b.text("repeat") } ?: Repeat.ONCE, b.number("every")?.toInt() ?: 1, b.list("days").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(Plan::day) }.toSet())
-                val task = Task(title = need("title"), instructions = need("instructions"), plan = plan).let { t -> b.text("id")?.let { t.copy(id = it) } ?: t }
+                val task = Task(title = need("title"), instructions = need("instructions"), plan = plan, sites = WatchExtra.sitesIn(b.text("sites").orEmpty().take(5_000)) ?: throw ChatException("Write websites like example.com, one to a line.")).let { t -> b.text("id")?.let { t.copy(id = it) } ?: t }
                 a.save(task)?.let { throw ChatException(it) }
             }
             "task/pause" -> a.pause(need("id"), on())
@@ -727,7 +749,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             }
             "room" -> bot.ensureRoom(resident)
             "dismiss" -> { swarm.dismissAlert(); a.problems.value = null }
-            else -> return projectAction(a, what, b, ::model) ?: settingsAction(a, what, b) ?: throw Stop(404, "There's nothing here.")
+            else -> return projectAction(a, what, b, config.page, ::model) ?: settingsAction(a, what, b) ?: throw Stop(404, "There's nothing here.")
         }
         return null
     }
@@ -760,7 +782,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         /** How files are known: by their SHA-256. */
         val FILE_ID = Regex("[0-9a-f]{64}")
         /** What may hold whole documents. */
-        val LONG = setOf("memories/add", "doc/save", "say", "edit", "guide/save", "skill/save")
+        val LONG = setOf("memories/add", "doc/save", "say", "edit", "guide/save", "skill/save", "draft/send")
         const val COOKIE = "swarm"
         /** How long reading what's saved may take before the page is told. */
         const val LOADING_MS = 15_000L
@@ -769,7 +791,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         /** In front of the cookie of someone who has gone to the homeserver to sign in. */
         const val TRYING = "try_"
         val FILES = mapOf("" to "text/html; charset=utf-8", "swarm.png" to "image/png", "app.css" to "text/css; charset=utf-8") +
-            listOf("app.js", "icons.js", "parts.js", "chat.js", "projects.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
+            listOf("app.js", "icons.js", "parts.js", "chat.js", "projects.js", "desk.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
             listOf("regular", "medium", "semibold", "italic", "mono_regular").associate { "font/geist_$it.ttf" to "font/ttf" }
         private fun read(name: String) = Web::class.java.getResourceAsStream(if (name == "swarm.png") "/swarm.png" else "/web/${name.ifEmpty { "index.html" }}")!!.use { it.readBytes() }
         /** Changes with the page, so that one left open knows it's an old one. */

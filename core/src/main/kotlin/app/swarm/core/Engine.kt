@@ -82,6 +82,10 @@ internal data class Work(
     val reading: Reading? = null,
     /** Whether this was asked for by a chat that has something from the web in it. */
     val web: Boolean = false,
+    /** What it can put in front of the person, or null where there's nowhere to show it. */
+    val desk: Desk? = null,
+    /** What it may do with nobody watching, without asking. Only counts with [alone]. */
+    val leave: Leave = Leave(),
     /** Set for what nobody asked for just now: whether the person has all such work paused. */
     val resting: Flow<Boolean>? = null,
 )
@@ -214,7 +218,7 @@ internal class Engine(
             var tools = if (model in withoutTools) emptyList() else all
             var notice: String? = null
             val research = history.lastOrNull { it.role == Role.USER }?.research == true
-            val own = (if (work.reading == null) more(work.chatId) else emptyList()).mapTo((WATCH_TOOLS + MEMORY_TOOLS + USE_SKILL + SUGGEST_CHANNEL + CREATE_CHANNEL + DOC_TOOLS - READ_DOC + CHECKLIST + PROPOSE_PLAN).toHashSet()) { it.name }
+            val own = (if (work.reading == null) more(work.chatId) else emptyList()).mapTo(OWN_TOOLS.toHashSet()) { it.name }
             // What comes with Swarm isn't something the person set up, so don't fuss about it.
             val wanted = research || all.any { !it.extra && it.name !in own }
             val noTools = if (work.team?.alone == false) NO_TEAM else NO_TOOLS
@@ -301,6 +305,11 @@ internal class Engine(
                     }
                     use(work, blank.id, step, at, calls[at], tools, files, outside, web, synchronized(lock) { steps.toList() }, ::set)?.let { looks[step] = looks[step].orEmpty() + it }
                     checkpoint()
+                }
+                // The person's turn, whatever the model would have gone on to say.
+                synchronized(lock) { steps[step] }.calls.firstNotNullOfOrNull { it.question() }?.let { question ->
+                    synchronized(lock) { text.append(question.text) }
+                    return show(MessageState.DONE)
                 }
                 // The server may be gone, and then this device's own tools take over.
                 if (tools.isNotEmpty() && calls.any { it.name == ServerTools.CODE || it.name == RUN_IN_REPOSITORY } && (doubted.remove(work.blank.id) or (server?.wentWrong() == true))) {
@@ -405,6 +414,14 @@ internal class Engine(
                 return sent <= room
             }
             if (sent <= room) return Packed(messages, offered)
+            // Cards and the to-do list are the first to go, before any of the chat does, where there isn't much room.
+            if (window <= LITTLE_ROOM && offered.any { it.name in DESK_TOOLS }) {
+                offered = offered.filter { it.name !in DESK_TOOLS }
+                toolSize = tokensIn(offered.map { it.forModel() })
+                messages = build(work.history)
+                sent = size(messages)
+                if (sent <= room) return Packed(messages, offered)
+            }
 
             val bare = tokensIn(build(emptyList(), done = emptyList()))
             if (steps.isEmpty() && offered.isNotEmpty() && bare + toolSize > room / 5 * 4) {
@@ -553,7 +570,7 @@ internal class Engine(
         val doubt = doubt(tool, arguments, outside, work.alone != null, web)
         doubt?.instead?.let { return done(ToolResult(it, failed = true)) }
         val covered = (doubt?.covers ?: listOf(tool.covers(arguments))).map { listOf(work.chatId, work.folder.orEmpty(), tool.shares ?: tool.name, if (tool.shares != null) "" else tool.title, it) }
-        if (doubt != null && (doubt.once || covered.any { it !in allowed })) {
+        if (doubt != null && (doubt.once || covered.any { it !in allowed }) && !(work.alone != null && !doubt.once && work.leave.allows(tool, arguments))) {
             val key = place(messageId, step, at)
             val question = CompletableDeferred<Answer>().also { questions[key] = it }
             set { it.copy(state = CallState.WAITING, asking = true, why = listOfNotNull(doubt.why, SAW_WEB.takeIf { web && work.alone == null && tool.shares != "browser" }).joinToString(" ").ifEmpty { null }, always = doubt.always, once = doubt.once) }
@@ -693,9 +710,11 @@ internal class Engine(
         if (offers?.search == true || settings.webPages || searchers.isNotEmpty()) tools += webTool(work, settings, offers, searchers, pages, said, spend)
         if (settings.webPages) tools += homePageTool(web)
         // Nobody would be there to step in, or to see what it does where they're signed in.
-        if (browsing != null && work.alone == null && work.browser) browsing.second()?.let { place ->
-            tools += browserTools(browsing.first, work.chatId, place, pages, work.model !in withoutPictures) { site -> namesSite(said, site) }
-            if (vault != null) tools += fillLoginTool(vault, TabFields(browsing.first, work.chatId))
+        // Unless they said which sites it may use by itself.
+        val sites = work.leave.sites.takeIf { work.alone != null }
+        if (browsing != null && work.browser && sites?.isEmpty() != true) browsing.second()?.let { place ->
+            tools += browserTools(browsing.first, work.chatId, place, pages, work.model !in withoutPictures, sites) { site -> if (sites != null) WatchExtra.covers(sites, site) else namesSite(said, site) }
+            if (vault != null && sites == null) tools += fillLoginTool(vault, TabFields(browsing.first, work.chatId))
         }
         // Only where there's something to do with what it finds.
         if (vault != null && tools.any { it.name == "run_command" || it.name == FILL_LOGIN }) tools += vault.findTool()
@@ -721,9 +740,11 @@ internal class Engine(
         if (work.docs.isNotEmpty()) tools += projectTools(work.docs, !work.docsOnlyRead)
         tools += more(work.chatId)
         // Always taken, as these mean something to Swarm itself, even in a chat that doesn't have them.
-        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS + USE_SKILL + CHECKLIST + PROPOSE_PLAN).toHashSet()) { it.name }
+        val names = tools.mapTo((TEAM_TOOLS + MEMORY_TOOLS + DOC_TOOLS + DESK_TOOLS + USE_SKILL + CHECKLIST + PROPOSE_PLAN).toHashSet()) { it.name }
         val (connected, without) = services(settings.servers - searchers.toSet())
-        tools += connected.flatMap { offeredBy(it, names, work.alone != null, files) }
+        val offered = connected.flatMap { offeredBy(it, names, work.alone != null, files) }
+        work.desk?.let { tools += deskTools(work.blank.id, it, offered) }
+        tools += offered
         // Last, so what's here itself keeps its name.
         val (lent, away) = work.lent?.invoke(connected.mapTo(HashSet()) { it.id }) ?: (emptyList<Tool>() to emptyList())
         lent.forEach { tool -> tools += tool.named(free(tool.name, names)) }
@@ -820,7 +841,7 @@ internal class Engine(
             // OpenAI turns down a schema with no "properties" at all.
             val known = doubtAbout(server, key, offered)
             val schema = JsonObject(mapOf("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap())) + offered.schema - "\$schema")
-            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, reads = offered.reads, publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() + (if (server.url in builtIns && !offered.reads) " $args" else "") }) { callServer(server, key, offered, it, files) }
+            Tool(name, "${server.name}: ${visible(offered.title ?: offered.name).take(100)}", offered.description, schema, server.permission(offered.name) != Permission.ALLOW || alone, doubt = known, changes = !offered.reads, reads = offered.reads, key = "${server.id}/${offered.name}", publishes = { args -> if (server.preset == GITHUB) GitHubCare.publishes(offered, args) { gitHub.look(it, real(server, key) ?: signIn.access(server)) } else null }, covers = { args -> "${server.id} ${server.url}" + args.text("mailbox")?.takeIf { server.mailboxes.isNotEmpty() }?.let { " ${it.trim().lowercase()}" }.orEmpty() + (if (server.url in builtIns && !offered.reads) " $args" else "") }) { callServer(server, key, offered, it, files) }
         }
     }
 
@@ -892,6 +913,16 @@ internal class Engine(
             callWith(server, fresh, tool, arguments, files)
         }
     }
+
+    /** Uses a service's tool because the person said so, with no model in between. */
+    internal suspend fun perform(serverId: String, tool: String, arguments: JsonObject, files: ChatFiles): ToolResult {
+        val server = settings().servers.firstOrNull { it.id == serverId && it.on } ?: throw ChatException("The service for this isn't connected on ${visible(device())} any more.")
+        val offered = (builtIns[server.url]?.offer(server.offered, server) ?: server.offered).firstOrNull { it.name == tool } ?: throw ChatException("${visible(server.name)} doesn't offer this any more, or it's turned off.")
+        return callServer(server, key(server.id), offered, arguments, files)
+    }
+
+    /** What's new on GitHub for [trigger] since [from], oldest first, and where to go on from next time. */
+    internal suspend fun happened(trigger: Trigger, from: String?): Pair<List<String>, String> = gitHub.news(trigger, from, gitHubToken(settings()))
 
     private suspend fun callWith(server: ToolServer, key: String?, tool: ServerTool, arguments: JsonObject, files: ChatFiles): ToolResult {
         builtIns[server.url]?.let { return it.call(key, tool.name, arguments, server, files) }
@@ -987,7 +1018,7 @@ internal class Engine(
                     AttachmentKind.FILE -> Unit
                 }
             }
-            if (message.fromTeam) text.append(if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else NOT_THE_PERSON).append('\n')
+            if (message.fromTeam) text.append(if (message.fromWatch) NOT_THE_PERSON_EITHER else if (message.fromMain) FROM_MAIN_CHAT else if (message.fromProject) FROM_AFAR else NOT_THE_PERSON).append('\n')
             if (message.refines) text.append(WHILE_WORKING).append('\n')
             text.append(clip(message.text))
         }
@@ -1059,6 +1090,8 @@ internal class Engine(
     private fun entry(role: String, text: String) = buildJsonObject { put("role", role); put("content", text) }
 
     companion object {
+        /** Up to this many tokens at once, every tool counts. */
+        private const val LITTLE_ROOM = 16_384
         private const val NO_TOOLS = "This model can't use tools, so it answered without them."
         private const val NO_TEAM = "This model can't use tools, so it can't start threads or follow them. Pick another one for the coordinator."
         /** OpenAI's limit, and more than most models cope with. */

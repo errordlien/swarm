@@ -21,6 +21,8 @@ data class Task(
     val title: String,
     val instructions: String,
     val plan: Plan,
+    /** Sites it may use the browser on, with nobody watching. */
+    val sites: List<String> = emptyList(),
     val nextAt: Long? = null,
     val paused: Boolean = false,
     /** It was going when this was saved. If the server stopped then, it never finished. */

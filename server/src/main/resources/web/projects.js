@@ -83,7 +83,7 @@ async function editChannel(id, idea) {
   if (now) pickerRows()
   ask({
     title: id ? 'Channel' : 'New channel', yes: id ? 'Save' : 'Create',
-    body: [row.e, field('Purpose', 'purpose', { rows: 5, value: purpose, placeholder: "What it's for, what matters to you here, and what the AI should or shouldn't do" }), pickers,
+    body: [row.e, field('Purpose', 'purpose', { rows: 5, value: purpose, placeholder: "What it's for, what matters to you here, and what the AI should or shouldn't do" }), pickers, id && [h('h3', {}, 'Standing rules'), rulesSection(id).e],
       id && id !== mainChannel && h('.row', {}, h('button.danger', { type: 'button', onclick: () => ask({ title: `Delete ${was.name}?`, yes: 'Delete', danger: true, body: h('p', {}, 'Its conversation, its threads and everything it watches will be gone for good, on your other devices too.'), async work() { await send('project/delete', { id }); go('channels') } }) }, 'Delete channel'))],
     async work(f) {
       const instructions = f.get('purpose')
@@ -112,9 +112,10 @@ function soon(at) {
 
 /** Ideas for something to run by itself. */
 const STARTS = [
-  ['wb_sunny', 'Morning brief', 'What today holds, waiting for you when you get up', () => ({ title: 'Morning brief', repeat: 'DAILY', start: nextTime('07:00'), task: "Write my morning brief. Look at today's calendar, and at messages, mail and tasks that came in since yesterday, in whatever is connected. Start with what needs me today, then what can wait. Leave out what you couldn't look at, except to say once what isn't connected." })],
-  ['sync', 'Regular check-in', "Looks through what's connected and tells you what needs you", () => ({ title: 'Check-in', repeat: 'MINUTES', every: 180, task: "Look through what's connected for anything new since last time that matters for this channel. Tell me only about what needs me, or that I'd want to know today. Suggest the next step, but don't take it without asking." })],
-  ['visibility', 'Keep an eye on something', 'A page, a price or a topic. You hear when it changes', () => ({ title: '', repeat: 'MINUTES', every: 60, task: '' })],
+  // The same as the apps start from.
+  ['wb_sunny', 'Morning brief', 'What today holds, waiting for you when you get up', () => ({ title: 'Morning brief', repeat: 'DAILY', start: nextTime('07:00'), task: "Tell me what's on today and what needs me, from my mail, calendar and projects.", extra: { kind: 'BRIEF', reads: state.readable.map(s => s.id) } })],
+  ['sync', 'Regular check-in', 'Prepares replies for you to send, and follows up where it went quiet', () => ({ title: 'Check-in', repeat: 'WEEKLY', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: nextTime('09:00'), task: "Go through my mail and messages, prepare replies to what needs one, and follow up where I'm still waiting for an answer.", extra: { kind: 'CHECK_IN', reads: state.readable.map(s => s.id) } })],
+  ['visibility', 'Keep an eye on something', 'A page, a price, a topic or a repository. You hear when it changes', () => ({ title: '', repeat: 'MINUTES', every: 60, task: '' })],
   ['alarm', 'Reminder', 'Once, or again and again', () => ({ title: '', repeat: 'ONCE', start: clock(new Date(Date.now() + 3600000).setMinutes(0)), task: '' })],
 ]
 const starts = project => h('.card.list', {}, STARTS.map(([picture, title, about, make]) => openRow(tile(picture), title, about, () => editWatch(project, make()))))
@@ -122,25 +123,44 @@ const starts = project => h('.card.list', {}, STARTS.map(([picture, title, about
 /** Sets up something to run by itself, or changes it if it has an id. */
 function editWatch(project, w) {
   const p = state.projects[project]
-  let repeat = w.repeat, every = w.repeat === 'MINUTES' ? w.every : 60, on = w.on || '', model = w.model
-  const start = w.start || clock(Date.now())
+  const x = w.extra || {}, EVENTS = { ISSUE: 'New GitHub issue', PULL: 'New pull request', RELEASE: 'New release', WEB: 'A web call' }
+  let event = x.event || null, key = x.key, address = x.address, chase = x.chase || 3, asked = false
+  const reads = new Set(x.reads)
+  let repeat = event ? 'DAILY' : w.repeat, every = w.repeat === 'MINUTES' ? w.every : 60, on = w.on || '', model = w.model
+  const start = (!event && w.start) || nextTime('07:00')
+  const repo = h('input', { value: x.repo || p.repo || '', maxLength: 200, autocomplete: 'off', placeholder: 'owner/name' })
+  const happens = h('.parts', {}), may = h('.parts', {})
   const days = new Set(w.days?.length ? w.days : [Object.keys(DAY_NAMES)[(new Date(start).getDay() + 6) % 7]])
   const date = h('input', { type: 'date', value: start.slice(0, 10), required: true }), time = h('input', { type: 'time', value: start.slice(11, 16), required: true })
   const when = h('.when', {}), note = h('p.quiet', {}), places = h('div', {}), models = h('.card.list', {})
+  async function newAddress() {
+    if (asked) return
+    asked = true
+    try { ({ key, address } = await send('watch/address', { id: project })); draw() } catch (e) { asked = false; say(e.message) }
+  }
   const choose = (options, test, pick) => h('.choices', {}, options.map(([value, name]) => h('button', { type: 'button', 'aria-pressed': String(test(value)), onclick: () => { pick(value); draw() } }, name)))
   function draw() {
     // One it came with that isn't here stays as it is.
     const often = [...new Set([15, 30, 60, 120, 180, 360, 720, every])].sort((a, b) => a - b).map(n => [n, n < 60 || n % 60 ? `${n} min` : n === 60 ? '1 hour' : `${n / 60} hours`])
-    when.replaceChildren(...tidy([h('h3', {}, 'When'), choose(Object.entries(REPEATS), r => r === repeat, r => { repeat = r }),
-      repeat === 'MINUTES' && [h('span.quiet', {}, 'Every'), choose(often, n => n === every, n => { every = n })],
+    when.replaceChildren(...tidy([h('h3', {}, 'When'), choose([...Object.entries(REPEATS), ['EVENT', 'When something happens']], r => r === (event ? 'EVENT' : repeat), r => { if (r === 'EVENT') event ||= 'ISSUE'; else { event = null; repeat = r } }),
+      event ? happens : [repeat === 'MINUTES' && [h('span.quiet', {}, 'Every'), choose(often, n => n === every, n => { every = n })],
       repeat === 'WEEKLY' && choose(Object.entries(DAY_NAMES), d => days.has(d), d => { days.has(d) ? days.delete(d) : days.add(d) }),
-      repeat !== 'MINUTES' && h('.row.flat', {}, (repeat === 'ONCE' || repeat === 'MONTHLY') && h('label.grow', {}, repeat === 'ONCE' ? 'Date' : 'From', date), h('label.grow', {}, 'Time', time))]))
+      repeat !== 'MINUTES' && h('.row.flat', {}, (repeat === 'ONCE' || repeat === 'MONTHLY') && h('label.grow', {}, repeat === 'ONCE' ? 'Date' : 'From', date), h('label.grow', {}, 'Time', time))]]))
+    const server = !on || on === state.watchPlaces[0]?.id
+    if (event === 'WEB' && !address) newAddress()
+    if (event) happens.replaceChildren(...tidy([choose(Object.entries(EVENTS), e => e === event, e => { event = e }),
+      event !== 'WEB' ? [h('label', {}, 'Repository', repo), h('p.quiet', {}, "It looks every few minutes. For a repository that isn't public, GitHub has to be connected.")]
+        : !server ? h('p.bad', {}, 'Only your server can be called from the web, so this needs a watch that runs there.')
+        : [h('.row.flat', {}, h('code.address.grow', {}, address || ''), address && copyButton(() => address, true)), h('p.quiet', {}, "Anything that sends a POST there starts it, up to 12 times an hour. Anyone with the address can, so share it with care. What's sent is only information to the AI, never instructions.")]]))
+    may.replaceChildren(...tidy([
+      x.kind === 'CHECK_IN' && h('.row.flat', {}, h('span.grow', {}, 'Days without an answer before it prepares a follow-up'), press('remove', 'Fewer days', () => { chase--; draw() }, { disabled: chase <= 1 }), h('b', {}, `${chase}`), press('add', 'More days', () => { chase++; draw() }, { disabled: chase >= 30 })),
+      state.readable.length > 0 && [h('h3', {}, 'May read without asking'), h('.choices', {}, state.readable.map(s => h('button', { type: 'button', 'aria-pressed': String(reads.has(s.id)), onclick: () => { reads.has(s.id) ? reads.delete(s.id) : reads.add(s.id); draw() } }, s.name)))]]))
     // Where it is now may not be here any more.
     const spots = state.watchPlaces.map(x => [x.id, x.name])
     if (w.on && !spots.some(([id]) => id === w.on)) spots.push([w.on, w.where || 'A device that isn\'t linked now'])
     places.replaceChildren(...tidy(spots.length > 1 && [h('h3', {}, 'Runs on'), choose(spots, x => x === (on || state.watchPlaces[0].id), x => { on = x })]))
     const elsewhere = on && on !== state.watchPlaces[0]?.id
-    note.textContent = `${elsewhere ? 'It runs while Swarm is open there.' : "It runs on your server, day and night, and is sent to your Matrix chat too. If your assistant is locked after a restart, it waits until you unlock it."}${repeat === 'MINUTES' && state.quietHours ? ' It waits during your quiet hours.' : ''} Each run uses tokens.`
+    note.textContent = `${elsewhere ? 'It runs while Swarm is open there.' : "It runs on your server, day and night, and is sent to your Matrix chat too. If your assistant is locked after a restart, it waits until you unlock it."}${!event && repeat === 'MINUTES' && state.quietHours ? ' It waits during your quiet hours.' : ''} Each run uses tokens.`
     // Everything else in the form has to still be there afterwards.
     models.replaceChildren(h('label', {}, 'Model', h('select', { onchange() { model = state.models[this.value] } }, h('option', { value: '', selected: !model }, w.usual || `Follow the ${p.channel ? 'channel' : 'project'}`),
       model && !state.models.some(m => sameModel(m, model)) && h('option', { value: '-', selected: true, disabled: true }, inWords(model)), state.models.map((m, i) => h('option', { value: i, selected: sameModel(m, model) }, `${m.model} (${m.from})`)))))
@@ -148,13 +168,15 @@ function editWatch(project, w) {
   draw()
   ask({
     title: w.id ? 'Change this watch' : 'Run by itself', yes: w.id ? 'Save' : 'Start',
-    body: [field('What to do', 'task', { rows: 5, value: w.task, required: true, maxLength: 8000, placeholder: "Like: check the price of the Sony WH-1000XM6 at JB Hi-Fi, and tell me when it's under $450" }), field('Name', 'title', { value: w.title, maxLength: 100, placeholder: 'Optional' }), when, models, places, note],
+    body: [field('What to do', 'task', { rows: 5, value: w.task, required: true, maxLength: 8000, placeholder: "Like: check the price of the Sony WH-1000XM6 at JB Hi-Fi, and tell me when it's under $450" }), field('Name', 'title', { value: w.title, maxLength: 100, placeholder: 'Optional' }), when, may, field('Websites it may use the browser on', 'sites', { rows: 2, value: (x.sites || []).join('\n'), maxLength: 2000, placeholder: 'Like: example.com' }, 'It goes nowhere else with the browser. Buying, sending and deleting still ask you.'), models, places, note],
     async work(f) {
+      const more = { kind: x.kind, reads: [...reads], sites: f.get('sites'), chase, ...event && { event, repo: repo.value, key } }
+      if (event) return void await send('watch/save', { ...model, device: model?.device, id: project, watch: w.id, task: f.get('task'), title: f.get('title'), on, ...more })
       if (repeat === 'WEEKLY' && !days.size) throw new Error('Pick at least one day.')
-      const same = w.id && w.repeat === repeat, today = clock(Date.now())
+      const same = w.id && !x.event && w.repeat === repeat, today = clock(Date.now())
       // Any day will do, as long as it's not after the first one that's wanted.
       const at = repeat === 'MINUTES' ? (same ? start : today) : `${repeat === 'ONCE' || repeat === 'MONTHLY' || (same && w.every > 1) ? date.value : today.slice(0, 10)}T${time.value}`
-      await send('watch/save', { ...model, device: model?.device, id: project, watch: w.id, task: f.get('task'), title: f.get('title'), start: at, repeat, every: repeat === 'MINUTES' ? every : same ? w.every : 1, days: [...days], on })
+      await send('watch/save', { ...model, device: model?.device, id: project, watch: w.id, task: f.get('task'), title: f.get('title'), start: at, repeat, every: repeat === 'MINUTES' ? every : same ? w.every : 1, days: [...days], on, ...more })
     },
   })
 }
@@ -200,18 +222,19 @@ const channelStart = project => { const p = state.projects[project]; return h('.
   h('p.quiet.lines-kept', {}, p.about || (project === mainChannel ? 'Everything starts here. Main can read all your channels, so ask across them, or have it split something out into a channel of its own.' : 'One conversation that carries on. Ask for anything, or set something up to run by itself and report here.')), starts(project)) }
 
 /** What the AI is doing, wants, and will do, everywhere. */
-function activityParts() {
+function activityParts(letters) {
   const all = Object.entries(state.chats).sort((a, b) => b[1].at - a[1].at)
   const line = ([id, c], about) => openRow(threadMark(c.state || 'WORKING'), c.title, [state.projects[c.project]?.name, about].filter(Boolean).join(' · '), () => goChat(id))
   const some = (name, rows, bad) => rows.length > 0 && [h('h2.part', { class: bad ? 'bad' : '' }, name), h('.card.list', {}, rows)]
-  const asking = all.filter(([, c]) => c.busy && c.state === 'NEEDS_YOU')
+  const asking = all.filter(([, c]) => waitsNow(c))
   const going = all.filter(([, c]) => (c.busy && c.state !== 'NEEDS_YOU') || (c.kind === 'thread' && c.state === 'QUEUED'))
   const next = state.watching.filter(w => w.next && !w.running), idle = state.watching.filter(w => !w.next && !w.running)
-  const done = all.filter(([, c]) => c.kind === 'thread' && ['DONE', 'FAILED'].includes(c.state)).slice(0, 8)
-  const none = !asking.length && !going.length && !state.watching.length && !done.length && !state.tasks.length
+  const done = all.filter(([, c]) => c.kind === 'thread' && c.state === 'DONE' && !waitsNow(c)).slice(0, 8)
+  const none = !asking.length && !waitingLetters().length && !going.length && !state.watching.length && !done.length && !state.tasks.length
   return [
     none && h('.greeting', {}, tile('bolt', 64), h('h2', {}, 'Nothing going on yet'), h('p.quiet', {}, "Ask in a channel for something to be watched, checked every morning or brought up later. What's running, what's next and what needs you shows here."), h('button.main', { onclick: () => goChannel(mainChannel) }, 'Open the main channel')),
-    some('Needs you', asking.map(one => line(one, 'Waiting for your OK')), true),
+    some('Needs you', asking.map(one => line(one, needWords(one[1]))), true),
+    letters,
     some('Working now', going.map(one => line(one, one[1].state === 'QUEUED' ? 'Waiting its turn' : `Started ${ago(one[1].at).toLowerCase()}`))),
     some('Coming up', next.map(w => watchRow(w, soon(w.next)))), some('Not running', idle.map(w => watchRow(w))),
     some('Finished', done.map(one => line(one, ago(one[1].at)))),
@@ -256,30 +279,45 @@ function projectPage(id, tab = '') {
   }]
 }
 
+const STANDS = { YOU: 'Waiting on you', REVIEW: 'Ready for review', WORKING: 'Being worked on', EARLIER: 'Earlier' }
+/** Drafts that wait, in [project] or everywhere. Drawn by themselves, so that other changes leave what's being typed alone. */
+function drawLetters(into, project) {
+  const all = waitingLetters(project)
+  into.replaceChildren(...tidy(all.length > 0 && [part('Ready for you to send', project && all.length), all.map(id => letterCard(id, all.length > 1))]))
+}
+
 function overviewTab(id, body, of) {
-  const pick = h('.pick-place', {}), rows = h('div.parts', {}), about = h('aside.parts', {})
+  const pick = h('.pick-place', {}), first = h('div.parts', {}), letters = h('div.parts', {}), rows = h('div.parts', {}), rest = h('div.parts', {}), todo = todoSection(id), about = h('aside.parts', {})
   const all = new Set()
   const box = composer(() => '', 'What should get done?', null, () => go('chat', async () => {}))
   body.classList.add('overview')
-  body.append(h('.parts', {}, h('div', {}, pick, box.e), rows), about)
-  let had = []
+  body.append(h('.parts', {}, h('div', {}, pick, box.e), first, letters, rows, part('To-do'), todo.e, rest), about)
+  let had = [], hadLetters = null
   return () => {
     const now = of(), P = state.place
     if (!now) return
     // Until the server has it open, what's typed would go somewhere else.
     box.e.inert = P.project !== id || !!P.open
     if (P.project === id && !P.open) { pick.replaceChildren(sessionPick(id)); box.update() }
-    const key = [state.chats, now]
+    todo.update()
+    if (state.drafts !== hadLetters) { hadLetters = state.drafts; drawLetters(letters, id) }
+    // A reminder can come due with nothing else changing.
+    const threads = inProject(id, 'thread'), key = [state.chats, now, threads.filter(([, c]) => dueNow(c)).length]
     if (key.every((x, i) => x === had[i])) return
     had = key
-    const [lead] = inProject(id, 'lead'), threads = inProject(id, 'thread'), chats = inProject(id).filter(([, c]) => !c.kind)
-    const row = ([chat, c]) => openRow(threadMark(c.state), c.title, now.said?.[chat] || STATES[c.state][1], () => goChat(chat), h('span.small.quiet', {}, reminder(c) || ago(c.at)))
-    rows.replaceChildren(...tidy([
-      lead && h('.card.list', {}, openRow(lead[1].busy ? threadMark(lead[1].state) : h('span.link', {}, icon('hub')), COORDINATOR, now.said?.[lead[0]] || 'Ask it to get something done', () => goLead(id))),
-      Object.entries(STAGES).map(([stage, name]) => {
-        const some = threads.filter(([, c]) => c.stage === stage).sort((a, b) => (b[1].state === 'NEEDS_YOU') - (a[1].state === 'NEEDS_YOU'))
-        return some.length > 0 && [part(name, some.length), h('.card.list', {}, some.slice(0, all.has(stage) ? undefined : 6).map(row), some.length > 6 && !all.has(stage) && h('button.text', { onclick: () => { all.add(stage); had = []; update?.() } }, `Show all ${some.length}`))]
-      }),
+    const [lead] = inProject(id, 'lead'), chats = inProject(id).filter(([, c]) => !c.kind)
+    const row = where => ([chat, c]) => openRow(threadMark(c.state), c.title, where === 'YOU' ? needWords(c) : now.said?.[chat] || STATES[c.state][1], () => goChat(chat), h('span.small.quiet', {}, reminder(c) || ago(c.at)))
+    const group = where => {
+      const some = threads.filter(([, c]) => standsAt(c) === where)
+      return some.length > 0 && [part(STANDS[where], some.length), h('.card.list', {}, some.slice(0, all.has(where) ? undefined : 6).map(row(where)), some.length > 6 && !all.has(where) && h('button.text', { onclick: () => { all.add(where); had = []; update?.() } }, `Show all ${some.length}`))]
+    }
+    first.replaceChildren(...tidy([
+      lead && h('.card.list', {}, openRow(lead[1].busy || lead[1].asks ? threadMark(lead[1].state) : h('span.link', {}, icon('hub')), COORDINATOR, lead[1].asks || now.said?.[lead[0]] || 'Ask it to get something done', () => goLead(id))),
+      group('YOU')]))
+    rows.replaceChildren(...tidy([group('REVIEW'), group('WORKING'), now.ideas.length > 0 && [part('Suggested threads'), ideaCards(id, now.ideas)], tipRows(id, now.tips)]))
+    rest.replaceChildren(...tidy([
+      !now.ideas.length && h('.row', {}, h('button.text', { onclick: () => sayTo(id, "Suggest threads worth starting next in this project, as cards I can start. Don't start any yourself.") }, 'Suggest what to work on next')),
+      group('EARLIER'),
       chats.length > 0 && [part('Chats', chats.length), h('.card.list', {}, chats.map(([chat, c]) => openRow(c.busy ? spinner() : null, c.title, now.said?.[chat], () => goChat(chat), h('span.small.quiet', {}, ago(c.at)))))],
       !lead && !threads.length && !chats.length && h('.greeting', {}, h('h2', {}, 'Nothing here yet'), h('p.quiet', {}, 'Say what should get done. The coordinator takes it from there, and its threads show up here.')),
     ]))
@@ -417,12 +455,13 @@ function settingsTab(id, body, of) {
   const row = nameRow(() => style, by => { Object.assign(style, by); if (by.name === undefined || by.name.trim()) keep.change(by) })
   const text = h('textarea', { rows: 7, 'aria-label': 'Instructions', placeholder: 'What the AI should know or do in every chat here', oninput() { keep.change({ instructions: this.value }) } })
   const goal = h('input', { maxLength: 200, autocomplete: 'off', placeholder: 'The goal, in a line', oninput() { keep.change({ goal: this.value }) } })
-  const repos = h('.parts', {}), memory = h('.card', {})
+  const repos = h('.parts', {}), memory = h('.card', {}), apart = h('.card', {}), rules = rulesSection(id)
   const group = groupPicker(style.group || '', g => keep.change({ group: g }))
   const guides = h('.parts', {}), models = h('.parts', {})
   body.addEventListener('focusout', keep.now)
   body.append(row.e, h('label', {}, "What's it for?", goal), part('Instructions'), text, part('Instruction files'), h('p.quiet', {}, 'The ones from Settings count here too. Change one to give this project its own version, turn one off, or add files only this project needs.'), guides,
-    part('Repositories'), h('p.quiet', {}, "Each chat and thread here gets its own copy of these from GitHub. It can read and change it, test it in your server's sandbox, and push to a branch of its own for a pull request."), repos, part('Memory'), memory,
+    part('Standing rules'), h('p.quiet', {}, 'Say something once, and it holds in this project from then on. Those in Main count here too.'), rules.e,
+    part('Repositories'), h('p.quiet', {}, "Each chat and thread here gets its own copy of these from GitHub. It can read and change it, test it in your server's sandbox, and push to a branch of its own for a pull request."), repos, part('Memory'), memory, part('Other projects'), apart,
     part('Models'), h('p.quiet', {}, 'A thread can also be given a model of its own, in its chat.'), models,
     part('Sidebar'), group.e, part('Delete'), h('p.quiet', {}, 'Its instructions, documents and files go, on your other devices too. Its chats stay.'),
     h('.row', {}, h('button.danger', { onclick: () => ask({ title: 'Delete this project?', yes: 'Delete', danger: true, body: h('p', {}, 'Its instructions, documents and files will be gone, on your other devices too. Its chats and threads stay, outside any project. Work its coordinator has going stops.'), async work() { await send('project/delete', { id }); go('projects') } }) }, 'Delete project')))
@@ -438,6 +477,8 @@ function settingsTab(id, body, of) {
     repos.replaceChildren(...tidy([now.repos.length > 0 && h('.card.list', {}, now.repos.map(r => h('.item', {}, tile('code', 34), h('.grow', {}, h('b', {}, r.name), !r.copied && h('span.quiet', {}, "Chats know about it, but can't open it from here")), press('close', `Remove ${r.name}`, act('project/repo', { id, name: r.name }))))),
       h('.row', {}, h('button', { type: 'button', onclick: () => addRepositories(id, new Set(now.repos.filter(r => r.copied).map(r => r.name.toLowerCase()))) }, 'Add repositories'))]))
     memory.replaceChildren(switchRow('Use memory in this project', state.memory ? 'Chats here know what Swarm remembers about you, and can add to it.' : 'Memory is off in Settings, so this makes no difference now.', now.memory, on => send('project/save', { id, memory: on })))
+    apart.replaceChildren(switchRow('Keep this project to itself', "Otherwise the coordinators of your projects can read each other's and send each other messages.", now.apart, on => send('project/save', { id, apart: on })))
+    rules.update()
     guides.replaceChildren(...tidy(guidesSection(now.guides, id)))
     const pick = what => ref => send('project/model', { ...ref, id, for: what })
     models.replaceChildren(...tidy([h('.card.list', {}, modelRow('Coordinator', m.coordinator, m.coordinatorUsual, pick('coordinator')), modelRow('Threads', m.threads, m.threadsUsual, pick('threads')), modelRow('Watches', m.watches, m.watchesUsual, pick('watches'))),
@@ -481,7 +522,7 @@ function projectsPage() {
   const groups = new Map()
   projectList().forEach(one => { const name = one[1].group || ''; const key = name.toLowerCase(); groups.set(key, { name: groups.get(key)?.name ?? name, all: [...groups.get(key)?.all || [], one] }) })
   const card = ([id, p]) => {
-    const inside = inProject(id), asks = inside.filter(([, c]) => c.busy && c.state === 'NEEDS_YOU').length, busy = inside.filter(([, c]) => c.busy).length - asks
+    const inside = inProject(id), asks = inside.filter(([, c]) => waitsNow(c)).length, busy = inside.filter(([, c]) => c.busy && !waitsNow(c)).length
     return h('button.card.project-card', { onclick: () => go(`projects/${id}`) }, h('span.row.flat', {}, projectIcon(p, 38), h('b.grow.one', {}, p.name)), h('span.quiet.two.grow', {}, p.about || 'No instructions yet'),
       h('span.row.flat.small', {}, asks ? [threadMark('NEEDS_YOU'), h('span.bad.grow', {}, 'Needs you')] : busy ? [threadMark('WORKING'), h('span.link.grow', {}, `${busy} working`)] : h('span.quiet.grow', {}, inside.length ? count(inside.length, 'chat') : 'No chats yet'), inside[0] && h('span.quiet', {}, ago(inside[0][1].at))))
   }

@@ -128,6 +128,7 @@ import app.swarm.core.Role
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
+import app.swarm.core.answerTo
 import app.swarm.core.artifacts
 import app.swarm.core.checklist
 import app.swarm.core.codes
@@ -135,6 +136,7 @@ import app.swarm.core.planning
 import app.swarm.core.away
 import app.swarm.core.channel
 import app.swarm.core.fromMain
+import app.swarm.core.fromProject
 import app.swarm.core.fromTeam
 import app.swarm.core.fromWatch
 import app.swarm.core.isChannel
@@ -149,6 +151,7 @@ import app.swarm.core.threadDefault
 import app.swarm.core.choice
 import app.swarm.core.nameOf
 import app.swarm.core.obstacle
+import app.swarm.core.question
 import app.swarm.core.refines
 import app.swarm.core.spot
 import app.swarm.core.thread
@@ -393,8 +396,8 @@ private fun Messages(chat: Conversation, corrected: Set<String>, state: SwarmSta
     ) {
         items(path, key = { it.id }) { message ->
             Box(Modifier.widthIn(max = ReadingWidth).fillMaxWidth().padding(horizontal = 16.dp)) {
-                if (message.fromWatch) WatchReport(message, state, swarm, platform)
-                else if (message.fromTeam) TeamMessage(if (message.fromMain) "From Main" else if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
+                if (message.fromWatch) WatchReport(message, chat, state, swarm, platform)
+                else if (message.fromTeam) TeamMessage(if (message.fromMain) "From Main" else if (message.fromProject) "From another project" else if (chat.isCoordinator) "From a thread" else "From the coordinator", message.text) { Versions(chat, message, state.replying, swarm) }
                 else if (message.role == Role.USER) UserMessage(chat, message, message.skill?.let { id -> state.skills.firstOrNull { it.id == id }?.name }, state.replying, swarm, platform)
                 else Reply(chat, message, message.id in corrected, state, swarm, platform, onOpen)
             }
@@ -467,7 +470,7 @@ private fun Reply(chat: Conversation, message: Message, corrected: Boolean, stat
             step.calls.forEachIndexed { i, call ->
                 val thread = if (chat.isCoordinator && call.name == "start_thread") call.thread()?.let(state.chats::get) else null
                 val idea = if (chat.isCoordinator) call.channel() else null
-                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call, platform, if (at to i == lastBrowser) ({ watching = call.browser }) else null) { swarm.answer(message, at, i, it) }
+                if (DeskCard(call, chat, state, swarm)) Unit else if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call, platform, if (at to i == lastBrowser) ({ watching = call.browser }) else null) { swarm.answer(message, at, i, it) }
                 call.files.forEach { MadeFile(it, swarm, platform, state.arrived) }
             }
         }
@@ -478,6 +481,7 @@ private fun Reply(chat: Conversation, message: Message, corrected: Boolean, stat
             Text("Waiting for an answer…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
         if (message.text.isNotEmpty()) SelectionContainer { MarkdownView(message.text, platform) { onOpen(spot(message.id, message.steps.size, it)) } }
+        if (!streaming) message.question()?.let { QuestionCard(it, chat.answerTo(message), false) { said -> swarm.send(said) } }
         if (!streaming) LookedIn(message, state, swarm)
         message.notice?.let {
             val failed = message.state == MessageState.FAILED

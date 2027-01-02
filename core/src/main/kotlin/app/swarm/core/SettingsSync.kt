@@ -252,6 +252,9 @@ internal class SettingsSync(
         true
     }
 
+    /** Where the person's account is, as their devices reach it. */
+    internal fun server(): String? = account?.url?.trimEnd('/')
+
     /** Where the person's Honeycomb is, if they're signed in and have one. */
     fun helper(): Helper? = account?.let { a -> Helper("${a.url.trimEnd('/')}/_honeycomb/client/v1") { it.header("Authorization", "Bearer ${a.token}") } }
 

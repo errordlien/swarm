@@ -26,7 +26,7 @@ const goChannel = id => go(`lead/${id}`, () => here('open/channel', { id }))
 // Tools
 
 const TOOL_ICONS = [
-  [/^update_checklist$/, 'checklist'], [/^propose_plan$/, 'map'],
+  [/^update_checklist$|_todos?$/, 'checklist'], [/^propose_rule$/, 'gavel'], [/^draft_/, 'drafts'], [/^suggest_threads$/, 'lightbulb'], [/^ask_person$/, 'forum'], [/_project$/, 'topic'], [/^propose_plan$/, 'map'],
   [/^run_command$|^run_in_repository$/, 'terminal'], [/^run_code$|pull_request|^push_changes$|^repository_changes$/, 'code'], [/^read_web_page$|^browser_|web/, 'language'],
   [/^(edit_file|edit_github_file|write_file|save_to_folder|update_project_doc|create_project_doc|edit_document|edit_spreadsheet|edit_pdf)$/, 'edit_note'],
   [/^search|search$/, 'search'], [/^(make|edit)_image$/, 'image'], [/_thread$/, 'hub'], [/_channel$/, 'forum'], [/^(remember|forget|recall)$/, 'bookmark'],
@@ -162,21 +162,22 @@ function messageView(id, m, with_) {
   const chat = state.open.id, busy = with_.busy
   if (m.from) {
     if (m.from === 'task') return { e: h('p.quiet.aside', {}, m.said) }
-    if (m.from === 'watch') return { e: h('.report', {}, h('.row', {}, icon('visibility', 17), h('b.grow', {}, m.title), h('span.quiet', {}, ago(m.at))), rich(h('.rich', {}), m.text), (m.files || []).map(madeFile)) }
-    if (m.from !== 'me') return { e: teamMessage(m.from === 'main' ? 'From Main' : state.chats[chat].kind === 'lead' ? 'From a thread' : 'From the coordinator', m.said, id) }
+    if (m.from === 'watch') return { e: h('.report', {}, h('.row', {}, icon('visibility', 17), h('b.grow', {}, m.title), h('span.quiet', {}, ago(m.at))), rich(h('.rich', {}), m.text), (m.files || []).map(madeFile), m.steps?.flatMap(s => s.calls).map(c => deskCard(c, chat)), m.question && askCard(m.question, state.open.answers[id], true)) }
+    if (m.from !== 'me') return { e: teamMessage(m.from === 'main' ? 'From Main' : m.from === 'project' ? 'From another project' : state.chats[chat].kind === 'lead' ? 'From a thread' : 'From the coordinator', m.said, id) }
     const about = [m.plan && 'Plan first', m.research ? 'Research' : m.review && 'Code review', m.skill && skillName(m.skill)].filter(Boolean)
     return { e: h('.message.mine', {}, m.files && fileChips(m.files), m.said && h('p.bubble', {}, m.said),
       h('.tools', {}, about.map(a => h('span.label', {}, a)), versions(id, busy), h('span.hover', {}, copyButton(() => m.said), press('edit', 'Edit', () => editMessage(id, m.said), { disabled: busy })))) }
   }
   // A reply. It changes many times while it's written, and only what's new is drawn then.
-  const who = h('.who', {}), steps = h('.steps', {}), thought = h('div', {}), text = h('.rich', {}), end = h('.ending', {})
-  const e = h('.message.reply', {}, who, steps, thought, text, end)
+  const who = h('.who', {}), steps = h('.steps', {}), thought = h('div', {}), text = h('.rich', {}), asked = h('div', {}), end = h('.ending', {})
+  const e = h('.message.reply', {}, who, steps, thought, text, asked, end)
   let had = {}
   const made = part => at => openMade(`${id}/${part}/${at}`)
   const stepView = (s, step) => {
     const into = h('.step', {}, s.reasoning && thinking(s.reasoning, false, `${id}/${step}`), s.text && rich(h('.rich', {}), s.text, [], made(step)))
-    s.calls.forEach((c, call) => into.append(
-      c.channel && state.chats[chat].kind === 'lead' ? channelCard(c.channel) : c.thread && c.name === 'start_thread' && state.chats[c.thread] ? threadCard(c.thread) : toolView(c, { chat, message: id, step, call, last: with_.last }),
+    // The choices go under the reply's text, which is the question.
+    s.calls.forEach((c, call) => c.question || into.append(
+      deskCard(c, chat) || (c.channel && state.chats[chat].kind === 'lead' ? channelCard(c.channel) : c.thread && c.name === 'start_thread' && state.chats[c.thread] ? threadCard(c.thread) : toolView(c, { chat, message: id, step, call, last: with_.last })),
       ...(c.files || []).map(madeFile)))
     return into
   }
@@ -191,6 +192,7 @@ function messageView(id, m, with_) {
     const waits = streaming && !m.text.length && !calls.some(c => c.state === 'RUNNING' || c.state === 'WAITING')
     thought.replaceChildren(...tidy([m.reasoning ? thinking(m.reasoning, streaming && !m.text.length, `${id}/end`) : waits && h('p.quiet', {}, 'Waiting for an answer…')]))
     rich(text, m.text, had.m ? had.m.text : [], made(count))
+    if (!wasSame || had.m?.question !== m.question) asked.replaceChildren(...tidy(m.question && askCard(m.question, state.open.answers[id])))
     if (!wasSame || !had.m || had.m.state !== m.state || had.m.notice !== m.notice) {
       const read = !streaming && (m.read || []).filter(c => state.projects[c])
       end.replaceChildren(...tidy([
@@ -496,7 +498,7 @@ function chatPage() {
   function messages() {
     const O = state.open, chat = state.chats[O.id], lead = chat.kind === 'lead'
     const last = O.path.at(-1)
-    const around = [chat.busy, lead, state.skills, state.devices, state.projects]
+    const around = [chat.busy, lead, state.skills, state.devices, state.projects, state.drafts, state.rules, O.answers]
     const same = had.around && around.every((a, i) => a === had.around[i]) && had.versions === O.versions && had.corrected === O.corrected
     let at = list.firstChild
     for (const id of O.path) {
@@ -504,7 +506,8 @@ function chatPage() {
       const corrected = O.corrected.includes(id)
       const threads = m.steps?.flatMap(s => s.calls).filter(c => c.thread).map(c => state.chats[c.thread]) || []
       const ideas = m.steps?.flatMap(s => s.calls).filter(c => c.channel || m.read).map(c => state.projects[c.channel?.id]?.name) || []
-      const key = same && old && old.last === (id === last) && !threads.length && !ideas.length ? old.key : JSON.stringify([!!chat.busy, id === last, corrected, O.versions[id], threads.map(t => t && [t.title, t.state]), ideas, m.skill && skillName(m.skill), m.device && deviceName(m.device)])
+      const desk = m.steps?.flatMap(s => s.calls).filter(c => c.draft || c.rule || c.ideas).map(c => deskNow(c)) || []
+      const key = same && old && old.last === (id === last) && !threads.length && !ideas.length && !desk.length ? old.key : JSON.stringify([!!chat.busy, id === last, corrected, O.versions[id], threads.map(t => t && [t.title, t.state]), ideas, desk, O.answers[id], m.skill && skillName(m.skill), m.device && deviceName(m.device)])
       const with_ = { key, busy: !!chat.busy, last: id === last, corrected }
       let view = old
       if (!old || old.m !== m || old.key !== key) {
@@ -547,6 +550,7 @@ function chatPage() {
     if (follow && chat) down()
     // Seen, as it's on screen.
     if (chat?.kind === 'lead' && project?.unread && document.visibilityState === 'visible') send('read', { id: chat.project }).catch(() => {})
+    if (chat?.kind === 'thread' && chat.standing === 'REVIEW' && document.visibilityState === 'visible') send('seen', { id: P.open }).catch(() => {})
   }
   return [[h('.chat-page', {}, column, panel)], update]
 }

@@ -57,6 +57,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.swarm.core.readyMade
+import app.swarm.core.readable
+import app.swarm.core.question
+import app.swarm.core.answerTo
+import app.swarm.core.WatchExtra
+import app.swarm.core.WatchEvent
+import app.swarm.core.Trigger
+import app.swarm.core.Conversation
 import app.swarm.core.ChannelIdea
 import app.swarm.core.ChatException
 import app.swarm.core.MAIN_CHANNEL
@@ -192,6 +200,10 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
         )
         WatchDefault(channel, model, state, swarm) { model = it }
         ModelRow("Model for threads", threads, state.followed("channel's chat", state.coordinatorModel(channel)), state, swarm) { threads = it }
+        if (shown != null) {
+            Text("Standing rules", style = MaterialTheme.typography.titleSmall)
+            RulesSection(shown, state, swarm, onSaid = onClose)
+        }
         if (shown != null && shown.id != MAIN_CHANNEL.id) TextButton({ deleting = true }) { Text("Delete channel", color = MaterialTheme.colorScheme.error) }
     }
 }
@@ -199,20 +211,21 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
 /** Ideas for something to run by itself. */
 internal enum class Idea(val title: String, val about: String, val icon: ImageVector) {
     BRIEF("Morning brief", "What today holds, waiting for you when you get up", Icons.Outlined.WbSunny),
-    CHECK("Regular check-in", "Looks through what's connected and tells you what needs you", Icons.Outlined.Sync),
-    WATCH("Keep an eye on something", "A page, a price or a topic. You hear when it changes", Icons.Outlined.Visibility),
+    CHECK("Regular check-in", "Prepares replies for you to send, and follows up where it went quiet", Icons.Outlined.Sync),
+    WATCH("Keep an eye on something", "A page, a price, a topic or a repository. You hear when it changes", Icons.Outlined.Visibility),
     REMIND("Reminder", "Once, or again and again", Icons.Outlined.Alarm);
 
-    fun start(now: LocalDateTime): Watch {
+    fun start(now: LocalDateTime, state: SwarmState): Watch {
+        val zone = ZoneId.systemDefault().id
+        val services = state.readable().map { it.id }.toSet()
+        if (this == BRIEF) return readyMade(WatchExtra.Kind.BRIEF, zone, now.toLocalDate(), services)
+        if (this == CHECK) return readyMade(WatchExtra.Kind.CHECK_IN, zone, now.toLocalDate(), services)
         fun plan(at: LocalDateTime, repeat: Repeat, every: Int = 1) = Plan(at.toString().take(16), repeat, every)
-        val seven = LocalTime.of(7, 0).let { t -> now.toLocalDate().atTime(t).let { if (it <= now) it.plusDays(1) else it } }
         val (title, task, plan) = when (this) {
-            BRIEF -> Triple("Morning brief", "Write my morning brief. Look at today's calendar, and at messages, mail and tasks that came in since yesterday, in whatever is connected. Start with what needs me today, then what can wait. Leave out what you couldn't look at, except to say once what isn't connected.", plan(seven, Repeat.DAILY))
-            CHECK -> Triple("Check-in", "Look through what's connected for anything new since last time that matters for this channel. Tell me only about what needs me, or that I'd want to know today. Suggest the next step, but don't take it without asking.", plan(now, Repeat.MINUTES, 180))
             WATCH -> Triple("", "", plan(now, Repeat.MINUTES, 60))
-            REMIND -> Triple("", "", plan(now.plusHours(1).withMinute(0), Repeat.ONCE))
+            else -> Triple("", "", plan(now.plusHours(1).withMinute(0), Repeat.ONCE))
         }
-        return Watch(title = title, task = task, plan = plan, zone = ZoneId.systemDefault().id, on = "")
+        return Watch(title = title, task = task, plan = plan, zone = zone, on = "")
     }
 }
 
@@ -230,7 +243,7 @@ fun ChannelStart(channel: Project, state: SwarmState, swarm: SwarmController, pl
         Text(channel.instructions.ifBlank { if (channel.id == MAIN_CHANNEL.id) "Everything starts here. Main can read all your channels, so ask across them, or have it split something out into a channel of its own." else "One conversation that carries on. Ask for anything, or set something up to run by itself and report here." }, Modifier.padding(bottom = 8.dp), maxLines = 4, overflow = TextOverflow.Ellipsis, color = quiet, textAlign = TextAlign.Center)
         Ideas { idea = it }
     }
-    idea?.let { WatchDialog(channel, it.start(LocalDateTime.now()), true, state, swarm, platform) { idea = null } }
+    idea?.let { WatchDialog(channel, it.start(LocalDateTime.now(), state), true, state, swarm, platform) { idea = null } }
 }
 
 @Composable
@@ -303,7 +316,7 @@ fun LookedIn(message: Message, state: SwarmState, swarm: SwarmController) {
 
 /** What a watch had to say, in its channel. */
 @Composable
-fun WatchReport(message: Message, state: SwarmState, swarm: SwarmController, platform: Platform) {
+fun WatchReport(message: Message, chat: Conversation, state: SwarmState, swarm: SwarmController, platform: Platform) {
     val shape = RoundedCornerShape(16.dp)
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerLow).border(1.dp, colors.outlineVariant, shape).padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -315,6 +328,9 @@ fun WatchReport(message: Message, state: SwarmState, swarm: SwarmController, pla
         val text = message.text.substringAfter('\n', "").trim()
         if (text.isNotEmpty()) SelectionContainer { MarkdownView(text, platform) }
         message.attachments.forEach { MadeFile(it, swarm, platform, state.arrived) }
+        // What it prepared or asks.
+        message.steps.flatMap { it.calls }.forEach { DeskCard(it, chat, state, swarm) }
+        message.question()?.let { QuestionCard(it, chat.answerTo(message), true) { said -> swarm.send(said) } }
     }
 }
 
@@ -357,7 +373,7 @@ fun WatchList(project: Project, state: SwarmState, swarm: SwarmController, platf
         }
         if (adding) {
             Text("These run by themselves, with ${if (project.isChannel) "this channel's purpose" else "this project's instructions"} and tools. They ask before anything that needs your OK.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Ideas { editing = it.start(LocalDateTime.now()) to true }
+            Ideas { editing = it.start(LocalDateTime.now(), state) to true }
         } else TextButton({ adding = true }) { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Text("Add another", Modifier.padding(start = 6.dp)) }
         WatchDefault(project, state, swarm)
     }
@@ -382,10 +398,12 @@ internal fun LocalTime.words(): String = "${(hour + 11) % 12 + 1}:${"%02d".forma
 @Composable
 fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val start = remember { LocalDateTime.parse(shown.plan.start) }
+    // One that waits for something has no time of its own to start from.
+    val timed = shown.extra.trigger == null
+    val start = remember { if (timed) LocalDateTime.parse(shown.plan.start) else LocalDate.now().atTime(7, 0) }
     var title by remember { mutableStateOf(shown.title) }
     var task by remember { mutableStateOf(shown.task) }
-    var repeat by remember { mutableStateOf(shown.plan.repeat) }
+    var repeat by remember { mutableStateOf(if (timed) shown.plan.repeat else Repeat.DAILY) }
     var minutes by remember { mutableStateOf(if (shown.plan.repeat == Repeat.MINUTES) shown.plan.every else 60) }
     var days by remember { mutableStateOf(shown.plan.days.ifEmpty { setOf(start.dayOfWeek) }) }
     var time by remember { mutableStateOf(start.toLocalTime().words()) }
@@ -394,29 +412,41 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
     var on by remember { mutableStateOf(shown.on.ifEmpty { devices.keys.firstOrNull().orEmpty() }) }
     var model by remember { mutableStateOf(state.here(shown.pick)) }
     var problem by remember { mutableStateOf<String?>(null) }
+    val extra = shown.extra
+    var event by remember { mutableStateOf(extra.trigger?.kind) }
+    var repo by remember { mutableStateOf(extra.trigger?.repo?.ifEmpty { null } ?: project.linkedRepos.firstOrNull()?.name.orEmpty()) }
+    val webKey = remember { extra.trigger?.key?.ifEmpty { null } ?: Trigger.newKey() }
+    var reads by remember { mutableStateOf(extra.reads) }
+    var sites by remember { mutableStateOf(extra.sites.joinToString("\n")) }
+    var chase by remember { mutableStateOf(extra.chase) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val shape = RoundedCornerShape(14.dp)
     fun save() {
         val at = readTime(time)
         val day = runCatching { LocalDate.parse(date.trim()) }.getOrNull()
         val every = if (repeat == Repeat.MINUTES) minutes else if (repeat == shown.plan.repeat) shown.plan.every else 1
+        val places = WatchExtra.sitesIn(sites)
+        val trigger = event?.let { Trigger.made(it, repo, webKey) }
         problem = when {
+            places == null -> "Write websites like example.com, one to a line."
+            places.size > WatchExtra.MOST_SITES -> "That's too many websites. Keep it to ${WatchExtra.MOST_SITES}."
+            event != null -> if (trigger == null) "Write the repository like owner/name." else null
             repeat != Repeat.MINUTES && at == null -> "Write the time like 7:30 am."
             (repeat == Repeat.ONCE || repeat == Repeat.MONTHLY) && day == null -> "Write the date like ${LocalDate.now()}."
             repeat == Repeat.WEEKLY && days.isEmpty() -> "Pick at least one day."
             else -> null
         }
         if (problem != null) return
-        val begin = when (repeat) {
+        val begin = if (event != null) start else when (repeat) {
             Repeat.MINUTES -> if (shown.plan.repeat == repeat) start else LocalDateTime.now()
             Repeat.ONCE, Repeat.MONTHLY -> day!!.atTime(at)
             // Any day will do, as long as it's not after the first one that's wanted.
             else -> (if (shown.plan.repeat == repeat && every > 1) start.toLocalDate() else LocalDate.now()).atTime(at)
         }
-        val plan = Plan(begin.toString().take(16), repeat, every, if (repeat == Repeat.WEEKLY) days.toSortedSet() else emptySet())
+        val plan = if (event != null) WatchExtra.NEVER else Plan(begin.toString().take(16), repeat, every, if (repeat == Repeat.WEEKLY) days.toSortedSet() else emptySet())
         scope.launch {
             try {
-                swarm.saveWatch(project.id, shown.copy(title = title.ifBlank { task.lineSequence().first().take(50) }, task = task, plan = plan, on = on, zone = if (new) shown.zone else ZoneId.systemDefault().id), runNow = new && repeat == Repeat.MINUTES, model = model)
+                swarm.saveWatch(project.id, shown.copy(title = title.ifBlank { task.lineSequence().first().take(50) }, task = task, plan = plan, on = on, zone = if (new) shown.zone else ZoneId.systemDefault().id, extra = extra.copy(reads = reads, sites = places.orEmpty(), trigger = trigger, chase = chase)), runNow = new && event == null && repeat == Repeat.MINUTES, model = model)
                 onClose()
             } catch (e: ChatException) {
                 problem = e.message
@@ -428,9 +458,11 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
         OutlinedTextField(title, { title = it.take(Watch.MAX_TITLE) }, Modifier.fillMaxWidth(), shape = shape, singleLine = true, label = { Text("Name") }, placeholder = { Text("Optional") })
         Text("When", style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(Repeat.MINUTES to "Through the day", Repeat.DAILY to "Daily", Repeat.WEEKLY to "Weekly", Repeat.MONTHLY to "Monthly", Repeat.ONCE to "Once").forEach { (one, name) -> FilterChip(repeat == one, { repeat = one }, { Text(name) }) }
+            listOf(Repeat.MINUTES to "Through the day", Repeat.DAILY to "Daily", Repeat.WEEKLY to "Weekly", Repeat.MONTHLY to "Monthly", Repeat.ONCE to "Once").forEach { (one, name) -> FilterChip(event == null && repeat == one, { event = null; repeat = one }, { Text(name) }) }
+            FilterChip(event != null, { if (event == null) event = Trigger.Kind.ISSUE }, { Text("When something happens") })
         }
-        when (repeat) {
+        if (event != null) EventPick(event!!, { event = it }, repo, { repo = it }, swarm.callAddress(webKey), on == state.home?.id, platform)
+        else when (repeat) {
             Repeat.MINUTES -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Every", Modifier.padding(top = 14.dp, end = 4.dp), color = quiet)
                 // One it came with that isn't here stays as it is.
@@ -446,6 +478,19 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
                 }
             }
         }
+        if (extra.kind == WatchExtra.Kind.CHECK_IN) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Days without an answer before it prepares a follow-up", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Stepper(chase, 1..30, "days") { chase = it }
+        }
+        val services = state.readable()
+        if (services.isNotEmpty()) {
+            Text("May read without asking", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { services.forEach { one -> FilterChip(one.id in reads, { reads = if (one.id in reads) reads - one.id else reads + one.id }, { Text(one.name) }) } }
+        }
+        OutlinedTextField(
+            sites, { sites = it.take(2_000) }, Modifier.fillMaxWidth(), shape = shape, label = { Text("Websites it may use the browser on") }, placeholder = { Text("Like: example.com") },
+            supportingText = { Text("It goes nowhere else with the browser. Buying, sending and deleting still ask you.") },
+        )
         ModelRow("Model", model, state.followed(if (project.isChannel) "channel" else "project", state.watchDefault(project)), state, swarm) { model = it }
         if (devices.size > 1) {
             Text("Runs on", style = MaterialTheme.typography.titleSmall)
@@ -453,10 +498,32 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
         }
         Text(
             (if (state.settings.devices.any { it.id == on && it.server }) "It runs on your server, day and night, and is sent to your Matrix chat too. If your assistant is locked after a restart, it waits until you unlock it." else if (devices[on] != "This device") "It runs while Swarm is open there." else if (platform.isDesktop) "It runs while Swarm is open on this PC. Closing the window leaves it beside the clock, so it can carry on." else "It runs in the background. Android picks the exact moment to save battery, so it can be late, more so when the phone hasn't been used for a while.") +
-                (if (repeat == Repeat.MINUTES && state.settings.quietHours != null) " It waits during your quiet hours." else "") + " Each run uses tokens.",
+                (if (event == null && repeat == Repeat.MINUTES && state.settings.quietHours != null) " It waits during your quiet hours." else "") + " Each run uses tokens.",
             style = MaterialTheme.typography.bodySmall, color = quiet,
         )
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** What has to happen for a watch to start. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EventPick(kind: Trigger.Kind, onKind: (Trigger.Kind) -> Unit, repo: String, onRepo: (String) -> Unit, address: String?, onServer: Boolean, platform: Platform) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(Trigger.Kind.ISSUE to "New GitHub issue", Trigger.Kind.PULL to "New pull request", Trigger.Kind.RELEASE to "New release", Trigger.Kind.WEB to "A web call").forEach { (one, name) -> FilterChip(kind == one, { onKind(one) }, { Text(name) }) }
+    }
+    if (kind != Trigger.Kind.WEB) {
+        OutlinedTextField(repo, { onRepo(it.take(200)) }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), singleLine = true, label = { Text("Repository") }, placeholder = { Text("owner/name") })
+        Text("It looks every few minutes. For a repository that isn't public, GitHub has to be connected.", style = small, color = quiet)
+    } else if (address == null || !onServer) Text("Only your server can be called from the web, so this needs a watch that runs there.", style = small, color = MaterialTheme.colorScheme.error)
+    else {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectionContainer(Modifier.weight(1f)) { Text(address, style = small, fontFamily = Look.code) }
+            TextButton({ platform.copy(address) }) { Text("Copy") }
+        }
+        Text("Anything that sends a POST there starts it, up to ${WatchEvent.AN_HOUR} times an hour. Anyone with the address can, so share it with care. What's sent is only information to the AI, never instructions.", style = small, color = quiet)
     }
 }
 

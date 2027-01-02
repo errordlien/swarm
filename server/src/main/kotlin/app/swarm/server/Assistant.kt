@@ -1,5 +1,8 @@
 package app.swarm.server
 
+import app.swarm.core.WatchExtra
+import app.swarm.core.draftId
+import app.swarm.core.question
 import app.swarm.core.moment
 import app.swarm.core.Repeat
 import app.swarm.core.Alone
@@ -153,7 +156,7 @@ class Assistant(
             val at = now()
             scope.launch {
                 whole.await()
-                say("**${plain(watch.title)}**, in ${plain(project.name)}\n\n${reply.text.trim()}", quiet = swarm.reachesPhone)
+                say("**${plain(watch.title)}**, in ${plain(project.name)}\n\n${reply.said()}", quiet = swarm.reachesPhone)
                 give(reply)
                 queue.send(Result("$RAN \"${watch.title}\" from the channel \"${project.name}\" ran on ${moment(at, zone)}, and this was sent:]", reply.text.trim()))
             }
@@ -350,8 +353,17 @@ class Assistant(
         }
         if (!here || reply == null) return
         quietly { mouth.typing(it, false) }
-        say(listOfNotNull(reply.text.ifBlank { reply.fullText }.ifBlank { null }, reply.notice?.let { if (reply.state == MessageState.DONE) "_${it}_" else it }).joinToString("\n\n").ifEmpty { if (made(reply).isEmpty()) "I have nothing to say to that." else "Here it is." })
+        say(listOfNotNull(reply.said().ifBlank { reply.fullText }.ifBlank { null }, reply.notice?.let { if (reply.state == MessageState.DONE) "_${it}_" else it }).joinToString("\n\n").ifEmpty { if (made(reply).isEmpty()) "I have nothing to say to that." else "Here it is." })
         give(reply)
+    }
+
+    /** What a reply says, with what it put on a card where the Matrix chat has none. */
+    private fun Message.said(): String {
+        val drafts = steps.flatMap { it.calls }.count { it.draftId() != null }
+        return listOfNotNull(
+            question()?.let { q -> listOf(text.trim().removeSuffix(q.text.trim()).trim(), q.written()).filter { it.isNotEmpty() }.joinToString("\n\n") } ?: text.trim(),
+            if (drafts == 0) null else "_${if (drafts == 1) "There's a draft" else "There are $drafts drafts"} for you to check and send in Swarm, under Activity._",
+        ).filter { it.isNotEmpty() }.joinToString("\n\n")
     }
 
     private suspend fun quietly(work: suspend (String) -> Unit) { person.value.room?.let { try { work(it) } catch (_: java.io.IOException) { } } }
@@ -420,13 +432,14 @@ class Assistant(
         val plan = task.plan
         plan.problem()?.let { return it }
         if (task.title.isBlank() || task.instructions.isBlank()) return "A task needs a name and something to do."
+        if (task.sites.size > WatchExtra.MOST_SITES) return "That's too many websites. Keep it to ${WatchExtra.MOST_SITES}."
         if (task.title.length > 100 || task.instructions.length > 8_000) return "That's too long for a task."
         val next = plan.next(Instant.ofEpochMilli(now()), zone)?.toEpochMilli() ?: return "That time has already gone. It's ${moment(now(), zone)}."
         var problem: String? = null
         change { p ->
             val old = p.tasks.firstOrNull { it.id == task.id }
             when {
-                old != null -> p.copy(tasks = p.tasks.map { if (it.id == task.id) it.copy(title = task.title.trim(), instructions = task.instructions.trim(), plan = plan, nextAt = next, failures = 0) else it })
+                old != null -> p.copy(tasks = p.tasks.map { if (it.id == task.id) it.copy(title = task.title.trim(), instructions = task.instructions.trim(), plan = plan, sites = task.sites, nextAt = next, failures = 0) else it })
                 p.tasks.size >= MAX_TASKS -> p.also { problem = "There are already $MAX_TASKS tasks. Delete one first." }
                 else -> p.copy(tasks = p.tasks + task.copy(title = task.title.trim(), instructions = task.instructions.trim(), nextAt = next))
             }
@@ -515,7 +528,7 @@ class Assistant(
             If the task is to tell them only when something is the case, and it isn't, answer with exactly $NOTHING and they won't be disturbed.
         """.trimIndent() + if (before == null) "" else "\n\nWhat you sent last time, on ${moment(before.at, zone)}, as information only:\n${before.text.take(4_000)}"
         val done = try {
-            swarm.work(task.instructions, aside, TASK + task.id, alone) { m -> working.update { it + (task.id to m) } }
+            swarm.work(task.instructions, aside, TASK + task.id, alone, task.sites) { m -> working.update { it + (task.id to m) } }
         } catch (e: ChatException) {
             Message(parentId = null, role = Role.ASSISTANT, text = "", createdAt = now(), state = MessageState.FAILED, notice = e.message)
         }

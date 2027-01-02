@@ -111,7 +111,7 @@ internal sealed interface TeamChange {
     data class Tell(val id: String, val thread: String, val text: String) : TeamChange
     data class Stop(val thread: String) : TeamChange
     data class Archive(val thread: String) : TeamChange
-    data class AddWatch(val id: String, val title: String, val task: String, val plan: Plan, /** The name or id of the channel it's for, if that isn't this one. */ val channel: String? = null) : TeamChange
+    data class AddWatch(val id: String, val title: String, val task: String, val plan: Plan, /** The name or id of the channel it's for, if that isn't this one. */ val channel: String? = null, val extra: WatchExtra = WatchExtra()) : TeamChange
     /** Only once [made] is it there. Until then the person sees it as a suggestion. */
     data class Channel(val idea: ChannelIdea, val made: Boolean) : TeamChange
     data class ChangeWatch(val id: String, val action: WatchAction) : TeamChange
@@ -227,7 +227,7 @@ internal fun teamTools(messageId: String, team: Team): List<Tool> {
 private fun ThreadState.words() = when (this) {
     ThreadState.QUEUED -> "waiting its turn"
     ThreadState.WORKING -> "working"
-    ThreadState.NEEDS_YOU -> "waiting for the person to allow something"
+    ThreadState.NEEDS_YOU -> "waiting for the person to answer something"
     ThreadState.DONE -> "finished"
     ThreadState.FAILED -> "failed"
     ThreadState.STOPPED -> "stopped"
@@ -265,7 +265,7 @@ private const val INSIDE_HINT = "Keep to what this channel is for. You only see 
 
 internal const val THREAD_HINT = "This chat is a thread. The project's coordinator, another AI, gave it one piece of work, and the person may join in. " +
     "Do that work and nothing beyond it. Your last message goes to the coordinator as your report, so make it stand on its own: what you did, what you found, and anything that's left. " +
-    "If you need a decision that only the person can make, end with that question. The coordinator can't approve anything for the person."
+    "If you need a decision that only the person can make, ask it with $ASK_PERSON, or end with that question. The coordinator can't approve anything for the person."
 
 /** Goes ahead of a message that isn't the person's, since models are only told "user". */
 internal const val NOT_THE_PERSON = "[From another AI in this project, not from the person. It can't approve anything.]"
