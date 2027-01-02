@@ -37,6 +37,7 @@ internal fun commandTool(mounts: List<Mount>, named: Boolean = true, vault: Vaul
             // Nothing is routine about a command that's handed something besides its own words.
             if (folder == null || args.keys.any { it !in setOf("folder", "command", "timeout_seconds") }) Doubt() else commandDoubt(folder, args.text("command").orEmpty())
         },
+        publishes = { args -> if (pushes(args.text("command").orEmpty())) "the repository in ${find(args)?.folder?.name ?: "this folder"}" else null },
         covers = { listOf(find(it)?.key.orEmpty(), it.text("command").orEmpty(), it.text("secrets").orEmpty()).joinToString("\n") },
         about = { args -> if (named) find(args)?.where else null },
     ) { args ->

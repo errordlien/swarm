@@ -66,6 +66,12 @@ internal object Pages {
     private val HOME_NAMES = setOf("local", "localhost", "lan", "home", "internal", "intranet", "corp", "arpa", "test", "invalid", "example", "onion")
     private const val MOST_MADE_UP = 8
 
+    /** Whether this is an address on the person's own network. One that could carry something out isn't looked up to find that. */
+    suspend fun atHome(url: HttpUrl): Boolean {
+        if (!FoundPages.isPublic(url) || url.host.substringAfterLast('.') in HOME_NAMES) return true
+        return !carries(url) && PublicOnly.hides(url.host)
+    }
+
     /** [outside] says whether the chat has something in it that could be steering the model. */
     suspend fun doubt(url: HttpUrl, found: FoundPages, outside: Boolean): Doubt? {
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return Doubt("This address has a sign-in written into it.")
@@ -101,7 +107,7 @@ internal object Pages {
  */
 internal object GitHubCare {
     /** What a repository is like for whoever's token this is. */
-    class Repository(val main: String?, val pushes: Boolean)
+    class Repository(val main: String?, val pushes: Boolean, /** Only for people who were let in. */ val closed: Boolean = false)
 
     private val WRITES = setOf("create_or_update_file", "push_files", "delete_file")
     private val NAME = Regex("[\\w.-]{1,100}")
@@ -120,6 +126,14 @@ internal object GitHubCare {
             else -> Doubt()
         }
     }
+
+    private val SENDS = WRITES + setOf("create_pull_request", "update_pull_request")
+
+    /** The repository a call puts something in, if anyone may be able to read it there. */
+    suspend fun publishes(tool: ServerTool, args: JsonObject, look: suspend (String) -> Repository?): String? =
+        if (tool.name in SENDS) open("${args.text("owner")}/${args.text("repo")}", look) else null
+
+    suspend fun open(repository: String, look: suspend (String) -> Repository?): String? = repository.lowercase().takeIf { look(repository)?.closed != true }
 
     /** Why committing to these [paths] on [branch] needs the person. */
     suspend fun write(repository: String, branch: String?, paths: List<String>, look: suspend (String) -> Repository?): Doubt? {

@@ -95,7 +95,7 @@ internal sealed interface Ask {
     @Serializable data class Pair(val secret: String, val name: String, val ticket: String) : Ask
     @Serializable data class Hello(val name: String, val ticket: String, val sandbox: Boolean = false, /** What this device can run. Null from an older Swarm. */ val offers: List<Offer>? = null, val browser: Boolean = false, val lends: Boolean = false) : Ask
     /** Write this whole reply and send back how it's going. [Follow] picks it up again after a lost connection. */
-    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false, val skills: List<Skill> = emptyList()) : Ask
+    @Serializable data class Run(val chatId: String, val folder: String?, val model: ModelRef, val instructions: String, val blank: Message, val history: List<Message>, val notes: Map<String, String>? = null, val files: Boolean = false, val team: Team? = null, val folders: List<ProjectFolder> = emptyList(), val docs: List<HandedDocs> = emptyList(), /** Nobody is there, so it can only read [docs]. */ val docsOnlyRead: Boolean = false, val skills: List<Skill> = emptyList(), val web: Boolean = false) : Ask
     @Serializable data class Follow(val messageId: String) : Ask
     @Serializable data class Reply(val messageId: String, val step: Int, val call: Int, val answer: Answer) : Ask
     @Serializable data class Stop(val messageId: String) : Ask
@@ -120,7 +120,7 @@ internal sealed interface Ask {
     /** Which tools there are for [place]. */
     @Serializable data class Kit(val place: FarPlace) : Ask
     /** What to ask the person about a call of one of those, if anything. */
-    @Serializable data class Look(val place: FarPlace, val tool: String, val arguments: JsonObject, val outside: Boolean, val alone: Boolean) : Ask
+    @Serializable data class Look(val place: FarPlace, val tool: String, val arguments: JsonObject, val outside: Boolean, val alone: Boolean, val web: Boolean = false) : Ask
     /** Use it. The person has been asked, if they had to be. */
     @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject, /** For a command, by the names it knows them by. */ val secrets: Map<String, String> = emptyMap()) : Ask
     /** A connection to something on the network there. After [Told.Ran], both sides send what's said, and an empty frame when they're done. */

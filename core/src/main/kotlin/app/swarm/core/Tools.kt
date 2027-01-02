@@ -57,10 +57,14 @@ class Tool(
     /** What a file it writes holds now, to show what will change. */
     val before: suspend (JsonObject) -> String? = { null },
     /** For a tool on another device: this one as it is for one call, once that device has looked at it. The flag is the same as for [doubt]. */
-    val ready: (suspend (JsonObject, Boolean) -> Tool)? = null,
+    val ready: (suspend (JsonObject, Boolean, /** Whether there's something from the web in the chat. */ Boolean) -> Tool)? = null,
+    /** Does more than look. Once there's something from the web in the chat, that's asked about even if the person lets it run by itself. */
+    val changes: Boolean = false,
+    /** Where others can read what this call sends, if that's so. Asked about once, when there's something from the web in the chat. */
+    val publishes: suspend (JsonObject) -> String? = { null },
     val run: suspend (JsonObject) -> ToolResult,
 ) {
-    internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, run)
+    internal fun named(name: String) = if (name == this.name) this else Tool(name, title, description, schema, asks, extra, wary, known, doubt, looks, covers, shares, browser, about, before, ready, changes, publishes, run)
 
     fun forModel(): JsonObject = buildJsonObject {
         put("type", "function")
@@ -138,8 +142,20 @@ internal fun cutIn(arguments: JsonElement): String? = when (arguments) {
     is JsonPrimitive -> if (arguments.isString) CUT.find(arguments.content)?.groupValues?.get(1) else null
 }
 
-/** Reads one web page. It asks when the address could carry something out, or isn't on the public internet: see [Pages]. */
-internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages()): Tool {
+/** Reads one page on the network at home, each time the person says yes. Public ones are for the reader: see [READER]. */
+internal fun homePageTool(http: OkHttpClient): Tool = webPageTool(http).let { page ->
+    Tool(
+        page.name, page.title, "Fetches one page from the person's own network, like a router's or a server's at home, and returns its text. For anything on the internet, use $ASK_WEB.", page.schema, extra = true,
+        doubt = { args, outside ->
+            val url = args.text("url")?.toHttpUrlOrNull()
+            if (url != null && Pages.atHome(url)) page.doubt!!(args, outside) ?: Doubt() else Doubt(once = true, instead = "This only reads pages on the person's own network. Use $ASK_WEB for the internet.")
+        },
+        covers = page.covers, run = page.run,
+    )
+}
+
+/** Reads one web page. It asks when the address could carry something out, or isn't on the public internet: see [Pages]. With [publicOnly], a yes to such an address counts for nothing. */
+internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages(), publicOnly: Boolean = false): Tool {
     val direct = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
     val public = direct.newBuilder().dns(PublicOnly).build()
     /** What the person was asked about. Anything else only gets the public internet. */
@@ -157,7 +173,7 @@ internal fun webPageTool(http: OkHttpClient, found: FoundPages = FoundPages()): 
         covers = { args -> args.text("url")?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty() },
     ) { args ->
         val url = args.text("url")?.toHttpUrlOrNull() ?: return@Tool ToolResult("That isn't a full web address.", failed = true)
-        val listed = url !in asked
+        val listed = publicOnly || url !in asked
         (if (listed) public else direct).fetch(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (compatible; Swarm)").build(), "The site") { response ->
             val moved = response.header("Location")?.let(url::resolve)
             val type = response.body.contentType()
