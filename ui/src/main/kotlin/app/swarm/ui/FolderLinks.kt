@@ -44,6 +44,8 @@ import app.swarm.core.NewServerException
 import app.swarm.core.ProjectFolder
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.TERMINAL
+import app.swarm.core.codes
 import app.swarm.core.away
 import app.swarm.core.holders
 import app.swarm.core.networkAddress
@@ -87,6 +89,7 @@ fun FolderLinks(links: List<ProjectFolder>, state: SwarmState, swarm: SwarmContr
             }
             IconButton({ onRemove(folder) }) { Icon(Icons.Outlined.Close, "Unlink ${folder.name}", Modifier.size(18.dp)) }
         }
+        if (folder.forTrees && state.codes(TERMINAL)) SwitchRow("A working copy for each thread", !folder.shared, "If it's a Git repository, threads work on branches of their own and don't get in each other's way") { onAdd(folder.copy(shared = !it)) }
     } }
     problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     if (swarm.linksOwnFolders || swarm.linksNetworkFolders) Panel {

@@ -1,6 +1,7 @@
 package app.swarm.core
 
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,13 +33,22 @@ internal class LinkedFolders(
     private val secret: (String) -> String?,
     /** Opens a folder in a cloud drive, with the saved sign-in. */
     private val cloud: (HeldFolder) -> FolderFiles,
+    /** Threads' own working trees of the folders here. */
+    val trees: WorkTrees = WorkTrees(),
     /** Asks a linked device, sending and getting back a file's content where there is one. */
     private val ask: suspend (device: String, ask: Ask.Folder, content: ByteArray?) -> Pair<Told.Folder, ByteArray?>,
 ) {
     /** A link that's still in a project. What's left on this device of one that was taken out can't be used. */
-    private fun live(id: String): ProjectFolder? = state().projects.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == id } }
+    private fun live(id: String): ProjectFolder? = splitTree(id).first.let { base -> state().projects.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == base } }?.copy(id = id) }
 
-    private fun held(id: String): HeldFolder? = state().settings.held[id]?.takeIf { live(id) != null }
+    private fun held(id: String): HeldFolder? {
+        val (base, tree) = splitTree(id)
+        val held = state().settings.held[base]?.takeIf { live(id) != null } ?: return null
+        return if (tree == null || held.kind != FolderKind.DEVICE || places?.paths != true) held else held.copy(address = trees.of(File(held.address), tree).path)
+    }
+
+    /** Whether a thread can have a working tree of this folder, as far as is known here. */
+    private fun treed(folder: ProjectFolder) = folder.forTrees && !folder.shared && (if (folder.id in state().settings.held) places?.paths == true else state().settings.devices.filter { it.id in folder.on }.let { all -> all.isNotEmpty() && all.all { it.coding >= TERMINAL } })
 
     private class Open(val held: HeldFolder, val password: String?, val key: String?, val files: FolderFiles)
     /** Kept, so a connection serves more than one question. */
@@ -56,7 +66,7 @@ internal class LinkedFolders(
     private fun close(old: Open?) { (old?.files as? Closeable)?.let { scope.launch(Dispatchers.IO) { it.close() } } }
 
     /** Closes connections to folders that were taken away. */
-    fun tidy() = ready.keys.filter { held(it) == null }.forEach { close(ready.remove(it)) }
+    fun tidy() = ready.keys.filter { live(it) == null || splitTree(it).first !in state().settings.held }.forEach { close(ready.remove(it)) }
 
     /** Reaches a folder, without anything having to be saved first. */
     fun connect(held: HeldFolder, password: String?, key: String?): FolderFiles {
@@ -71,12 +81,14 @@ internal class LinkedFolders(
     }
 
     /** The folders a reply can use here. [asker] is the linked device it's for, which may reach ones this device can't. */
-    fun mounts(folders: List<ProjectFolder>, asker: String? = null): List<Mount> {
+    fun mounts(folders: List<ProjectFolder>, asker: String? = null, /** For a thread: see [treeOf]. */ tree: String? = null): List<Mount> {
         val names = HashSet<String>()
-        return folders.sortedWith(compareBy({ it.name.lowercase() }, { it.id })).map { folder ->
+        return folders.sortedWith(compareBy({ it.name.lowercase() }, { it.id })).map { one ->
+            val folder = if (tree != null && treed(one)) one.copy(id = one.id + TREE + tree) else one
             val base = visible(folder.name).replace(Regex("[/\\\\\\p{Cntrl}]+"), " ").trim().trim('.').ifEmpty { "Folder" }.take(60)
             val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { names.add(it.lowercase()) }
-            val held = held(folder.id)
+            // What's wrong is told once something in it is used.
+            val held = try { held(folder.id) } catch (_: ChatException) { null }
             Mount(
                 name, visible(folder.whereabouts()).take(300), folder.id, folder.readOnly || held?.readOnly == true, Routed(folder, asker),
                 held?.takeIf { it.kind == FolderKind.DEVICE && places?.paths == true && !it.readOnly && !folder.readOnly }?.let { File(it.address) },
@@ -106,8 +118,8 @@ internal class LinkedFolders(
     suspend fun serve(ask: Ask.Folder, wire: Wire) {
         val own = own(ask.id)
         val folder = if (own != null) ProjectFolder(id = ask.id, name = own.name, kind = FolderKind.DEVICE, where = own.path, on = emptyMap()) else live(ask.id)
-        val held = held(ask.id)
         val content = ask.size?.let { wire.read(MAX_CONTENT) }
+        val held = withContext(Dispatchers.IO) { held(ask.id) }
         val files = when {
             folder == null -> throw ChatException(if (ask.id.startsWith(PICKED)) "Swarm isn't allowed to work in that folder on that device. Pick it there again." else "That folder isn't linked to a project any more.")
             own != null -> LocalFiles(own)
@@ -144,7 +156,7 @@ internal class LinkedFolders(
     /** Goes to the folder straight from here if this device holds it, or else through one that does. */
     private inner class Routed(private val folder: ProjectFolder, private val asker: String?, private val passOn: Boolean = true) : FolderFiles {
         private suspend fun <T> go(here: suspend (FolderFiles) -> T, there: Ask.Folder, content: ByteArray? = null, read: (Told.Folder, ByteArray?) -> T): T {
-            held(folder.id)?.let { return here(open(folder.id, it)) }
+            withContext(Dispatchers.IO) { held(folder.id) }?.let { return here(open(folder.id, it)) }
             val s = state()
             val linked = s.settings.devices.map { it.id }
             val holders = folder.on.keys.filter { it in linked }.sortedByDescending { s.reached[it] }

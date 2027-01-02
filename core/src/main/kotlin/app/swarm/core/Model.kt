@@ -508,7 +508,12 @@ data class ProjectFolder(
     val at: Long = 0,
     /** Only kept so that linked devices take it out too. */
     val gone: Boolean = false,
-)
+    /** Threads all work in the folder itself, also if it's a Git repository. Otherwise each has a working tree of its own. */
+    val shared: Boolean = false,
+) {
+    /** Whether threads could have working trees of it. Only a PC's own folders have Git and commands. */
+    val forTrees: Boolean get() = kind == FolderKind.DEVICE && !readOnly
+}
 
 /** How this device reaches a [ProjectFolder]. Never leaves it, and any password is kept with the API keys. */
 @Serializable

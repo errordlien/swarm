@@ -350,8 +350,9 @@ function filesTab(id, body, of) {
   return () => {
     const now = of()
     list.replaceChildren(...tidy(now.files.length > 0 && h('.card.list', {}, now.files.map(f => h('.item', {}, tile('description', 34), h('a.grow', { href: fileLink(f), download: f.name }, h('b', {}, f.name), h('span.quiet', {}, fileSize(f.size))), press('close', `Remove ${f.name}`, act('project/file/remove', { id, file: f.id })))))))
-    folders.replaceChildren(...tidy([now.folders.length > 0 && h('.card.list', {}, now.folders.map(f => h('.item', {}, tile(f.kind, 34), h('.grow', {}, h('b', {}, f.name + (f.readOnly ? ' (read only)' : '')), h('span.quiet', {}, f.where), f.away && h('span.small.bad', {}, f.away)),
-      press('close', `Unlink ${f.name}`, () => ask({ title: `Unlink ${f.name}?`, yes: 'Unlink', danger: true, body: h('p', {}, 'The folder and everything in it stays where it is. Chats here just can\'t use it any more.'), async work() { await send('project/folder/remove', { id, folder: f.id }) } }))))),
+    folders.replaceChildren(...tidy([now.folders.length > 0 && h('.card.list', {}, now.folders.map(f => [h('.item', {}, tile(f.kind, 34), h('.grow', {}, h('b', {}, f.name + (f.readOnly ? ' (read only)' : '')), h('span.quiet', {}, f.where), f.away && h('span.small.bad', {}, f.away)),
+      press('close', `Unlink ${f.name}`, () => ask({ title: `Unlink ${f.name}?`, yes: 'Unlink', danger: true, body: h('p', {}, 'The folder and everything in it stays where it is. Chats here just can\'t use it any more.'), async work() { await send('project/folder/remove', { id, folder: f.id }) } }))),
+      'trees' in f && switchRow('A working copy for each thread', "If it's a Git repository, threads work on branches of their own and don't get in each other's way", f.trees, on => send('project/folder/trees', { id, folder: f.id, on }))])),
     h('p.quiet', {}, 'A browser can\'t hand over a folder. To link one on a device, on your network or in the cloud, open this project in the Swarm app on a device that can reach it. It then works here too.')]))
   }
 }

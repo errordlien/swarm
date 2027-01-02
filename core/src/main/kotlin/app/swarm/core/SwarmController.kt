@@ -386,6 +386,7 @@ class SwarmController(
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet() + settings.projects.flatMap { p -> p.docs.flatMap { it.files } }) }
                 if (store.unreadable == 0) runCatching { engine.checkouts.tidy(chats.map { it.id }.toSet()) }
+                if (places?.paths == true) scope.launch(Dispatchers.IO) { runCatching { folders.trees.tidy() } }
                 mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem, homeId = settings.homeDevice?.id?.takeIf { !leads }, asking = if (leads || settings.homeDevice == null) emptySet() else null) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
@@ -869,7 +870,7 @@ class SwarmController(
     /** Finds the folders that [chat]'s replies changed files in. */
     private fun undoPlaces(chat: Conversation): (KeptEdit) -> FolderFiles {
         val project = state.value.project(chat.projectId)
-        val mounts = folders.mounts(project?.links.orEmpty())
+        val mounts = folders.mounts(project?.links.orEmpty(), tree = treeFor(chat))
         return { kept ->
             val repository = kept.copies?.let { project?.onGitHub.orEmpty().firstOrNull { "repository ${it.lowercase()}" == kept.key } ?: throw ChatException("That repository isn't linked to the project any more.") }
             when {
@@ -880,6 +881,9 @@ class SwarmController(
             }
         }
     }
+
+    /** Threads work side by side, so each has working trees of its own. */
+    private fun treeFor(chat: Conversation): String? = if (chat.isThread) treeOf(chat.id) else null
 
     /** The folder picked for [chat] itself. */
     private fun picked(chat: Conversation, beside: List<Mount> = emptyList()): Mount? {
@@ -1342,7 +1346,7 @@ class SwarmController(
             return true
         }
         val away = started.folder?.takeIf { leads }?.let { path -> (started.tied?.takeIf { it != HERE } ?: model.device)?.let { it to path } }
-        val mounts = folders.mounts(linked).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
+        val mounts = folders.mounts(linked, tree = treeFor(started)).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
         // Taken together with the address, in case Settings changes both while the reply is going.
         val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, recorder = Recorder(engine.undoing, started.id, reply.id), repos = project?.onGitHub.orEmpty(), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
             far = borrowed?.second, lent = if (leads) { have -> links.lent(mounts, turn?.alone != null, have) } else null,
@@ -1670,7 +1674,7 @@ class SwarmController(
         val chat = state.value.chats[chatId] ?: throw ChatException("That chat is gone.")
         if (ask is PanelAsk.Pull) { care.act(chatId, ask); return PanelAnswer.Done }
         val project = state.value.project(chat.projectId)
-        val linked = folders.mounts(project?.links.orEmpty())
+        val linked = folders.mounts(project?.links.orEmpty(), tree = treeFor(chat))
         val mounts = linked + listOfNotNull(picked(chat, linked))
         return terminal(chat, ask, mounts, project) ?: engine.workbench(chatId, mounts, project?.onGitHub.orEmpty()).answer(ask)
     }
@@ -3533,10 +3537,10 @@ class SwarmController(
             saveSettings()
         }
 
-        private fun holders(key: String): Set<String> = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == key } }?.on?.keys ?: lentFolders[key]?.let(::setOf).orEmpty()
+        private fun holders(key: String): Set<String> = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == splitTree(key).first } }?.on?.keys ?: lentFolders[key]?.let(::setOf).orEmpty()
         /** The device that can run the person's commands in this folder, if there's one. */
         fun shell(key: String): String? {
-            val link = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == key } }
+            val link = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == splitTree(key).first } }
             if (link?.readOnly == true || (link != null && link.kind != FolderKind.DEVICE)) return null
             return state.value.settings.devices.filter { it.id in holders(key) && it.coding >= TERMINAL && state.value.reached[it.id] != false }.maxByOrNull { state.value.reached[it.id] == true }?.id
         }

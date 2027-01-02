@@ -69,7 +69,7 @@ data class AppCommand(val command: String, val port: Int, /** Which repository i
 enum class Toolchain(val id: String, val title: String, internal val sites: List<String>) {
     JAVA("java", "Java", listOf("api.adoptium.net", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "repo.maven.apache.org", "repo1.maven.org", "services.gradle.org", "downloads.gradle.org", "plugins.gradle.org", "plugins-artifacts.gradle.org")),
     GO("go", "Go", listOf("go.dev", "dl.google.com", "proxy.golang.org", "sum.golang.org", "storage.googleapis.com")),
-    DOTNET("dotnet", ".NET", listOf("builds.dotnet.microsoft.com", "ci.dot.net", "api.nuget.org")),
+    DOTNET("dotnet", ".NET", listOf("builds.dotnet.microsoft.com", "api.nuget.org")),
 }
 
 /** Who had something run. */

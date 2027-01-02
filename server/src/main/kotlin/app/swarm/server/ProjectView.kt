@@ -104,7 +104,7 @@ internal fun projectView(s: SwarmState, p: Project): JsonObject = buildJsonObjec
     putAll("folders", p.links.map { f ->
         buildJsonObject {
             put("id", f.id); put("name", visible(f.name)); put("kind", if (f.kind == FolderKind.DEVICE) "folder_open" else if (f.kind in CLOUDS) "cloud" else "dns")
-            put("readOnly", f.readOnly); put("where", visible(f.whereabouts())); s.away(f)?.let { put("away", visible(it)) }
+            put("readOnly", f.readOnly); if (f.forTrees) put("trees", !f.shared); put("where", visible(f.whereabouts())); s.away(f)?.let { put("away", visible(it)) }
         }
     })
     put("guides", guidesView(s, p))
@@ -244,6 +244,7 @@ internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, pa
         "project/secret" -> swarm.panel(project().id, PanelAsk.Secret(need("name"), b.text("value")))
         "project/delete" -> if (project().isChannel) swarm.deleteChannel(need("id")) else swarm.deleteProject(need("id"))
         "project/file/remove" -> change { p -> p.copy(files = p.files.filter { it.id != need("file") }) }
+        "project/folder/trees" -> change { p -> p.links.firstOrNull { it.id == need("folder") }?.let { p.linking(it.copy(shared = !on())) } ?: p }
         "project/folder/remove" -> { change { it.unlinking(need("folder")) }; swarm.dropLooseFolders() }
         "project/model" -> when (need("for")) {
             "coordinator" -> swarm.setCoordinatorModel(project().id, picked())

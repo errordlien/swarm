@@ -796,7 +796,7 @@ internal class Engine(
         if (planning) tools.add(0, planTool())
         if (spots != null || planning || work.team?.alone == false || work.history.lastOrNull { it.role == Role.USER }?.research == true || (work.alone == null && tools.any { it.name == ServerTools.CODE || it.changes })) tools.add(0, checklistTool())
         val about = aboutServices(settings.servers, without, away, (tools.size - MAX_TOOLS).coerceAtLeast(0))
-        return Kit(tools.take(MAX_TOOLS), listOfNotNull(copies?.about(tools.any { it.name == RUN_IN_REPOSITORY }), about).joinToString("\n\n"))
+        return Kit(tools.take(MAX_TOOLS), listOfNotNull(copies?.about(tools.any { it.name == RUN_IN_REPOSITORY }), aboutTrees(places(work).filter { splitTree(it.key).second != null }), about).joinToString("\n\n"))
     }
 
     /** The token the person gave GitHub's tool server, which Swarm uses for its own tools as well. */
