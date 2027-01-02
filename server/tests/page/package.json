@@ -3,5 +3,5 @@
   "private": true,
   "description": "Drives Swarm's browser page in a real browser",
   "scripts": { "test": "node journey.js" },
-  "dependencies": { "playwright": "1.63.0" }
+  "dependencies": { "playwright": "1.66.1" }
 }
