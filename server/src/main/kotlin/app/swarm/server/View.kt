@@ -113,7 +113,7 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
             putAll("runs", t.runs.map { r -> buildJsonObject { put("at", moment(r.at, a.zone)); put("outcome", r.outcome.name); put("html", html(r.text)); put("tokens", r.tokens) } })
         }
     })
-    fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("from", from) }
+    fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("effort", r.effort); put("from", from) }
     /** The same way as in the list of models, so the page finds it there. */
     fun ModelPick?.shown(): JsonObject? = s.here(this)?.let { ref(s.usable(it) ?: it, "") }
     // What they do and when is changed in the Swarm app, where their channels are. Here they can be seen and stopped, and given another model.

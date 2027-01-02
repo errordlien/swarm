@@ -114,7 +114,7 @@ internal sealed interface Ask {
     /** The person is using a reply's browser themselves, so it has to wait, or they're done. */
     @Serializable data class Hold(val messageId: String, val on: Boolean) : Ask
     /** One turn of a model there: [Told.Said] and the like, then [Told.Ran] or [Told.Failed]. */
-    @Serializable data class Chat(val providerId: String, val model: String, val messages: JsonArray, val tools: JsonArray, val withLooks: Boolean = false) : Ask
+    @Serializable data class Chat(val providerId: String, val model: String, val messages: JsonArray, val tools: JsonArray, val withLooks: Boolean = false, val effort: String = "") : Ask
     /** How much that model takes at once. */
     @Serializable data class Room(val providerId: String, val model: String) : Ask
     /** Which tools there are for [place]. */

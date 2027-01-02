@@ -58,7 +58,15 @@ data class ModelRef(
     val model: String,
     /** The linked device it runs on, or null for this one. The whole reply is written there, tools included. */
     val device: String? = null,
-)
+    /** How hard it's to think, one of [EFFORTS], or blank for what's usual for it. */
+    val effort: String = "",
+) {
+    /** For the person, in short. */
+    val words: String get() = if (effort.isEmpty()) model else "$model, $effort"
+}
+
+/** From quick and cheap to slow and thorough. A model that can't be told goes by what's usual for it. */
+val EFFORTS = listOf("low", "medium", "high", "xhigh")
 
 /**
  * A model the person set for something that every device of theirs shares, or
@@ -223,6 +231,9 @@ data class Conversation(
     /** Put away, or taken back out, by the person or a coordinator. Anything said in it since undoes that. See [stage]. */
     val archived: Boolean = false,
     val archivedAt: Long = 0,
+    /** A thread that runs on whatever its project has for threads. Its [model] then only says what that last was. */
+    val follows: Boolean = false,
+    val followsAt: Long = 0,
 ) {
     /** The one device this may run on, or [HERE], or null if any will do. */
     val tied: String? get() = runsOn ?: folder?.let { model?.device ?: HERE }
@@ -367,6 +378,10 @@ data class Project(
 
     companion object {
         const val MAX_GROUP = 40
+        /** In [picks]: what its coordinator runs on, rather than what was last picked in that chat. */
+        const val COORDINATOR = "coordinator"
+        /** In [picks]: what its threads run on, unless one has its own. */
+        const val THREADS = "threads"
         /** In [picks]: what its watches run on, unless one has its own. */
         const val WATCHES = "watches"
     }

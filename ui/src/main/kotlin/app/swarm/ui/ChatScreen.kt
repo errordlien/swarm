@@ -138,7 +138,10 @@ import app.swarm.core.isCoordinator
 import app.swarm.core.isThread
 import app.swarm.core.isWatch
 import app.swarm.core.modelGroups
+import app.swarm.core.EFFORTS
 import app.swarm.core.HERE
+import app.swarm.core.ignoresEffort
+import app.swarm.core.threadDefault
 import app.swarm.core.choice
 import app.swarm.core.nameOf
 import app.swarm.core.obstacle
@@ -709,7 +712,10 @@ internal fun Composer(
         }
     }
     if (learning) SkillPicker(skills, onSkills, { skill -> onChange { it.copy(skill = skill.id, research = false, review = false) } }) { learning = false }
-    if (picking) ModelPicker(state, swarm, state.model ?: state.picked, swarm::pickModel, state.tied, swarm::runOn) { picking = false }
+    // A thread runs on what its project has for threads, until it's given a model of its own.
+    val thread = state.open?.takeIf { it.isThread && state.onTeam(it) }
+    val usual = thread?.let { state.project(it.projectId) }?.let { state.followed("project", state.threadDefault(it)) }
+    if (picking) ModelPicker(state, swarm, if (thread?.follows == true) null else state.model ?: state.picked, swarm::pickModel, state.tied, swarm::runOn, usual, { thread?.let { swarm.setThreadModel(it.id, null) } }) { picking = false }
 }
 
 /** Something that's on for this message, and a way to turn it off. */
@@ -734,12 +740,17 @@ private fun Choice(name: String, about: String) = Column(Modifier.widthIn(max = 
 fun ModelRow(title: String, picked: ModelRef?, usual: String, state: SwarmState, swarm: SwarmController, onPick: (ModelRef?) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     Panel {
-        OpenRow(title, picked?.model ?: usual, { picking = true })
+        OpenRow(title, picked?.words ?: usual, { picking = true })
         // What's in the way is only worth saying about a choice made here.
         picked?.let { state.obstacle(it, null) }?.let { Text(it, Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
     if (picking) ModelPicker(state, swarm, picked, onPick, usual = usual, onUsual = { onPick(null) }) { picking = false }
 }
+
+/** What it says where nothing was picked: that it goes by [whom], and what that comes to now. */
+internal fun SwarmState.followed(whom: String, model: ModelRef?) = "Follow the $whom" + model?.let { " (${it.words})" }.orEmpty()
+
+private val EffortNames = listOf("" to "Usual") + EFFORTS.zip(listOf("Low", "Medium", "High", "Extra high"))
 
 /** Every model once. With [usual], there's a way to pick none first. With [onTie], the person can also have the chat run on one device only, which it is now if it's [tied]. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -773,6 +784,11 @@ fun ModelPicker(state: SwarmState, swarm: SwarmController, picked: ModelRef?, on
                 problem ?: if (tied == null) "Cloud models run on the device you're using. A model at home runs on the machine that has it." else "This chat only runs on ${state.nameOf(tied)}, whichever device you're using.",
                 Modifier.padding(start = 2.dp), style = small, color = if (problem != null) MaterialTheme.colorScheme.error else quiet,
             )
+        }
+        if (picked != null) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("How hard ${picked.model} thinks", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.labelMedium, color = quiet)
+            if (state.ignoresEffort(picked)) Text("It decides that itself when it's used straight from Claude's own service. Through OpenRouter you can choose.", Modifier.padding(start = 2.dp), style = small, color = quiet)
+            else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { EffortNames.forEach { (effort, name) -> FilterChip(picked.effort == effort, { onPick(picked.copy(effort = effort)) }, { Text(name) }) } }
         }
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
             val typed = query.trim()
