@@ -841,7 +841,8 @@ internal class Engine(
             return { args, _ ->
                 (if (tool.reads) null else try { own.doubt(real(server, key) ?: signIn.access(server), server, tool.name, args) } catch (e: Exception) {
                     if (stopped(e)) throw e
-                    Doubt("Swarm couldn't look up what this is about, so be sure before you allow it." + (e as? ChatException)?.message?.let { " $it" }.orEmpty())
+// It would go wrong as well if the person said yes, or they'd say yes without knowing to what.
+                    Doubt(once = true, instead = "Nothing was done. ${(e as? ChatException)?.message ?: "Swarm couldn't look up what this is about."}")
                 }) ?: Doubt()
             }
         }
