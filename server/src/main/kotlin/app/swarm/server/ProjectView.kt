@@ -31,6 +31,21 @@ import app.swarm.core.sent
 import app.swarm.core.threadPick
 import app.swarm.core.usable
 import app.swarm.core.visible
+import app.swarm.core.todoList
+import app.swarm.core.tips
+import app.swarm.core.threadIdeas
+import app.swarm.core.standing
+import app.swarm.core.rule
+import app.swarm.core.readable
+import app.swarm.core.places
+import app.swarm.core.limits
+import app.swarm.core.allTodos
+import app.swarm.core.WatchExtra
+import app.swarm.core.Trigger
+import app.swarm.core.Todo
+import app.swarm.core.Tip
+import app.swarm.core.StandingRule
+import app.swarm.core.Draft
 import app.swarm.core.watchDefault
 import app.swarm.core.whereabouts
 import kotlinx.serialization.json.JsonArray
@@ -104,19 +119,56 @@ internal fun projectView(s: SwarmState, p: Project): JsonObject = buildJsonObjec
             last.text.ifBlank { last.notice.orEmpty() }.take(300).replace(Regex("[*_`#>|]+"), "").replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }?.let { put(chat.id, visible(it)) }
         }
     }
+    put("apart", p.apart)
+    put("ideas", ideasView(s.threadIdeas(p.id)))
+    putAll("tips", s.tips(p).map { buildJsonObject { put("tip", it.name); put("title", it.title); put("text", it.text) } })
     put("threadsAuto", s.settings.threadsAuto); put("threadsAtOnce", s.settings.threadsAtOnce)
 }
 
 private val CLOUDS = setOf(FolderKind.ONEDRIVE, FolderKind.GOOGLE_DRIVE, FolderKind.DROPBOX)
 
+/** An argument's name as people would write it. */
+private fun named(argument: String) = argument.replace(Regex("([a-z])([A-Z])"), "$1 $2").replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
+
+private fun draftText(d: Draft) = buildJsonObject {
+    put("why", visible(d.why)); put("reach", visible(d.reach))
+    putAll("fields", d.fields.map { (name, value) -> texts(listOf(name, visible(named(name)), value)) })
+    putAll("fixed", d.fixed.map { (name, value) -> texts(listOf(visible(name), visible(value))) })
+}
+
+/** What the person and the AI share in every project and channel: the to-do list, standing rules and drafts. */
+internal fun JsonObjectBuilder.desk(s: SwarmState) {
+    putAll("todos", s.allTodos().map { (p, t) ->
+        buildJsonObject { put("project", p.id); put("id", t.id); put("text", visible(t.text)); if (t.notes.isNotEmpty()) put("notes", t.notes); put("state", t.state.name); if (t.due.isNotEmpty()) put("due", t.due); put("at", t.at); if (t.chat.isNotEmpty()) put("ai", true) }
+    })
+    putJsonObject("rules") { s.places.forEach { p -> p.rules.forEach { r -> putJsonObject(r.id) { put("project", p.id); if (r.gone) put("gone", true) else { put("text", visible(r.text)); put("limits", visible(r.limits())); put("on", r.on); put("at", r.at) } } } } }
+    // What one that's settled said is only sent when it's opened.
+    putJsonObject("drafts") {
+        s.places.forEach { p ->
+            p.drafts.forEach { d ->
+                putJsonObject(d.id) {
+                    put("project", p.id); put("title", visible(d.title)); put("state", d.state.name); put("at", d.madeAt); if (d.note.isNotEmpty()) put("note", visible(d.note))
+                    s.settings.servers.firstOrNull { it.id == d.server }?.let { put("service", visible(it.name)) }
+                    if (d.waits) put("waits", draftText(d))
+                }
+            }
+        }
+    }
+    putAll("readable", s.readable().map { buildJsonObject { put("id", it.id); put("name", visible(it.name)) } })
+}
+
 /** Everything that runs by itself, in every channel and project, soonest first. */
-internal fun JsonObjectBuilder.watches(s: SwarmState, swarm: SwarmController, now: Long) {
+internal fun JsonObjectBuilder.watches(s: SwarmState, swarm: SwarmController, now: Long, page: String) {
     val places = swarm.watchDevices(s).mapValues { (id, name) -> if (id == s.settings.me || name == "This device") "This server" else visible(name) }
     putAll("watching", (s.channels + s.projects).flatMap { p -> p.watching.map { p to it } }.map { (p, w) -> (p to w) to w.next(now, s.settings.quietHours) }.sortedBy { it.second ?: Long.MAX_VALUE }.map { (one, next) ->
         val (p, w) = one
         buildJsonObject {
-            put("id", w.id); put("project", p.id); put("title", visible(w.title)); put("task", w.task); put("when", w.plan.words())
+            put("id", w.id); put("project", p.id); put("title", visible(w.title)); put("task", w.task); put("when", visible(w.whenWords))
             put("start", w.plan.start); put("repeat", w.plan.repeat.name); put("every", w.plan.every); put("days", JsonArray(w.plan.days.sorted().map { JsonPrimitive(it.name.take(3)) }))
+            putJsonObject("extra") {
+                put("kind", w.extra.kind.name); put("reads", texts(w.extra.reads)); put("sites", texts(w.extra.sites)); put("chase", w.extra.chase)
+                w.extra.trigger?.let { t -> put("event", t.kind.name); put("repo", t.repo); if (t.kind == Trigger.Kind.WEB) { put("key", t.key); put("address", "${page}hook/${t.key}") } }
+            }
             if (w.paused) put("paused", true)
             if (w.running) put("running", true)
             next?.takeIf { !w.running }?.let { put("next", it) }
@@ -141,7 +193,7 @@ internal fun JsonObjectBuilder.watches(s: SwarmState, swarm: SwarmController, no
  * Something done to a project or channel, or null if [what] isn't about those.
  * What comes back is for the page, and may be nothing much.
  */
-internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, model: () -> ModelRef): JsonObject? {
+internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, page: String, model: () -> ModelRef): JsonObject? {
     val swarm = a.swarm
     val done = JsonObject(emptyMap())
     fun need(name: String) = b.text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
@@ -156,7 +208,7 @@ internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, mo
             fun Project.edited() = copy(
                 name = b.text("name")?.trim()?.take(60)?.ifEmpty { null } ?: name, instructions = b.text("instructions")?.take(50_000) ?: instructions,
                 icon = b.text("icon")?.take(40) ?: icon, color = b.text("color")?.take(20) ?: color, group = b.text("group")?.trim()?.take(Project.MAX_GROUP) ?: group,
-                goal = b.text("goal")?.replace('\n', ' ')?.trim()?.take(Project.MAX_GOAL) ?: goal, memory = b.flag("memory") ?: memory,
+                goal = b.text("goal")?.replace('\n', ' ')?.trim()?.take(Project.MAX_GOAL) ?: goal, memory = b.flag("memory") ?: memory, apart = b.flag("apart") ?: apart,
             )
             if (b.text("id") != null) { change { it.edited() }; return buildJsonObject { put("id", need("id")) } }
             need("name")
@@ -211,16 +263,66 @@ internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, mo
 
         "watch/save" -> {
             val old = b.text("watch")?.let { id -> project().watching.firstOrNull { it.id == id } ?: throw ChatException("That was deleted.") }
-            val repeat = Repeat.entries.firstOrNull { it.name == b.text("repeat") } ?: throw ChatException("Say when it should run.")
-            val plan = Plan(need("start").take(16), repeat, (b.number("every") ?: 1).coerceIn(1, 100_000).toInt(), if (repeat == Repeat.WEEKLY) b.list("days").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(Plan::day) }.toSortedSet() else emptySet())
+            val kind = b.text("event")?.let { event -> Trigger.Kind.entries.firstOrNull { it.name == event } ?: throw ChatException("Say when it should run.") }
+            // An address is only ever one that was made here.
+            val trigger = kind?.let { Trigger.made(it, b.text("repo").orEmpty().take(200), b.text("key")?.takeIf(Regex("[0-9a-f]{48}")::matches) ?: Trigger.newKey()) ?: throw ChatException("Write the repository like owner/name.") }
+            val sites = WatchExtra.sitesIn(b.text("sites").orEmpty().take(5_000)) ?: throw ChatException("Write websites like example.com, one to a line.")
+            if (sites.size > WatchExtra.MOST_SITES) throw ChatException("That's too many websites. Keep it to ${WatchExtra.MOST_SITES}.")
+            val extra = (old?.extra ?: WatchExtra()).copy(
+                kind = old?.extra?.kind ?: WatchExtra.Kind.entries.firstOrNull { it.name == b.text("kind") } ?: WatchExtra.Kind.PLAIN, trigger = trigger, sites = sites,
+                reads = b.list("reads").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet().intersect(swarm.state.value.settings.servers.mapTo(HashSet()) { it.id }),
+                chase = (b.number("chase") ?: 3).coerceIn(1, 30).toInt(),
+            )
+            val repeat = if (trigger != null) Repeat.ONCE else Repeat.entries.firstOrNull { it.name == b.text("repeat") } ?: throw ChatException("Say when it should run.")
+            val plan = if (trigger != null) WatchExtra.NEVER else Plan(need("start").take(16), repeat, (b.number("every") ?: 1).coerceIn(1, 100_000).toInt(), if (repeat == Repeat.WEEKLY) b.list("days").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(Plan::day) }.toSortedSet() else emptySet())
             val task = need("task")
             val title = b.text("title")?.trim()?.ifEmpty { null } ?: task.lineSequence().first().take(50)
             val on = b.text("on").orEmpty()
             if (on.isNotEmpty() && on !in swarm.watchDevices(swarm.state.value)) throw ChatException("That device can't run it. Pick another one.")
-            val watch = (old ?: Watch(title = title, task = task, plan = plan, zone = a.zone.id, on = on)).copy(title = title, task = task, plan = plan, on = on, zone = a.zone.id)
-            swarm.saveWatch(project().id, watch, runNow = old == null && repeat == Repeat.MINUTES, model = picked())
+            if (kind == Trigger.Kind.WEB && on.isNotEmpty() && on != swarm.watchDevices(swarm.state.value).keys.first()) throw ChatException("Only your server can be called from the web, so this has to run there.")
+            val watch = (old ?: Watch(title = title, task = task, plan = plan, zone = a.zone.id, on = on)).copy(title = title, task = task, plan = plan, on = on, zone = a.zone.id, extra = extra)
+            swarm.saveWatch(project().id, watch, runNow = old == null && trigger == null && repeat == Repeat.MINUTES, model = picked())
         }
         "watch/delete" -> swarm.deleteWatch(need("id"))
+        "watch/address" -> return Trigger.newKey().let { key -> buildJsonObject { put("key", key); put("address", "${page}hook/$key") } }
+
+        "todo/save" -> {
+            val project = project()
+            // Whatever else changed about it meanwhile stays.
+            val old = b.text("todo")?.let { id -> project.todoList.firstOrNull { it.id == id } ?: throw ChatException("That was taken off the list.") }
+            val due = b.text("due")?.trim().orEmpty()
+            if (due.isNotEmpty() && runCatching { java.time.LocalDate.parse(due) }.isFailure) throw ChatException("Write the date like 2027-01-31.")
+            swarm.saveTodo(project.id, (old ?: Todo(text = "")).copy(text = need("text"), notes = b.text("notes").orEmpty().take(Todo.MAX_NOTES), due = due))
+        }
+        "todo/state" -> swarm.setTodo(project().id, need("todo"), Todo.State.entries.firstOrNull { it.name == b.text("state") } ?: throw ChatException("Something's missing: state."))
+        "todo/remove" -> swarm.removeTodo(project().id, need("todo"))
+
+        // What lets a tool go ahead only comes from a rule the person was shown, never from the page.
+        "rule/save" -> swarm.saveRule(project().id, StandingRule(text = need("text").take(StandingRule.MAX_TEXT)))
+        "rule/switch" -> project().let { p -> swarm.saveRule(p.id, (p.standing.firstOrNull { it.id == b.text("rule") } ?: throw ChatException("That rule was removed.")).copy(on = on())) }
+        "rule/accept" -> {
+            val chat = swarm.state.value.chats[need("chat")] ?: throw ChatException("That chat is gone.")
+            val rule = chat.messages.flatMap { it.steps }.flatMap { it.calls }.firstNotNullOfOrNull { call -> call.rule()?.takeIf { it.id == b.text("rule") } } ?: throw ChatException("That's gone.")
+            if (swarm.state.value.rule(rule.id) == null) swarm.acceptRule(chat.id, rule)
+        }
+        "rule/remove" -> swarm.removeRule(project().id, need("rule"))
+
+        "draft" -> return draftText(project().drafts.firstOrNull { it.id == b.text("draft") } ?: throw ChatException("That's gone."))
+        "draft/send" -> {
+            val project = project()
+            if (project.drafts.firstOrNull { it.id == b.text("draft") }?.waits != true) throw ChatException("That's already been settled.")
+            swarm.sendDraft(project.id, need("draft"), (b["fields"] as? JsonObject).orEmpty().mapNotNull { (name, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { name to it.take(Draft.MAX_ARGS) } }.toMap())
+        }
+        "draft/skip" -> swarm.skipDraft(project().id, need("draft"))
+
+        "idea/start" -> {
+            val s = swarm.state.value
+            val lead = s.coordinator(project().id) ?: throw ChatException("That's gone.")
+            val idea = lead.messages.flatMap { it.steps }.flatMap { it.calls }.firstNotNullOfOrNull { it.threadIdeas()[b.text("idea")] } ?: throw ChatException("That's gone.")
+            swarm.startIdea(lead.id, need("idea"), idea)
+        }
+        "tip/hide" -> swarm.hideTip(project().id, Tip.entries.firstOrNull { it.name == b.text("tip") } ?: throw ChatException("Something's missing: tip."))
+        "seen" -> swarm.seen(need("id"))
         "quiet" -> swarm.setQuietHours(if (on()) app.swarm.core.QuietHours((b.number("from") ?: 22).coerceIn(0, 23).toInt(), (b.number("to") ?: 7).coerceIn(0, 23).toInt()) else null)
         else -> return null
     }

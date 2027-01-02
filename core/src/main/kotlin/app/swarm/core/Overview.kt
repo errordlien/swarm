@@ -127,7 +127,8 @@ fun SwarmState.rule(id: String): Pair<Project, StandingRule>? = places.firstNotN
 fun Conversation.answerTo(message: Message): String? = path().dropWhile { it.id != message.id }.drop(1).firstOrNull { it.role == Role.USER && !it.fromTeam && !it.fromWatch }?.text
 
 /** Chats that wait for the person: a tool to allow, a question, something that went wrong, or a time they set. */
-fun SwarmState.waitingChats(now: Long = System.currentTimeMillis()): List<Conversation> = chats.values.filter { chat ->
+fun SwarmState.waitingChats(now: Long = System.currentTimeMillis()): List<Conversation> = chats.values.filter { waits(it, now) }.sortedByDescending { it.updatedAt }
+
+fun SwarmState.waits(chat: Conversation, now: Long = System.currentTimeMillis()): Boolean =
     if (chat.isThread && onTeam(chat)) standing(chat, now) == Standing.YOU
-    else threadState(chat).let { it == ThreadState.NEEDS_YOU } || (chat.isCoordinator && onTeam(chat) && !chat.busy && chat.openQuestion() != null)
-}.sortedByDescending { it.updatedAt }
+    else threadState(chat) == ThreadState.NEEDS_YOU || (chat.isCoordinator && onTeam(chat) && !chat.busy && chat.openQuestion() != null)

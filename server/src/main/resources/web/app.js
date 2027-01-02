@@ -66,8 +66,9 @@ function editTask(t = {}) {
     body: [field('Name', 'title', { value: t.title || '', required: true, maxLength: 100 }),
       field('What should I do, and what do you want to hear?', 'instructions', { rows: 5, value: t.instructions || '', required: true, maxLength: 8000 }),
       field(`First time (${state.zone})`, 'start', { type: 'datetime-local', value: t.start || nextTime('09:00'), required: true }),
-      h('label', {}, 'How often', repeat), number, days],
-    async work(f) { await send('task', { id: t.id, title: f.get('title'), instructions: f.get('instructions'), start: f.get('start'), repeat: f.get('repeat'), every: Number(f.get('every')) || 1, days: f.getAll('days') }) },
+      h('label', {}, 'How often', repeat), number, days,
+      field('Websites it may use the browser on', 'sites', { rows: 2, value: (t.sites || []).join('\n'), maxLength: 2000, placeholder: 'Like: example.com' }, 'It goes nowhere else with the browser. Buying, sending and deleting still ask you.')],
+    async work(f) { await send('task', { id: t.id, title: f.get('title'), instructions: f.get('instructions'), start: f.get('start'), repeat: f.get('repeat'), every: Number(f.get('every')) || 1, days: f.getAll('days'), sites: f.get('sites') }) },
   })
 }
 
@@ -86,9 +87,44 @@ function taskCard(t) {
 
 const sameModel = (a, b) => a && b && a.provider === b.provider && a.model === b.model && (a.device || null) === (b.device || null)
 
-const tasksView = () => [
-  pageHead('Activity'),
-  activityParts(),
+const ACTIVITY = { '': "What's on", todo: 'To-do', rules: 'Rules' }
+/** What's going on, the list shared with the AI, and what was said once to hold from then on. */
+function activityPage(tab = '') {
+  const body = h('.parts', {})
+  const nav = h('nav.project-tabs', { 'aria-label': 'Activity' }, Object.entries(ACTIVITY).map(([to, name]) => h('button', { 'aria-current': to === tab ? 'page' : null, onclick: () => go(`activity${to && `/${to}`}`) }, name)))
+  let draw
+  if (tab === 'todo') { const list = todoSection(); body.append(list.e); draw = () => list.update() }
+  else if (tab === 'rules') {
+    const main = rulesSection(mainChannel), others = h('.parts', {})
+    let had = null
+    body.append(h('p.quiet', {}, 'Say something once, and it holds from then on, also for what runs by itself. These apply everywhere.'), main.e, others)
+    draw = () => {
+      main.update()
+      if (had === state.rules) return
+      had = state.rules
+      others.replaceChildren(...tidy([...channelList(), ...projectList()].filter(([id]) => id !== mainChannel && rulesOf(id).length).map(([id, p]) => [part(`Only in ${p.name}`), rulesSection(id, false).e])))
+    }
+  } else {
+    const letters = h('.parts', {})
+    let had = {}, hadLetters = null
+    draw = () => {
+      if (hadLetters !== state.drafts) { hadLetters = state.drafts; drawLetters(letters) }
+      // Most of what changes is in the chat that's open, which isn't here.
+      if (body.firstChild && Object.keys({ ...had, ...state }).every(name => name === 'open' || name === 'place' || had[name] === state[name])) return
+      // Drawing over an open list would close it, and what's typed has to stay.
+      if (body.contains(document.activeElement) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(document.activeElement.tagName)) return
+      had = state
+      const at = $('main').scrollTop
+      body.replaceChildren(...tidy(tasksView(letters)))
+      $('main').scrollTop = at
+    }
+  }
+  draw()
+  return [[pageHead('Activity'), nav, body], draw]
+}
+
+const tasksView = letters => [
+  activityParts(letters),
   h('h2.part', {}, 'Tasks'),
   h('.row', {}, h('p.quiet.grow', {}, "Things I do by myself, then message you about. I ask before I use a tool, unless you've said always. You can also just tell me in our chat."), h('button.main', { onclick: () => editTask() }, 'New task')),
   !state.room && h('.card', {}, h('p', {}, "We don't have a Matrix chat, so I've nowhere to send results and tasks are waiting."), h('.row', {}, h('button.main', { onclick: act('room') }, 'Start a chat with me'))),
@@ -291,10 +327,10 @@ const sideRow = (picture, title, on, onclick, { end, class: kind = '' } = {}) =>
 const folder = (shut, label, onclick) => press(shut ? 'chevron_right' : 'keyboard_arrow_down', label, onclick)
 
 /** What's going on in some chats, if anything: whether one needs the person, or only that they're busy. */
-const stir = chats => { const busy = chats.filter(c => c.busy); return busy.some(c => c.state === 'NEEDS_YOU') ? threadMark('NEEDS_YOU') : busy.length ? threadMark('WORKING') : null }
+const stir = chats => { const busy = chats.filter(c => c.busy); return chats.some(c => c.state === 'NEEDS_YOU') ? threadMark('NEEDS_YOU') : busy.length ? threadMark('WORKING') : null }
 function channelMark(id) {
   const all = Object.values(state.chats).filter(c => c.project === id)
-  return all.some(c => c.busy && c.state === 'NEEDS_YOU') ? threadMark('NEEDS_YOU') : state.projects[id].unread ? badge(state.projects[id].unread) : stir(all)
+  return all.some(c => c.state === 'NEEDS_YOU') ? threadMark('NEEDS_YOU') : state.projects[id].unread ? badge(state.projects[id].unread) : stir(all)
 }
 
 function sideList() {
@@ -325,7 +361,7 @@ function sideList() {
   }
   return tidy([
     sideRow(h('span.new', {}, icon('add', 16)), 'New session', now === 'chat' && !open && !P.meeting && !P.project, () => goNew()),
-    sideRow(icon('bolt'), 'Activity', now === 'activity', () => go('activity'), { end: (all.some(([, c]) => c.busy && c.state === 'NEEDS_YOU') || state.questions.some(q => q.task)) && threadMark('NEEDS_YOU') }),
+    sideRow(icon('bolt'), 'Activity', now === 'activity', () => go('activity'), { end: (all.some(([, c]) => waitsNow(c)) || waitingLetters().length > 0 || state.questions.some(q => q.task)) && threadMark('NEEDS_YOU') }),
     sideRow(icon('tag'), 'Channels', now === 'channels', () => go('channels'), { end: press('add', 'New channel', () => editChannel()) }),
     // The others sit under Main. Closed, only those with something going on show.
     channels.filter(([id]) => id === mainChannel || !shutMain || id === state.chats[open]?.project || channelMark(id)).map(([id, c]) => {
@@ -377,9 +413,9 @@ function channelsPage() {
     h('p.quiet', {}, 'A channel is one conversation that carries on, about one part of your life or work. The AI can keep an eye on things for it and write to you there first. Every channel sits under Main, which can read them all, so ask there when something spans a few.'),
     h('.card.list', {}, channelList().map(([id, c]) => h('div', { class: id === mainChannel ? '' : 'branch' }, openRow(projectIcon(c, id === mainChannel ? 38 : 32), c.name, last(id), () => goChannel(id), channelMark(id)))))]
 }
-const VIEWS = { channels: channelsPage, projects: projectsPage, activity: tasksView }
+const VIEWS = { channels: channelsPage, projects: projectsPage }
 /** Those that keep what's typed in them while they're redrawn. Each gives its parts, and what draws them again. */
-const PAGES = { chat: chatPage }
+const PAGES = { chat: chatPage, activity: () => activityPage(), 'activity/todo': () => activityPage('todo'), 'activity/rules': () => activityPage('rules') }
 let update = null
 /** What's shown instead of everything, if anything. */
 let gate = null

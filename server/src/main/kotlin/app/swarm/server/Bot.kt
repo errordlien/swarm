@@ -36,6 +36,8 @@ class Bot(private val config: Config, val homeserver: Homeserver, private val sc
 
     /** Those that aren't locked. */
     val all: List<Assistant> get() = people.values.mapNotNull { it.open.value }
+    /** Whether anyone's is locked, or hasn't read what's saved yet. */
+    val someLocked: Boolean get() = people.values.any { it.open.value?.swarm?.state?.value?.loaded != true }
 
     /** Opens everyone who's been here before. Their tasks have to run whether they write or not. */
     fun load() {
