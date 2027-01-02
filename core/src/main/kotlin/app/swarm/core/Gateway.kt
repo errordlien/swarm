@@ -2,7 +2,6 @@ package app.swarm.core
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -81,8 +80,10 @@ internal class Lender(
     /** Says it's still there every few seconds. That also finds out when nobody is listening any more, which ends the work. */
     private suspend fun alive(wire: Wire, turn: Mutex = Mutex(), work: suspend CoroutineScope.() -> Unit) = coroutineScope {
         val saying = launch { while (true) { delay(BEAT_MS); turn.withLock { wire.send(Told.Ok) } } }
-        work()
-        saying.cancelAndJoin()
+        // Not halfway through saying it, or what comes next couldn't be made out.
+        suspend fun hush() = turn.withLock { saying.cancel() }
+        try { work() } catch (e: ChatException) { hush(); throw e }
+        hush()
     }
 
     suspend fun chat(ask: Ask.Chat, wire: Wire) = working {
@@ -125,16 +126,24 @@ internal class Lender(
     private suspend fun tools(device: String, place: FarPlace): List<Pair<Tool, String?>> =
         engine.lent(place.folders.mapNotNull { (name, id) -> folder(device, id)?.let { Mount(visible(name).take(80), it.where, id, readOnly = false, it.files, it.folder) } }, place.servers)
 
-    suspend fun kit(device: String, ask: Ask.Kit, wire: Wire) =
-        wire.send(Told.Kit(tools(device, ask.place).map { (tool, server) -> FarTool(tool.name, tool.title, tool.description, tool.schema, tool.asks, tool.extra, server) }))
+    suspend fun kit(device: String, ask: Ask.Kit, wire: Wire) {
+        var tools = emptyList<Pair<Tool, String?>>()
+        // A tool server may take its time.
+        alive(wire) { tools = tools(device, ask.place) }
+        wire.send(Told.Kit(tools.map { (tool, server) -> FarTool(tool.name, tool.title, tool.description, tool.schema, tool.asks, tool.extra, server) }))
+    }
 
     private suspend fun tool(device: String, place: FarPlace, name: String) =
         tools(device, place).firstOrNull { it.first.name == name }?.first ?: throw ChatException("That tool isn't there any more, or this device doesn't allow it.")
 
     suspend fun look(device: String, ask: Ask.Look, wire: Wire) {
-        val tool = tool(device, ask.place, ask.tool)
-        val doubt = engine.doubt(tool, ask.arguments, ask.outside, ask.alone)
-        wire.send(Told.Look(FarLook(tool.about(ask.arguments), tool.covers(ask.arguments), tool.before(ask.arguments)?.let(engine::hide), fine = doubt == null, why = doubt?.why, once = doubt?.once == true, coversAll = doubt?.covers, always = doubt?.always, instead = doubt?.instead)))
+        var look = FarLook()
+        alive(wire) {
+            val tool = tool(device, ask.place, ask.tool)
+            val doubt = engine.doubt(tool, ask.arguments, ask.outside, ask.alone)
+            look = FarLook(tool.about(ask.arguments), tool.covers(ask.arguments), tool.before(ask.arguments)?.let(engine::hide), fine = doubt == null, why = doubt?.why, once = doubt?.once == true, coversAll = doubt?.covers, always = doubt?.always, instead = doubt?.instead)
+        }
+        wire.send(Told.Look(look))
     }
 
     suspend fun use(device: String, ask: Ask.Use, wire: Wire) = working {
