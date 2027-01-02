@@ -81,8 +81,10 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   list (Microsoft Learn, Microsoft 365 Admin, Work IQ, GitHub, Home Assistant, HCP
   Terraform, Cloudflare, AWS, GitLab, Atlassian, Notion, Linear, Sentry,
   Hugging Face or Stripe), or type any other server's address. If it needs an account, you sign
-  in on its own page in your browser. Servers that run as a local program don't
-  work yet.
+  in on its own page in your browser. On a PC, a server can also be a program you start with a command, such as
+  `npx`, `uvx` or `docker`: paste the command or its JSON from the server's instructions. It runs as you, stays on that
+  PC, and your other devices' chats can use it while Swarm is open there.
+  Tools can send back pictures and sound, and can ask you to fill in a form or visit a page before they carry on.
   Open a server in Settings to see every tool it has, and set each one to
   **Allow** (runs without asking), **Ask** (shows you each use first) or **Off**
   (models never see it). You can also set all of them at once, or only those the

@@ -410,3 +410,11 @@ dialog form.browser-bar { flex-direction: row; align-items: center; gap: .2rem; 
 dialog form.browser-asks { margin: .6rem 1rem 0; padding: .9rem; border-radius: 14px; background: var(--card); border: 1px solid var(--accent); gap: .5rem; }
 @media (max-width: 52.5rem) { .settings-body { max-width: none; } }
 .short .one { display: block; }
+
+/* What a tool server asks for */
+.fill { display: flex; flex-direction: column; gap: .8rem; }
+.fill p { margin: 0; }
+.fill .said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fill fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0; padding: .4rem; min-width: 0; max-height: 18rem; overflow: auto; }
+.fill legend { font-weight: 500; padding: 0 .4rem; }
+.picture audio { width: 100%; }

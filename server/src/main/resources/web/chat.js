@@ -51,17 +51,38 @@ function callDetails(c, d) {
     d.change && diff(d.change), !c.asking && d.result && textBlock('Result', d.result)]
 }
 
+/** What a tool server asks while one of its tools runs. [answer] sends what was filled in, or a no. */
+function formView(f, answer) {
+  const problem = h('p.bad', { role: 'alert' })
+  const no = h('button.text', { type: 'button', onclick: () => answer('no').catch(e => { problem.textContent = e.message }) }, 'No')
+  const says = [h('p.quiet', {}, `${f.from} asks:`), f.message && h('p.said', {}, f.message)]
+  const go = (e, filled) => { e.preventDefault(); problem.textContent = ''; answer('yes', filled).catch(e => { problem.textContent = e.message }) }
+  if (f.url) return h('.fill', {}, says, h('p.quiet', {}, 'It wants you to go to this page. Check the address first. What you do there is between you and that page.'), h('pre', { tabIndex: 0 }, f.url),
+    h('.row', {}, h('a.button.main', { href: f.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the page'), h('button', { type: 'button', onclick: e => go(e, {}) }, 'Carry on'), no), problem)
+  const TYPES = { EMAIL: 'email', LINK: 'url', DATE: 'date' }
+  const one = (x, i) => {
+    const name = `f${i}`, title = x.title + (x.needed || x.kind === 'YES_NO' ? '' : ' (optional)'), about = x.about && h('span.quiet', {}, x.about)
+    if (x.kind === 'YES_NO') return h('label.switch', {}, h('span.grow', {}, title, about), h('input', { type: 'checkbox', role: 'switch', name, value: 'true', checked: x.start[0] === 'true' }))
+    if (x.kind === 'MANY') return h('fieldset', {}, h('legend', {}, title, about), x.options.map(([value, label]) => h('label.pick', {}, h('input', { type: 'checkbox', name, value, checked: x.start.includes(value) }), label)))
+    if (x.kind === 'ONE') return h('label', {}, title, about, h('select', { name }, h('option', { value: '' }, x.needed ? 'Pick one' : 'None'), x.options.map(([value, label]) => h('option', { value, selected: x.start[0] === value }, label))))
+    return field(title, name, { rows: x.kind === 'TEXT' ? 2 : undefined, type: x.kind === 'TEXT' ? undefined : TYPES[x.kind] || 'text', inputMode: ['NUMBER', 'WHOLE'].includes(x.kind) ? 'decimal' : undefined, value: x.start[0] || '', placeholder: x.kind === 'TIME' ? '2026-12-31T09:00:00+10:00' : '' }, x.about)
+  }
+  const read = form => { const d = new FormData(form); return Object.fromEntries(f.fields.map((x, i) => [x.name, x.kind === 'YES_NO' ? [String(d.has(`f${i}`))] : d.getAll(`f${i}`).filter(v => v !== '')])) }
+  return h('form.fill', { noValidate: true, onsubmit: e => go(e, read(e.currentTarget)) }, says, f.fields.map(one),
+    f.fields.length > 0 && h('p.quiet', {}, `This goes to ${f.from}. Don't put passwords or card numbers here.`), problem, h('.row', {}, h('button.main', { type: 'submit' }, f.fields.length ? 'Send' : 'Yes'), no))
+}
+
 /** One use of a tool: a line to press for the details, or a question to answer. */
 function toolView(c, at) {
   const where = `${at.message}/${at.step}/${at.call}`
   const inside = h('.inside', {})
   const answer = said => act('call/answer', { ...at, answer: said })
   const watch = c.browser && at.last && (() => browserWindow(c.browser, at.chat))
-  const head = [tile(toolIcon(c.name), 30), h('b', {}, c.asking && c.name !== HAND_OVER ? `${c.title}?` : c.title)]
+  const head = [tile(toolIcon(c.name), 30), h('b', {}, c.asking && c.name !== HAND_OVER && !c.form ? `${c.title}?` : c.title)]
   const status = c.state === 'RUNNING' ? spinner('Running') : h('span', { class: c.state === 'FAILED' ? 'bad' : 'dim' }, icon(CALLS[c.state][0], 18, CALLS[c.state][1]))
   if (c.asking) {
     const hands = c.name === HAND_OVER
-    inside.append(...tidy([c.why && h('p', {}, c.why), !hands && callDetails(c, c.details), h('.row', {}, hands
+    inside.append(...tidy([c.why && h('p', {}, c.why), !hands && callDetails(c, c.details), c.form ? formView(c.form, (said, filled) => send('call/answer', { ...at, answer: said, filled })) : h('.row', {}, hands
       ? [watch && h('button.main', { onclick: watch }, 'Open the browser'), h('button', { onclick: answer('yes') }, "I'm done"), h('button.text', { onclick: answer('no') }, 'Skip this')]
       : [h('button.main', { onclick: answer('yes') }, c.once ? 'Allow' : 'Allow once'), !c.once && h('button', { onclick: answer('always') }, c.always || ALWAYS[c.name] || 'Always allow in this chat'), h('button.text', { onclick: answer('no') }, "Don't allow")])]))
     return h('.tool-use.asking', { role: 'group', 'aria-label': c.title }, h('.line', {}, head, h('span.grow', {}), status), inside)
@@ -86,6 +107,7 @@ function toolView(c, at) {
 function madeFile(f) {
   const ending = f.name.split('.').pop().toLowerCase()
   const card = h('a.made', { href: fileLink(f), download: f.name }, tile(f.kind === 'IMAGE' ? 'image' : ['xlsx', 'csv'].includes(ending) ? 'table_chart' : ending === 'pptx' ? 'slideshow' : 'description'), h('span.grow', {}, h('b', {}, f.name), h('span.quiet', {}, fileSize(f.size))), icon('save_alt', 20, 'Save'))
+  if (['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ending)) return h('.picture', {}, h('audio', { src: fileLink(f, true), controls: true, preload: 'none', onerror() { this.remove() } }), card)
   if (f.kind !== 'IMAGE') return card
   return h('.picture', {}, h('a', { href: fileLink(f, true), target: '_blank' }, h('img', { src: fileLink(f, true), alt: f.name, loading: 'lazy', onerror() { this.parentNode.remove() } })), card)
 }

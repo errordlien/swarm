@@ -460,7 +460,7 @@ private fun Reply(chat: Conversation, message: Message, corrected: Boolean, stat
             step.calls.forEachIndexed { i, call ->
                 val thread = if (chat.isCoordinator && call.name == "start_thread") call.thread()?.let(state.chats::get) else null
                 val idea = if (chat.isCoordinator) call.channel() else null
-                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call, if (at to i == lastBrowser) ({ watching = call.browser }) else null) { swarm.answer(message, at, i, it) }
+                if (idea != null) ChannelCard(idea, state, swarm) else if (thread != null) ThreadCard(thread, state) { swarm.open(thread.id) } else ToolView(call, if (at to i == lastBrowser) ({ watching = call.browser }) else null, { platform.openUrl(it) }) { answer, filled -> swarm.answer(message, at, i, answer, filled) }
                 call.files.forEach { MadeFile(it, swarm, platform, state.arrived) }
             }
         }

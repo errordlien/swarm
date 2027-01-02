@@ -244,7 +244,7 @@ const lined = all => all.length < 2 ? all.join('') : `${all.slice(0, -1).join(',
 
 const addTools = () => ask({
   title: 'Add tools', yes: null,
-  body: [h('.card.list', {}, openRow(tile('add', 34), 'Your own server', 'Any MCP server with a web address.', () => server())), part('Services Swarm knows'),
+  body: [h('.card.list', {}, openRow(tile('add', 34), 'Your own server', 'Any MCP server with a web address.', () => server())), h('p.quiet', {}, "Servers that run as a program are added in Swarm on a PC. Chats here can use them while it's open there."), part('Services Swarm knows'),
     h('.card.list', {}, state.presets.servers.filter(x => !state.servers.some(s => s.preset === x.id)).map(x => openRow(tile('extension', 34), x.name, x.about, () => server(null, x)))),
     h('p.quiet', {}, 'A few services sign in through an app registration of your own, like Microsoft 365. Connect those in the Swarm app, and they work here too.')],
 })

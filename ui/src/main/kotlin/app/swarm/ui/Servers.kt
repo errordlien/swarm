@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -44,10 +45,19 @@ import kotlinx.coroutines.launch
 internal fun ServerPicker(state: SwarmState, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
     var picked by remember { mutableStateOf<ServerPreset?>(null) }
     var custom by remember { mutableStateOf(false) }
+    var program by remember { mutableStateOf(false) }
+    if (program) return ProgramDialog(null, state, swarm, platform, onClose)
     if (custom || picked != null) return ServerDialog(null, picked, state, swarm, platform, onClose)
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Popup("Add tools", onClose) {
-        Panel { OpenRow("Your own server", "Any MCP server with a web address.", { custom = true }, start = { Tile(Icons.Outlined.Add, 34.dp) }) }
+        Panel {
+            OpenRow("Your own server", "Any MCP server with a web address.", { custom = true }, start = { Tile(Icons.Outlined.Add, 34.dp) })
+            if (swarm.runsPrograms) {
+                Line()
+                OpenRow("A program on this PC", "An MCP server you start with a command, like npx, uvx or docker.", { program = true }, start = { Tile(Icons.Outlined.Terminal, 34.dp) })
+            }
+        }
+        if (!swarm.runsPrograms) Text("Servers that run as a program are added in Swarm on a PC. Chats here can use them while it's open there.", style = MaterialTheme.typography.bodySmall, color = quiet)
         Text("Services Swarm knows", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelLarge, color = quiet)
         val have = state.settings.servers.mapNotNull { it.preset }.toSet()
         Panel {
@@ -62,6 +72,7 @@ internal fun ServerPicker(state: SwarmState, swarm: SwarmController, platform: P
 /** Adds a server, from [picked] or typed in, or changes [existing]. */
 @Composable
 internal fun ServerDialog(existing: ToolServer?, picked: ServerPreset?, state: SwarmState, swarm: SwarmController, platform: Platform, onClose: () -> Unit) {
+    if (existing?.program != null) return ProgramDialog(existing, state, swarm, platform, onClose)
     val scope = rememberCoroutineScope()
     val preset = picked ?: serverPresets.firstOrNull { it.id == existing?.preset }
     val hasKey = existing != null && existing.id in state.withKey

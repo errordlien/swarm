@@ -350,8 +350,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 val assistant = assistant()
                 val id = asked("id")?.takeIf(FILE_ID::matches) ?: throw Stop(404, "That file is gone.")
                 val bytes = runBlocking { assistant.swarm.file(id) } ?: throw Stop(404, "This file isn't here yet. Open Swarm on the device it was made on.")
-                // Only what really is a picture is ever shown. Anything else is saved, never part of this page.
-                val picture = if (asked("show") != null) SwarmController.imageType(bytes) ?: throw Stop(404, "That isn't a picture.") else null
+                // Only what really is a picture or sound is ever shown or played. Anything else is saved, never part of this page.
+                val picture = if (asked("show") != null) SwarmController.imageType(bytes) ?: SwarmController.soundType(bytes) ?: throw Stop(404, "That isn't a picture or sound.") else null
                 if (picture == null) responseHeaders.set("Content-Disposition", "attachment; filename*=UTF-8''" + java.net.URLEncoder.encode(visible(asked("name") ?: "file").take(200), "UTF-8").replace("+", "%20").replace("*", "%2A"))
                 answer(200, bytes, picture ?: "application/octet-stream")
             }
@@ -547,7 +547,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "fresh" -> { a.fresh(); here { open(a.person.value.chatId) } }
             "answer" -> {
                 val q = a.questions.value.firstOrNull { it.key == b.text("key") } ?: throw ChatException("That's already been settled.")
-                a.answer(q, when (b.text("answer")) { "yes" -> Answer.ONCE; "always" -> Answer.ALWAYS; else -> Answer.NO })
+                a.answer(q, when (b.text("answer")) { "yes" -> Answer.ONCE; "always" -> Answer.ALWAYS; else -> Answer.NO }, filledIn(q.what, b))
             }
 
             // What a tab looks at
@@ -596,7 +596,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "call/answer" -> {
                 val (m, step, call) = call()
                 if (!m.steps[step].calls[call].asking) throw ChatException("That's already been settled.")
-                swarm.answer(m, step, call, when (b.text("answer")) { "yes" -> Answer.ONCE; "always" -> Answer.ALWAYS; else -> Answer.NO })
+                swarm.answer(m, step, call, when (b.text("answer")) { "yes" -> Answer.ONCE; "always" -> Answer.ALWAYS; else -> Answer.NO }, filledIn(m.steps[step].calls[call], b))
             }
             "made" -> {
                 val (made, at) = made(chat(need("chat")), need("spot")) ?: throw ChatException("That's gone.")
@@ -756,7 +756,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
     }
 
     private companion object {
-        const val POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        const val POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         /** How files are known: by their SHA-256. */
         val FILE_ID = Regex("[0-9a-f]{64}")
         /** What may hold whole documents. */

@@ -23,7 +23,7 @@ function questionCard(q) {
     h('p.quiet', {}, q.task ? `For your task "${q.task}", I'd like to use:` : "I'd like to use:"),
     h('h3', {}, q.title),
     q.arguments.length > 0 && h('dl.arguments', {}, q.arguments.map(([name, value]) => [h('dt', {}, name), h('dd', {}, value)])),
-    h('.row', {}, h('button.main', { onclick: say('yes') }, q.once ? 'Yes' : 'Yes, once'), h('button', { onclick: say('no') }, 'No'), !q.once && h('button.text', { onclick: say('always') }, q.task ? 'Always for this task' : 'Always in our chat')))
+    q.form ? formView(q.form, (answer, filled) => send('answer', { key: q.key, answer, filled })) : h('.row', {}, h('button.main', { onclick: say('yes') }, q.once ? 'Yes' : 'Yes, once'), h('button', { onclick: say('no') }, 'No'), !q.once && h('button.text', { onclick: say('always') }, q.task ? 'Always for this task' : 'Always in our chat')))
 }
 
 // Tasks

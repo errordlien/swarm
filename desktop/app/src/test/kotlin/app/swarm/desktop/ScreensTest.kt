@@ -243,7 +243,7 @@ class ScreensTest {
         window("browser-stepped-in-phone", 400, 860, false, typing.messages.last(), true)
         window("browser-hand-over-phone", 400, 860, true, over.messages.last(), false)
         window("browser-watching", 1180, 800, true, typing.messages.last(), false)
-        fun asks(name: String, chat: Conversation, dark: Boolean) = draw(name, 400, 860, dark, null) { ToolView(chat.messages.last().steps.last().calls.single(), {}) {} }
+        fun asks(name: String, chat: Conversation, dark: Boolean) = draw(name, 400, 860, dark, null) { ToolView(chat.messages.last().steps.last().calls.single(), {}) { _, _ -> } }
         asks("browser-typing", typing, false)
         asks("browser-over-to-you", over, true)
         draw("browser-settings", 1180, 1500, dark = false, open = null, settings = true, page = SettingsPage.TOOLS)

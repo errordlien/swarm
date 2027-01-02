@@ -65,7 +65,7 @@ import app.swarm.core.toolArguments
 /** One use of a tool: a line to tap for the details, or a question the person has to answer. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() -> Unit)? = null, onAnswer: (Answer) -> Unit) {
+fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() -> Unit)? = null, onOpen: (String) -> Unit = {}, onAnswer: (Answer, Map<String, List<String>>?) -> Unit) {
     var opened by remember { mutableStateOf(false) }
     val arguments = remember(call.arguments) { toolArguments(call.arguments) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -79,7 +79,7 @@ fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() ->
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Tile(iconOf(call.name), 30.dp, if (call.asking) MaterialTheme.colorScheme.primary else quiet)
-            Text(if (call.asking && call.name != HAND_OVER) "${call.title}?" else call.title, style = MaterialTheme.typography.titleSmall)
+            Text(if (call.asking && call.name != HAND_OVER && call.form == null) "${call.title}?" else call.title, style = MaterialTheme.typography.titleSmall)
             Text(if (call.asking || opened) "" else arguments.firstOrNull()?.second.orEmpty().replace(Regex("\\s+"), " "), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = quiet)
             if (onBrowser != null && !call.asking) TextButton(onBrowser, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Watch") }
             Status(call)
@@ -93,17 +93,19 @@ fun ToolView(call: ToolCall, /** Shows the browser it used. */ onBrowser: (() ->
                 call.about?.let { Block(when { call.name in setOf("remember", "forget") -> "The note now"; call.name.endsWith("_thread") -> "Thread"; else -> "Where" }, it) }
                 change?.let { DiffView(it, Modifier.heightIn(max = 420.dp)) }
                 if (!call.asking) call.result?.let { Block("Result", it) }
-                if (call.asking && call.name == HAND_OVER) {
+                val form = call.form
+                if (call.asking && form != null) FormView(form, onOpen) { onAnswer(if (it == null) Answer.NO else Answer.ONCE, it) }
+                else if (call.asking && call.name == HAND_OVER) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (onBrowser != null) Button(onBrowser) { Text("Open the browser") }
-                        OutlinedButton({ onAnswer(Answer.ONCE) }) { Text("I'm done") }
-                        TextButton({ onAnswer(Answer.NO) }) { Text("Skip this") }
+                        OutlinedButton({ onAnswer(Answer.ONCE, null) }) { Text("I'm done") }
+                        TextButton({ onAnswer(Answer.NO, null) }) { Text("Skip this") }
                     }
                 } else if (call.asking) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button({ onAnswer(Answer.ONCE) }) { Text(if (call.once) "Allow" else "Allow once") }
-                        if (!call.once) OutlinedButton({ onAnswer(Answer.ALWAYS) }) { Text(call.always ?: always(call.name)) }
-                        TextButton({ onAnswer(Answer.NO) }) { Text("Don't allow") }
+                        Button({ onAnswer(Answer.ONCE, null) }) { Text(if (call.once) "Allow" else "Allow once") }
+                        if (!call.once) OutlinedButton({ onAnswer(Answer.ALWAYS, null) }) { Text(call.always ?: always(call.name)) }
+                        TextButton({ onAnswer(Answer.NO, null) }) { Text("Don't allow") }
                     }
                 }
             }

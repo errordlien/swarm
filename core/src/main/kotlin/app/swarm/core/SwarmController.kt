@@ -3780,6 +3780,19 @@ class SwarmController(
             }
         }
 
+        /** What kind of sound [b] is, by how it starts. */
+        fun soundType(b: ByteArray): String? {
+            fun at(i: Int, s: String) = b.size >= i + s.length && s.indices.all { b[i + it] == s[it].code.toByte() }
+            return when {
+                at(0, "ID3") || (b.size > 3 && b[0] == 0xFF.toByte() && b[1].toInt() and 0xE6 == 0xE2) -> "audio/mpeg"
+                at(0, "RIFF") && at(8, "WAVE") -> "audio/wav"
+                at(0, "OggS") -> "audio/ogg"
+                at(0, "fLaC") -> "audio/flac"
+                at(4, "ftypM4A") -> "audio/mp4"
+                else -> null
+            }
+        }
+
         /** Also what a file with a password looks like. */
         private fun isOldOffice(b: ByteArray) = b.size > 8 && b[0] == 0xD0.toByte() && b[1] == 0xCF.toByte() && b[2] == 0x11.toByte() && b[3] == 0xE0.toByte()
 
