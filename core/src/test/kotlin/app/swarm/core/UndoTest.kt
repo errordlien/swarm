@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -80,7 +81,8 @@ class UndoTest {
         assertEquals("a", new.readText())
         // The model hears of it, and it's not told of files that were changed again since.
         answers += listOf(write("old.txt", "fifth"), says("Right."))
-        swarm.send("Hm")
+        // The last of undoing may still be on its way.
+        withTimeout(15_000) { while (!swarm.send("Hm")) delay(20) }
         swarm.rests()
         assertTrue(asked.any { "are as they were before: old.txt." in system(it) })
         val all = swarm.undone(first.id)
