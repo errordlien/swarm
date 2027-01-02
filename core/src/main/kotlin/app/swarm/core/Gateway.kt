@@ -3,6 +3,7 @@ package app.swarm.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -18,6 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /*
@@ -181,6 +183,19 @@ internal class Lender(
         done.looks.forEach { wire.send(it.bytes) }
     }
 
+    suspend fun shell(device: String, ask: Ask.Shell, wire: Wire) = working {
+        val mount = folder(device, ask.folder)?.folder ?: throw ChatException("Commands can't run in that folder from there.")
+        val turn = Mutex()
+        alive(wire, turn) {
+            val said = Channel<String>(1_000)
+            val telling = launch { for (part in said) turn.withLock { wire.send(Told.Said(engine.hide(part))) } }
+            val ended = runShell(ask.at?.let(::File) ?: mount, ask.command) { said.trySendBlocking(it) }
+            said.close()
+            telling.join()
+            turn.withLock { wire.send(Told.Exit(ended.exit, ended.at)) }
+        }
+    }
+
     companion object {
         const val BEAT_MS = 3_000L
         private const val MOST_FILLED = 1024 * 1024
@@ -269,6 +284,19 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
             )
             try { with(tunnel) } finally { tunnel.end(); both.forEach { it.cancel() } }
         }
+    }
+
+    /** Runs the person's command in a folder of [device]. */
+    suspend fun shell(device: String, folder: String, command: String, at: String?, said: (String) -> Unit): WorkEnded {
+        var ended: WorkEnded? = null
+        talk(device, Ask.Shell(folder, command, at)) { wire ->
+            while (ended == null) when (val told = wire.next(device)) {
+                is Told.Said -> said(told.text)
+                is Told.Exit -> ended = WorkEnded(told.code, false, told.at)
+                else -> throw odd()
+            }
+        }
+        return ended!!
     }
 
     /** What [device] lends for [place], and which networks it lets this one on. [vault] is what its commands can be handed secrets from. [without] are tool servers that aren't needed from there. Throws a [ChatException] if it can't be asked. */

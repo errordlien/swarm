@@ -24,6 +24,19 @@ sealed interface PanelAsk {
     @Serializable data class File(val key: String, val path: String) : PanelAsk
     /** Saves what the person typed, if the file is still at version [over]. Null makes a new one. */
     @Serializable data class Save(val key: String, val path: String, val text: String, val over: String?) : PanelAsk
+    /** What runs or ran in the chat's terminal, and where something can. */
+    @Serializable data object Runs : PanelAsk
+    /** Runs a command, starting where another one there ended, or else in the top folder. */
+    @Serializable data class Run(val key: String, val command: String, val at: String? = null) : PanelAsk
+    /** Starts an app that goes on running and answers on [port]. */
+    @Serializable data class Start(val key: String, val command: String, val port: Int) : PanelAsk
+    /** What one of them said since [from]. */
+    @Serializable data class Output(val id: String, val from: Long) : PanelAsk
+    @Serializable data class Stop(val id: String) : PanelAsk
+    /** Opens an app in the chat's preview, to be watched at [PanelAnswer.Shown.place]. */
+    @Serializable data class Show(val id: String) : PanelAsk
+    /** Keeps a secret for a project's commands, or with null forgets it. Here the chat's id is the project's. */
+    @Serializable data class Secret(val name: String, val value: String?) : PanelAsk
 }
 
 @Serializable
@@ -35,6 +48,21 @@ sealed interface PanelAnswer {
     @Serializable data class Folder(val entries: List<FolderEntry>, val more: Int = 0) : PanelAnswer
     @Serializable data class File(val text: String, val version: String) : PanelAnswer
     @Serializable data class Saved(val version: String) : PanelAnswer
+    @Serializable data class Runs(
+        val places: List<WorkPlace>, val runs: List<TermRun>,
+        /** Why commands can't run in the chat's repositories, if it has any. */
+        val without: String? = null,
+        /** How the project's setup went wrong. */
+        val trouble: String? = null,
+        /** How its app was last started. */
+        val app: AppCommand? = null,
+        /** Whether an app can be shown. */
+        val shows: Boolean = false,
+    ) : PanelAnswer
+    @Serializable data class Started(val run: TermRun) : PanelAnswer
+    /** [upTo] is where to go on from. If it's less than was asked from, what's shown starts over. */
+    @Serializable data class Output(val text: String, val upTo: Long, val run: TermRun) : PanelAnswer
+    @Serializable data class Shown(val place: String) : PanelAnswer
 }
 
 /** A folder that a chat works in, or its copy of a repository. */
@@ -118,7 +146,7 @@ internal class Workbench(private val chatId: String, private val mounts: List<Mo
             is PanelAsk.Folder -> folder(ask.key, ask.path)
             is PanelAsk.File -> file(ask.key, ask.path)
             is PanelAsk.Save -> save(ask.key, ask.path, ask.text, ask.over)
-            is PanelAsk.Pull -> PanelAnswer.Done
+            else -> PanelAnswer.Done
         }
     } catch (e: CancellationException) { throw e } catch (e: ChatException) { throw e } catch (e: java.io.IOException) { throw ChatException("That didn't work: ${e.message ?: "the folder didn't answer"}") }
 

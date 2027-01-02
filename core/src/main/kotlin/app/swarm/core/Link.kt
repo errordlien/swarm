@@ -129,6 +129,8 @@ internal sealed interface Ask {
     @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject, /** For a command, by the names it knows them by. */ val secrets: Map<String, String> = emptyMap(), /** It can show a [Told.Wonders] to the person. */ val forms: Boolean = false) : Ask
     /** What the person filled in, or null if they said no. */
     @Serializable data class Filled(val filled: Map<String, List<String>>?) : Ask
+    /** Run a command of the person's own in this folder, from the terminal beside a chat. [Told.Said] as it goes, then [Told.Exit]. Hanging up stops it. */
+    @Serializable data class Shell(val folder: String, val command: String, /** A folder there that one before ended in. */ val at: String? = null) : Ask
     /** A connection to something on the network there. After [Told.Ran], both sides send what's said, and an empty frame when they're done. */
     @Serializable data class Reach(val host: String, val port: Int, val waitMs: Int = 10_000) : Ask
     /**
@@ -192,6 +194,7 @@ internal sealed interface Told {
     @Serializable data object Ran : Told
     /** The next words from the model of an [Ask.Chat]. */
     @Serializable data class Said(val text: String, val thinking: Boolean = false, val field: String? = null) : Told
+    @Serializable data class Exit(val code: Int, val at: String) : Told
     @Serializable data class Wants(val calls: List<ToolCall>) : Told
     @Serializable data class Cost(val tokens: Long) : Told
     @Serializable data class End(val reason: String?) : Told

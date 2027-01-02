@@ -133,6 +133,10 @@ internal class Engine(
     private val came: (ToolServer, List<ServerTool>) -> Unit = { _, _ -> },
     /** Where the person is, for dates and times. */
     private val zone: () -> ZoneId = ZoneId::systemDefault,
+    /** Where chats run things in their copies of repositories, if the server has that. */
+    val workspaces: Workspaces? = null,
+    /** What the project of a chat has its workspaces start with, and what its secrets stand for. */
+    private val building: (chatId: String) -> Pair<BuildSetup, Map<String, String>> = { BuildSetup() to emptyMap() },
 ) {
     /** Replies for which [near] went wrong, so it's asked again whether that's still there. */
     private val doubted: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -141,6 +145,7 @@ internal class Engine(
     private val gitHub = GitHub(web)
     val checkouts = Checkouts(store, gitHub)
     val undoing = UndoLog(store)
+    init { if (workspaces != null) checkouts.onChange = workspaces::changed }
     val hub get() = gitHub
     private val builtIns = builtIns(web, pdf, zone)
     /** By server and address, so one never goes to an address it didn't come from. */
@@ -598,8 +603,9 @@ internal class Engine(
         }
         set { it.copy(state = CallState.RUNNING, asking = false) }
         val result = try {
+            // It may have gone to another browser than the one it was in.
             val turn = Mutex()
-            withContext(Asking { form -> turn.withLock { fill(form, place(messageId, step, at), set) } }) { tool.run(arguments) }
+            withContext(Asking { form -> turn.withLock { fill(form, place(messageId, step, at), set) } }) { tool.run(arguments) }.also { tool.browser()?.let { place -> set { it.copy(browser = place) } } }
         } catch (e: Exception) {
             if (stopped(e)) throw e
             ToolResult((e as? ChatException)?.message ?: "It went wrong: ${e.message ?: e::class.simpleName}", failed = true)
@@ -746,8 +752,10 @@ internal class Engine(
         // Nobody would be there to step in, or to see what it does where they're signed in.
         // Unless they said which sites it may use by itself.
         val sites = work.leave.sites.takeIf { work.alone != null }
-        if (browsing != null && work.browser && sites?.isEmpty() != true) browsing.second()?.let { place ->
-            tools += browserTools(browsing.first, work.chatId, place, pages, work.model !in withoutPictures, sites) { site -> if (sites != null) WatchExtra.covers(sites, site) else namesSite(said, site) }
+        val space = copies?.let { space(work.chatId, it.copies, offers) }?.takeIf { work.alone == null }
+        val preview = (PREVIEW + work.chatId).takeIf { space?.previews == true }
+        if (browsing != null && work.browser && sites?.isEmpty() != true) (browsing.second() to preview).takeIf { it.first != null || preview != null }?.let { (place, _) ->
+            tools += browserTools(browsing.first, work.chatId, place, pages, work.model !in withoutPictures, sites, preview) { site -> if (sites != null) WatchExtra.covers(sites, site) else namesSite(said, site) }
             if (vault != null && sites == null) tools += fillLoginTool(vault, TabFields(browsing.first, work.chatId))
         }
         // Only where there's something to do with what it finds.
@@ -761,7 +769,7 @@ internal class Engine(
         } else if (settings.localCode) local?.let { tools += it.tool(files) }
         if (copies != null) {
             val run: (suspend (CodeJob) -> Ran)? = if (offers?.code == true) server!!::runCode else if (box != null) { job -> try { ranFrom(box.run(job, null)) } catch (e: ChatException) { doubted += work.blank.id; throw e } } else null
-            tools += copies.tools(run, online = (if (offers?.code == true) offers else box?.offers)?.internet == true)
+            tools += copies.tools(run, online = (if (offers?.code == true) offers else box?.offers)?.internet == true, space)
         }
         if (workshop == null) {
             tools += makeTools(pdf, files)
@@ -816,6 +824,19 @@ internal class Engine(
     suspend fun workbench(chatId: String, folders: List<Mount>, repos: List<String>): Workbench {
         val token = gitHubToken()
         return Workbench(chatId, folders + RepoTools(gitHub, token, copyNames(repos, folders).mapValues { (_, repository) -> checkouts.open(chatId, repository, token) }).mounts, undoing)
+    }
+
+    /** The workspace of a chat with these [copies], or null if the server has none. */
+    private fun space(chatId: String, copies: Map<String, Checkout>, offers: Offers?): RepoSpace? {
+        if (workspaces == null || offers?.code != true || !offers.workspace || copies.isEmpty()) return null
+        val (setup, secrets) = building(chatId)
+        return RepoSpace(chatId, workspaces, WorkKit(setup, secrets, copies, offers.internet), offers.preview && browsing != null)
+    }
+
+    /** The same for the person, by what [folders] leave of names. */
+    suspend fun space(chatId: String, folders: List<Mount>, repos: List<String>): RepoSpace? {
+        val token = gitHubToken()
+        return space(chatId, copyNames(repos, folders).mapValues { (_, repository) -> checkouts.open(chatId, repository, token) }, if (settings().serverTools) server?.offers() else null)
     }
 
     private fun copies(work: Work, token: String?): RepoTools {

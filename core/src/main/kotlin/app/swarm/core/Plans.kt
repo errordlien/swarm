@@ -10,11 +10,12 @@ import kotlinx.serialization.json.JsonPrimitive
  * every device with it and there's nothing else to keep.
  */
 
-/** Goes up by one with what an older Swarm can't do for a newer app. 1: plans that come first. 2: undoing changes to files. 3: pull requests. 4: files and changes beside the chat. */
-const val CODING = 4
+/** Goes up by one with what an older Swarm can't do for a newer app. 1: plans that come first. 2: undoing changes to files. 3: pull requests. 4: files and changes beside the chat. 5: a terminal there, and workspaces. */
+const val CODING = 5
 const val UNDOES = 2
 const val PULLS = 3
 const val BESIDE = 4
+const val TERMINAL = 5
 
 /** Whether what does the work here knows [what]. An older server would change things without waiting for a plan. */
 fun SwarmState.codes(what: Int): Boolean = home.let { it == null || it.coding >= what }
@@ -89,7 +90,7 @@ internal fun planTool(): Tool = Tool(
 
 /** What still works before the person has agreed to a plan: looking, and nothing else. Whatever isn't here or only reads is refused, so a new tool has to be thought about first. */
 private val WHILE_PLANNING = setOf(
-    PROPOSE_PLAN, CHECKLIST, "list_folder", "read_file", "search_files", "repository_changes", "read_pull_request", "read_github_file", "read_web_page", "open_document",
+    PROPOSE_PLAN, CHECKLIST, "list_folder", "read_file", CHECK_APP, "search_files", "repository_changes", "read_pull_request", "read_github_file", "read_web_page", "open_document",
     ASK_WEB, USE_SKILL, READ_DOC, LIST_DOCS, READ_THREAD, READ_CHANNEL, LIST_WATCHES, RECALL, OPEN, READ, LOOK, HAND_OVER, ServerTools.CODE, ServerTools.SEARCH,
 )
 
