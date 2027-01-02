@@ -1,5 +1,7 @@
 package app.swarm.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +32,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +44,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.swarm.core.waitingDrafts
+import app.swarm.core.waitingChats
+import app.swarm.core.standing
+import app.swarm.core.places
+import app.swarm.core.openQuestion
 import app.swarm.core.Conversation
 import app.swarm.core.Project
 import app.swarm.core.QuietHours
@@ -75,7 +84,7 @@ internal fun soon(at: Long, now: Long = System.currentTimeMillis()): String {
 
 /** What the AI is doing, wants, and will do, everywhere. */
 @Composable
-fun ActivityScreen(state: SwarmState, swarm: SwarmController, platform: Platform, onMenu: (() -> Unit)?, onOpen: (String) -> Unit) {
+fun ActivityScreen(state: SwarmState, swarm: SwarmController, platform: Platform, onMenu: (() -> Unit)?, tab: Int = 0, onOpen: (String) -> Unit) {
     // Times on screen go stale by themselves.
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
@@ -84,18 +93,40 @@ fun ActivityScreen(state: SwarmState, swarm: SwarmController, platform: Platform
     val watches = (state.channels + state.projects).flatMap { p -> p.watching.map { p to it } }
     val next = watches.mapNotNull { (p, w) -> w.next(now, state.settings.quietHours)?.takeIf { !w.running }?.let { Triple(p, w, it) } }.sortedBy { it.third }
     val idle = watches.filter { (_, w) -> !w.running && next.none { it.second.id == w.id } }
-    val done = state.chats.values.filter { it.isThread && state.onTeam(it) && state.threadState(it) in setOf(ThreadState.DONE, ThreadState.FAILED) }.sortedByDescending { it.updatedAt }.take(8)
+    val drafts = state.places.flatMap { p -> p.waitingDrafts().map { p to it } }
+    val done = state.chats.values.filter { it.isThread && state.onTeam(it) && state.threadState(it) in setOf(ThreadState.DONE) }.sortedByDescending { it.updatedAt }.take(8)
+    var shown by rememberSaveable { mutableStateOf(tab) }
+    val side = if (onMenu == null) 28.dp else 16.dp
     Column(Modifier.fillMaxSize()) {
         PageHead("Activity", onMenu)
+        Choices(listOf("What's on", "To-do", "Rules"), shown, Modifier.padding(start = side, bottom = 8.dp)) { shown = it }
+        if (shown > 0) return@Column Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).widthIn(max = 760.dp).padding(start = side, end = side, top = 6.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (shown == 1) TodoSection(null, state, swarm) { project, todo -> onOpen(project.id); swarm.hand(project, todo) }
+            else {
+                Text("Say something once, and it holds from then on, also for what runs by itself. These apply everywhere.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val main = state.channels.first()
+                RulesSection(main, state, swarm) { onOpen(main.id) }
+                state.places.filter { it.id != main.id && it.standing.isNotEmpty() }.forEach { place ->
+                    Text("Only in ${place.name}", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    RulesSection(place, state, swarm, adds = false) {}
+                }
+            }
+        }
         LazyColumn(Modifier.weight(1f).widthIn(max = 760.dp), contentPadding = PaddingValues(start = if (onMenu == null) 28.dp else 16.dp, end = if (onMenu == null) 28.dp else 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val asking = busy[ThreadState.NEEDS_YOU].orEmpty()
+            val asking = state.waitingChats(now)
             val going = busy[ThreadState.WORKING].orEmpty() + busy[ThreadState.QUEUED].orEmpty()
-            part("Needs you", asking) { ChatLine(it, state, "Waiting for your OK", onOpen) }
+            part("Needs you", asking) { ChatLine(it, state, state.need(it, now), onOpen) }
+            if (drafts.isNotEmpty()) item(key = "drafts") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ready for you to send", Modifier.padding(start = 2.dp, top = 12.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    drafts.forEach { (project, draft) -> key(draft.id) { DraftCard(project, draft, state, swarm, folded = drafts.size > 1) } }
+                }
+            }
             part("Working now", going) { ChatLine(it, state, if (state.threadState(it) == ThreadState.QUEUED) "Waiting its turn" else "Started ${ago(it.messages.maxOf { m -> m.createdAt }, now).lowercase()}", onOpen) }
             part("Coming up", next) { (project, watch, at) -> WatchRow(project, watch, state, swarm, soon(at, now), onOpen) { editing = project to watch } }
             part("Not running", idle) { (project, watch) -> WatchRow(project, watch, state, swarm, null, onOpen) { editing = project to watch } }
             part("Finished", done) { ChatLine(it, state, ago(it.updatedAt, now), onOpen) }
-            if (asking.isEmpty() && going.isEmpty() && watches.isEmpty() && done.isEmpty()) item {
+            if (asking.isEmpty() && drafts.isEmpty() && going.isEmpty() && watches.isEmpty() && done.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 40.dp, horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Tile(Icons.Outlined.Bolt, 64.dp)
                     Text("Nothing going on yet", style = MaterialTheme.typography.titleLarge)
@@ -107,6 +138,13 @@ fun ActivityScreen(state: SwarmState, swarm: SwarmController, platform: Platform
         }
     }
     editing?.let { (project, watch) -> WatchDialog(project, watch, false, state, swarm, platform) { editing = null } }
+}
+
+/** Why a chat waits for the person. */
+internal fun SwarmState.need(chat: Conversation, now: Long = System.currentTimeMillis()): String = chat.openQuestion()?.text ?: chat.reminder(now).takeIf { chat.reminds(now) } ?: when (threadState(chat)) {
+    ThreadState.FAILED -> "It didn't work"
+    ThreadState.STOPPED -> "It stopped before it was done"
+    else -> "Waiting for your OK"
 }
 
 private fun <T> LazyListScope.part(name: String, all: List<T>, row: @Composable (T) -> Unit) {
@@ -152,7 +190,7 @@ fun WatchRow(project: Project, watch: Watch, state: SwarmState, swarm: SwarmCont
         else Icon(if (watch.paused) Icons.Outlined.PauseCircle else Icons.Outlined.Schedule, null, Modifier.size(20.dp), tint = if (watch.paused) colors.onSurfaceVariant else colors.primary)
         Column(Modifier.weight(1f)) {
             Text(watch.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-            Text((if (locked) listOf(where) else listOfNotNull(project.name.takeIf { at != null }, watch.plan.words(), if (watch.paused) "paused" else null, watch.pick.model?.words, how, where)).joinToString(" · "), maxLines = if (locked) 4 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (locked || last?.outcome == WatchRun.Outcome.FAILED) colors.error else colors.onSurfaceVariant)
+            Text((if (locked) listOf(where) else listOfNotNull(project.name.takeIf { at != null }, watch.whenWords, if (watch.paused) "paused" else null, watch.pick.model?.words, how, where)).joinToString(" · "), maxLines = if (locked) 4 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (locked || last?.outcome == WatchRun.Outcome.FAILED) colors.error else colors.onSurfaceVariant)
         }
         if (at != null && !locked) Text(at, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         Box {

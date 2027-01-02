@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -73,14 +74,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.swarm.core.waitingDrafts
+import app.swarm.core.tips
+import app.swarm.core.threadIdeas
+import app.swarm.core.Tip
+import app.swarm.core.overview
 import app.swarm.core.ChatException
 import app.swarm.core.Conversation
 import app.swarm.core.Project
-import app.swarm.core.Stage
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
 import app.swarm.core.documents
+import app.swarm.core.Standing as Where
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -217,7 +223,7 @@ fun ProjectScreen(project: Project, state: SwarmState, swarm: SwarmController, p
                         Column(Modifier.widthIn(max = PageWidth).fillMaxWidth().padding(start = side, end = side, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             // A long line of settings is hard to follow across.
                             Column(Modifier.widthIn(max = 680.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                when (now) { 1 -> FilesTab(project, state, swarm, platform); DOCS -> DocsTab(project, swarm, platform); else -> SettingsTab(project, state, swarm, platform, onBack) }
+                                when (now) { 1 -> FilesTab(project, state, swarm, platform); DOCS -> DocsTab(project, swarm, platform); else -> SettingsTab(project, state, swarm, platform, onChat, onBack) }
                             }
                         }
                     }
@@ -249,7 +255,13 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
         }
     }
     val lead = state.coordinator(project.id)
-    val threads = state.staged(state.threads(project.id))
+    var minute by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(60_000); minute = System.currentTimeMillis() } }
+    val threads = state.overview(project.id, minute)
+    val letters = project.waitingDrafts()
+    val ideas = state.threadIdeas(project.id)
+    var watching by remember { mutableStateOf(false) }
+    if (watching) WatchList(project, state, swarm, platform) { watching = false }
     val chats = state.chats.values.filter { it.projectId == project.id && !state.onTeam(it) }.sortedByDescending { it.updatedAt }
     fun open(id: String) { swarm.open(id); onChat() }
     Row(Modifier.weight(1f).widthIn(max = PageWidth).fillMaxWidth().padding(horizontal = side), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -260,23 +272,20 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
                 val state = state.threadState(lead)
                 Panel { OpenRow(SwarmController.COORDINATOR, lead.lastWords() ?: "Ask it to get something done", { open(lead.id) }, start = { if (lead.busy) ThreadMark(state) else Icon(Icons.Outlined.Hub, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) }) }
             }
-            Stage.entries.forEach { stage ->
-                val name = stage.words
-                val some = threads[stage].orEmpty()
-                if (some.isNotEmpty()) {
-                    item(key = "stage $name") { Section(name, some.size) }
-                    item(key = "threads $name") {
-                        var all by rememberSaveable { mutableStateOf(false) }
-                        Panel {
-                            some.take(if (all) some.size else 6).forEachIndexed { i, it ->
-                                if (i > 0) Line()
-                                OpenRow(it.title, it.lastWords() ?: state.threadState(it).words, { open(it.id) }, start = { ThreadMark(state.threadState(it)) }) { Text(it.reminder() ?: ago(it.updatedAt), style = MaterialTheme.typography.bodySmall, color = quiet) }
-                            }
-                            if (!all && some.size > 6) TextButton({ all = true }, Modifier.padding(horizontal = 4.dp)) { Text("Show all ${some.size}") }
-                        }
-                    }
+            Where.entries.filter { it != Where.EARLIER }.forEach { where ->
+                threadRows(where, threads[where].orEmpty(), state, minute, ::open)
+                if (where == Where.YOU && letters.isNotEmpty()) {
+                    item(key = "drafts") { Section("Ready for you to send", letters.size) }
+                    items(letters, key = { "draft ${it.id}" }) { DraftCard(project, it, state, swarm, folded = letters.size > 1) }
                 }
             }
+            if (lead != null && ideas.isNotEmpty()) item(key = "ideas") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Section("Suggested threads"); IdeaCards(ideas, lead.id, state, swarm) } }
+            if (state.tips(project).isNotEmpty()) item(key = "tips") {
+                Tips(project, state, swarm) { tip -> when (tip) { Tip.FILES -> onTab(1); Tip.WATCH -> watching = true; else -> onTab(2) } }
+            }
+            item(key = "todo") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Section("To-do"); TodoSection(project, state, swarm) { p, todo -> swarm.hand(p, todo); onChat() } } }
+            if (ideas.isEmpty()) item(key = "suggest") { TextButton({ swarm.tell(project, "Suggest threads worth starting next in this project, as cards I can start. Don't start any yourself."); onChat() }) { Text("Suggest what to work on next") } }
+            threadRows(Where.EARLIER, threads[Where.EARLIER].orEmpty(), state, minute, ::open)
             if (chats.isNotEmpty()) {
                 item(key = "chats") { Section("Chats", chats.size) }
                 items(chats, key = { it.id }) { ChatRow(it, false, it.lastWords(), state.synced, state.projects, swarm, platform) { open(it.id) } }
@@ -291,6 +300,29 @@ private fun ColumnScope.Overview(project: Project, state: SwarmState, swarm: Swa
         if (wide) Column(Modifier.width(300.dp).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) { About(project, onTab) }
     }
     if (!wide) ask()
+}
+
+private val Where.words: String get() = when (this) {
+    Where.YOU -> "Waiting on you"
+    Where.REVIEW -> "Ready for review"
+    Where.WORKING -> "Being worked on"
+    Where.EARLIER -> "Earlier"
+}
+
+/** The threads that stand in one place. */
+private fun LazyListScope.threadRows(where: Where, some: List<Conversation>, state: SwarmState, now: Long, onOpen: (String) -> Unit) {
+    if (some.isEmpty()) return
+    item(key = "where $where") { Section(where.words, some.size) }
+    item(key = "threads $where") {
+        var all by rememberSaveable { mutableStateOf(false) }
+        Panel {
+            some.take(if (all) some.size else 6).forEachIndexed { i, it ->
+                if (i > 0) Line()
+                OpenRow(it.title, if (where == Where.YOU) state.need(it, now) else it.lastWords() ?: state.threadState(it).words, { onOpen(it.id) }, start = { ThreadMark(state.threadState(it)) }) { Text(it.reminder() ?: ago(it.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            if (!all && some.size > 6) TextButton({ all = true }, Modifier.padding(horizontal = 4.dp)) { Text("Show all ${some.size}") }
+        }
+    }
 }
 
 /** What the project knows, in short. */
@@ -396,7 +428,7 @@ internal fun SwarmController.change(id: String, how: (Project) -> Project) {
 }
 
 @Composable
-private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmController, platform: Platform, onGone: () -> Unit) {
+private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmController, platform: Platform, onChat: () -> Unit, onGone: () -> Unit) {
     var styling by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -415,6 +447,9 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     Section("Instruction files")
     Text("The ones from Settings count here too. Change one to give this project its own version, turn one off, or add files only this project needs.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     GuidesSection(project, state, swarm, platform)
+    Section("Standing rules")
+    Text("Say something once, and it holds in this project from then on. Those in Main count here too.", style = MaterialTheme.typography.bodyMedium, color = quiet)
+    RulesSection(project, state, swarm, onChat)
     Section("Repositories")
     Repositories(project, swarm)
     Section("Memory")
@@ -429,6 +464,8 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     Section("Watches")
     Text("What the coordinator does by itself at set times.", style = MaterialTheme.typography.bodyMedium, color = quiet)
     WatchDefault(project, state, swarm)
+    Section("Other projects")
+    Panel { SwitchRow("Keep this project to itself", project.apart, "Otherwise the coordinators of your projects can read each other's and send each other messages.") { on -> swarm.change(project.id) { it.copy(apart = on) } } }
     Section("Sidebar")
     GroupPicker(group, state) { group = it }
     Section("Delete")

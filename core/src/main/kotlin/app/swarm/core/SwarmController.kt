@@ -205,7 +205,7 @@ data class SwarmState(
             last.role == Role.USER -> ThreadState.STOPPED
             last.state == MessageState.FAILED -> ThreadState.FAILED
             last.state == MessageState.STOPPED -> ThreadState.STOPPED
-            last.question() != null -> ThreadState.NEEDS_YOU
+            !chat.isWatch && last.question() != null -> ThreadState.NEEDS_YOU
             else -> ThreadState.DONE
         }
     }
@@ -1487,6 +1487,9 @@ class SwarmController(
         mutable.update { it.copy(settings = it.settings.copy(foldedGroups = it.settings.foldedGroups + tip.hiddenAs(projectId))) }
         saveSettings()
     }
+
+    /** The web address that starts a watch with this key. Only the person's server has any, so null without one. */
+    fun callAddress(key: String): String? = if (state.value.home == null) null else account.server()?.let { "$it/_honeycomb/swarm/hook/$key" }
 
     /** Something called a watch's web address. Returns how that went: null if there's no such address, or false if it's had too many. */
     fun called(key: String, text: String): Boolean? {

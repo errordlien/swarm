@@ -54,6 +54,9 @@ import app.swarm.core.Settings
 import app.swarm.core.Step
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.Draft
+import app.swarm.core.StandingRule
+import app.swarm.core.Todo
 import app.swarm.core.ToolCall
 import app.swarm.core.ToolRules
 import app.swarm.core.ToolServer
@@ -488,6 +491,46 @@ class ScreensTest {
             state.project(project.id)?.let { ProjectScreen(it, state, swarm, DesktopPlatform(), mutableMapOf(), 0, {}, {}) {} }
         }
         draw("meet-coordinator", 400, 860, dark = true, open = null, before = { it.deleteProject(project.id); it.saveProject(Project(id = "new", name = "Shed")); it.openCoordinator("new") })
+    }
+
+    @Test fun `draws what the AI puts in front of the person`() {
+        val provider = Provider("p", "Home PC", "http://localhost:11434/v1")
+        val model = ModelRef("p", "qwen3:30b")
+        val now = System.currentTimeMillis()
+        val day = java.time.LocalDate.now()
+        fun todo(id: String, text: String, state: Todo.State, due: String = "", notes: String = "") = Todo(id, text, notes, state, due, madeAt = now, at = now)
+        val mail = ToolServer("mail", "Gmail", "https://example.com/mcp", tools = listOf(ServerTool("search_threads", "Search mail", reads = true), ServerTool("reply", "Reply to a mail")))
+        val letter = Draft("0123456789ab", "mail", "reply", """{"to":"sam@example.com","body":"Hi Sam,\n\nFriday at 10 works. I'll bring the keys.\n\nThanks"}""", "Reply to Sam about Friday", "Sam asked on Tuesday and is waiting.", madeAt = now, at = now)
+        val rule = StandingRule("ba9876543210", "Archive newsletters without asking", mapOf("mail/archive" to "Archive a mail"), most = 20, at = now)
+        val shed = Project(
+            "shed", "Garden shed", "Keep it under 3,000 dollars.", icon = "🛠️", color = "green",
+            todos = listOf(todo("t1", "Order the slab", Todo.State.OPEN, "${day.minusDays(1)}", "Ask for delivery to the back"), todo("t2", "Ring the council about the setback", Todo.State.OPEN, "$day"), todo("t3", "Paint it", Todo.State.LATER), todo("t4", "Check the fence line first", Todo.State.SUGGESTED)),
+            drafts = listOf(letter), rules = listOf(rule),
+        )
+        fun chat(id: String, title: String, reply: Message, seen: Long = 0) = Conversation(id, title, now, now, listOf(Message("a$id", null, Role.USER, "Go", createdAt = now - 9), reply.copy(id = "b$id", parentId = "a$id", createdAt = now - 5)), "b$id", model, projectId = shed.id, seenAt = seen)
+        val asks = Step("", "", listOf(ToolCall("1", "ask_person", "A question for you", """{"question":"Which roof do you want?","choices":"Colorbond, like the house\nPolycarbonate, lets light in\nWhatever's cheapest"}""", CallState.DONE, result = "x")))
+        val store = ChatStore(folder.root)
+        store.saveSettings(Settings(listOf(provider), model, models = mapOf(provider.id to listOf(model.model)), servers = listOf(mail), projects = listOf(MAIN_CHANNEL, shed)))
+        store.saveChat(chat("thread-aaaaaaaaaaaa", "Pick a roof", Message("", null, Role.ASSISTANT, "Which roof do you want?", steps = listOf(asks), model = model, createdAt = 0)))
+        store.saveChat(chat("thread-bbbbbbbbbbbb", "Compare three kits", Message("", null, Role.ASSISTANT, "The Stratco one wins on price and warranty.", model = model, createdAt = 0)))
+        val said = listOf(
+            ToolCall("1", "suggest_threads", "Suggest threads", """{"threads":"Get three quotes for the slab | Ask concreters in Brisbane for a 3 by 4 metre slab\nCheck the council rules | Setbacks and height for a shed without approval"}""", CallState.DONE, result = "2 on screen, as idea-0123456789ab."),
+            ToolCall("2", "propose_rule", "A standing rule for you to turn on", """{"rule":"Reply to Sam about the shed without asking","tools":"reply","only_if":"to=sam@example.com","most_a_day":"3"}""", CallState.DONE, result = "The card is on screen, as rule-aaaaaaaaaaaa.\n- Reply to a mail <mail/reply>"),
+            ToolCall("3", "draft_for_person", "Draft for you to send", "{}", CallState.DONE, result = "As draft-0123456789ab <mail/reply>."),
+        )
+        store.saveChat(Conversation(shed.coordinatorId, "Coordinator", now, now, listOf(Message("a", null, Role.USER, "What's next?", createdAt = now - 20), Message("b", "a", Role.ASSISTANT, "Here's what I'd do.", steps = listOf(Step("", "", said)), model = model, createdAt = now - 10)), "b", model, projectId = shed.id))
+        draw("desk-cards-wide", 1180, 1300, dark = false, open = shed.coordinatorId)
+        draw("desk-cards-phone", 400, 1300, dark = true, open = shed.coordinatorId)
+        draw("desk-question-phone", 400, 860, dark = false, open = "thread-aaaaaaaaaaaa")
+        val swarm = SwarmController(ChatStore(folder.root), noKeys, CoroutineScope(Dispatchers.Default), runsWatches = true)
+        val state = runBlocking { swarm.state.first { it.loaded } }
+        draw("desk-overview-phone", 400, 1900, dark = true, open = null) { ProjectScreen(shed, state, swarm, DesktopPlatform(), mutableMapOf(), 0, {}, {}) {} }
+        draw("desk-overview-wide", 1100, 1600, dark = false, open = null) { ProjectScreen(shed, state, swarm, DesktopPlatform(), mutableMapOf(), 0, {}, {}) {} }
+        draw("desk-todo-phone", 400, 860, dark = false, open = null) { ActivityScreen(state, swarm, DesktopPlatform(), {}, 1) {} }
+        draw("desk-rules-wide", 900, 700, dark = true, open = null) { ActivityScreen(state, swarm, DesktopPlatform(), null, 2) {} }
+        draw("desk-activity-wide", 900, 900, dark = true, open = null) { ActivityScreen(state, swarm, DesktopPlatform(), null) {} }
+        val issue = Watch("w", "New issues", "Say what it's about.", app.swarm.core.WatchExtra.NEVER, "Australia/Brisbane", "", extra = app.swarm.core.WatchExtra(trigger = app.swarm.core.Trigger(app.swarm.core.Trigger.Kind.ISSUE, "errordlien/swarm"), sites = listOf("github.com")))
+        draw("desk-watch-phone", 400, 1100, dark = false, open = null) { Box(Modifier.fillMaxSize()) { WatchDialog(shed, issue, true, state, swarm, DesktopPlatform()) {} } }
     }
 
     @Test fun `draws a project's documents`() {

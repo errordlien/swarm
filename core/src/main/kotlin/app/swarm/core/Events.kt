@@ -25,6 +25,9 @@ data class Trigger(
     companion object {
         fun newKey(): String = ByteArray(24).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
 
+        /** One the person set up: [repo] as they typed it, or [key] for a web address. Null if that's no repository. */
+        fun made(kind: Kind, repo: String, key: String): Trigger? = if (kind == Kind.WEB) Trigger(kind, key = key) else repositoryIn(repo)?.let { Trigger(kind, it) }
+
         /** "web", or like "issue owner/name". Null if it's neither. */
         internal fun of(text: String): Trigger? {
             val words = text.trim().split(Regex("\\s+"), 2)

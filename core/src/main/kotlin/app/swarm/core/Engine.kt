@@ -404,6 +404,14 @@ internal class Engine(
                 return sent <= room
             }
             if (sent <= room) return Packed(messages, offered)
+            // Cards and the to-do list are the first to go, before any of the chat does, where there isn't much room.
+            if (window <= LITTLE_ROOM && offered.any { it.name in DESK_TOOLS }) {
+                offered = offered.filter { it.name !in DESK_TOOLS }
+                toolSize = tokensIn(offered.map { it.forModel() })
+                messages = build(work.history)
+                sent = size(messages)
+                if (sent <= room) return Packed(messages, offered)
+            }
 
             val bare = tokensIn(build(emptyList(), done = emptyList()))
             if (steps.isEmpty() && offered.isNotEmpty() && bare + toolSize > room / 5 * 4) {
@@ -1055,6 +1063,8 @@ internal class Engine(
     private fun entry(role: String, text: String) = buildJsonObject { put("role", role); put("content", text) }
 
     companion object {
+        /** Up to this many tokens at once, every tool counts. */
+        private const val LITTLE_ROOM = 16_384
         private const val NO_TOOLS = "This model can't use tools, so it answered without them."
         private const val NO_TEAM = "This model can't use tools, so it can't start threads or follow them. Pick another one for the coordinator."
         /** OpenAI's limit, and more than most models cope with. */

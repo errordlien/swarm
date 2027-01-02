@@ -113,3 +113,21 @@ fun readyMade(kind: WatchExtra.Kind, zone: String, today: java.time.LocalDate, s
 
 /** Connected services that a watch could be let read from: those with tools that only look. */
 fun SwarmState.readable(): List<ToolServer> = settings.servers.filter { s -> s.on && (s.tools.isEmpty() || s.offered.any { it.reads }) }
+
+/** Every place with lists of its own: the channels, Main first, and the projects. */
+val SwarmState.places: List<Project> get() = channels + projects
+
+/** The draft with this id, and whose it is. */
+fun SwarmState.draft(id: String): Pair<Project, Draft>? = places.firstNotNullOfOrNull { p -> p.drafts.firstOrNull { it.id == id }?.let { p to it } }
+
+/** Where a rule that was proposed has got to: on or off somewhere, taken out (which leaves it [StandingRule.gone]), or null if it was never turned on. */
+fun SwarmState.rule(id: String): Pair<Project, StandingRule>? = places.firstNotNullOfOrNull { p -> p.rules.firstOrNull { it.id == id }?.let { p to it } }
+
+/** What the person said to the question in [message], if they did. */
+fun Conversation.answerTo(message: Message): String? = path().dropWhile { it.id != message.id }.drop(1).firstOrNull { it.role == Role.USER && !it.fromTeam && !it.fromWatch }?.text
+
+/** Chats that wait for the person: a tool to allow, a question, something that went wrong, or a time they set. */
+fun SwarmState.waitingChats(now: Long = System.currentTimeMillis()): List<Conversation> = chats.values.filter { chat ->
+    if (chat.isThread && onTeam(chat)) standing(chat, now) == Standing.YOU
+    else threadState(chat).let { it == ThreadState.NEEDS_YOU } || (chat.isCoordinator && onTeam(chat) && !chat.busy && chat.openQuestion() != null)
+}.sortedByDescending { it.updatedAt }

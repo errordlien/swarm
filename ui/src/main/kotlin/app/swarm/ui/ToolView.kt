@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.QuestionAnswer
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -118,7 +120,9 @@ private fun iconOf(tool: String): ImageVector = when {
     tool == "edit_file" || tool == "edit_github_file" || tool == "write_file" || tool == "save_to_folder" -> Icons.Outlined.EditNote
     tool.startsWith("search") || tool.endsWith("search") -> Icons.Outlined.Search
     tool == "make_image" || tool == "edit_image" -> Icons.Outlined.Image
-    tool.endsWith("_thread") -> Icons.Outlined.Hub
+    tool.endsWith("_todo") || tool == "list_todos" -> Icons.Outlined.Checklist
+    tool == "ask_person" -> Icons.Outlined.QuestionAnswer
+    tool.endsWith("_thread") || tool == "suggest_threads" || tool == "read_project" || tool == "message_project" -> Icons.Outlined.Hub
     tool.endsWith("_channel") -> Icons.Outlined.Forum
     tool in setOf("remember", "forget", "recall") -> Icons.Outlined.Bookmark
     tool.startsWith("list_f") -> Icons.Outlined.FolderOpen

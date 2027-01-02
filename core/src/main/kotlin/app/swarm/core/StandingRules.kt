@@ -88,3 +88,11 @@ class Leave internal constructor(
 internal fun List<StandingRule>.forModel(): String? = filter { it.on && !it.gone }.ifEmpty { null }?.let { rules ->
     "The person's standing rules. Go by them without asking again. Tools they cover go ahead by themselves, and anything else still asks:\n" + rules.joinToString("\n") { "- ${it.text.trim()}" }
 }
+
+/** What a rule lets through, as Swarm itself keeps to it. The rest of its words are for the AI to go by. */
+fun StandingRule.limits(): String {
+    if (tools.isEmpty()) return "The AI goes by it, and still asks wherever it does now."
+    val what = tools.values.distinct().joinToString()
+    val when_ = if (only.isEmpty()) "" else ", only with " + only.entries.joinToString(" and ") { (name, value) -> "${name.replace('_', ' ')} \"$value\"" }
+    return "Watches may do this without asking: $what$when_. At most $most ${if (most == 1) "time" else "times"} a day."
+}
