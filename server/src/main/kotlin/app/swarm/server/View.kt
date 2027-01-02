@@ -10,12 +10,14 @@ import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
 import app.swarm.core.Note
+import app.swarm.core.coordinatorModel
 import app.swarm.core.watchDefault
 import app.swarm.core.usable
 import app.swarm.core.here
 import app.swarm.core.Project
 import app.swarm.core.ModelPick
 import app.swarm.core.Role
+import app.swarm.core.Seat
 import app.swarm.core.ServerAccess
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -44,7 +46,7 @@ import kotlinx.serialization.json.putJsonObject
 import java.time.LocalDate
 
 internal fun JsonObjectBuilder.putAll(name: String, all: Iterable<JsonElement>) { put(name, JsonArray(all.toList())) }
-private fun texts(all: Iterable<String>) = JsonArray(all.map(::JsonPrimitive))
+internal fun texts(all: Iterable<String>) = JsonArray(all.map(::JsonPrimitive))
 
 private val presets: JsonObject = buildJsonObject {
     putAll("providers", providerPresets.map { p -> buildJsonObject { put("name", p.name); put("url", p.baseUrl); put("hint", p.hint) } })
@@ -84,15 +86,23 @@ internal fun lockedView(r: Resident, config: Config): JsonObject = buildJsonObje
     putOpeners(r)
 }
 
-/** Everything the page shows. Keys never leave the server. */
-internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = null): JsonObject = buildJsonObject {
+/** What a tab shows: everything there is, with the chats as they look from there. Keys never leave the server. */
+internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean?, live: Live, now: Long): JsonObject {
+    val state = Seat().view(a.swarm.state.value)
+    val main = a.person.value.chatId
+    // Chats change many times a second while they're written, and the rest hardly ever.
+    val rest = live.rest(listOf(r.openers, r.keptHere, r.alone, tpm, a.person.value, a.questions.value, a.problems.value, state.copy(chats = emptyMap()))) { JsonObject(view(r, a, config, tpm, state) - "chat") }
+    return JsonObject(rest + buildJsonObject { chats(live.seat.view(state), main, live.drawn, now) })
+}
+
+/** All but the chats, other than the newest part of the one that's also in Matrix. */
+internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = null, s: SwarmState = Seat().view(a.swarm.state.value)): JsonObject = buildJsonObject {
     // Whether it can open by itself after a restart at all, and after the machine was off.
     put("canBeAlone", tpm != null)
     put("tpm", tpm == true)
     put("alone", r.alone)
     put("keptHere", r.keptHere)
     putOpeners(r)
-    val s = a.swarm.state.value
     val p = a.person.value
     put("user", p.userId)
     put("bot", config.botId)
@@ -111,7 +121,7 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
     }
     putAll("questions", a.questions.value.map { q ->
         buildJsonObject {
-            put("key", q.key); put("title", visible(q.what.title)); put("task", q.task); put("once", q.what.once)
+            put("key", q.key); put("message", q.message.id); put("title", visible(q.what.title)); put("task", q.task); put("once", q.what.once)
             putAll("arguments", q.arguments.map { texts(listOf(it.first, it.second)) })
         }
     })
@@ -125,20 +135,7 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
         }
     })
     fun ref(r: ModelRef, from: String) = buildJsonObject { put("provider", r.providerId); put("model", r.model); put("device", r.device); put("effort", r.effort); put("from", from) }
-    /** The same way as in the list of models, so the page finds it there. */
-    fun ModelPick?.shown(): JsonObject? = s.here(this)?.let { ref(s.usable(it) ?: it, "") }
-    // What they do and when is changed in the Swarm app, where their channels are. Here they can be seen and stopped, and given another model.
-    val mine = s.settings.projects.filter { !it.deleted }.flatMap { c -> c.watching.filter { a.swarm.runsHere(it) }.map { c to it } }
-    putAll("watches", mine.map { (c, w) ->
-        buildJsonObject {
-            put("id", w.id); put("title", w.title); put("channel", visible(c.name)); w.pick.shown()?.let { put("model", it) }; s.watchDefault(c)?.let { put("usual", it.model) }; put("when", w.plan.words()); put("paused", w.paused); put("running", w.running)
-            w.next(System.currentTimeMillis(), s.settings.quietHours)?.takeIf { !w.running }?.let { put("next", moment(it, a.zone)) }
-            w.last?.takeIf { it.outcome == WatchRun.Outcome.FAILED }?.let { put("problem", it.text) }
-        }
-    })
-    putAll("watchModels", mine.map { it.first }.distinctBy { it.id }.map { c ->
-        buildJsonObject { put("id", c.id); put("name", visible(c.name)); c.picks[Project.WATCHES].shown()?.let { put("model", it) }; (s.coordinator(c.id)?.model ?: s.settings.model)?.let { put("usual", it.model) } }
-    })
+    watches(s, a.swarm, System.currentTimeMillis())
     put("limit", p.limit)
     put("spent", a.spentToday())
 
@@ -160,6 +157,7 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
     s.vaultName?.let { name -> putJsonObject("vault") { put("name", name); put("count", set.vault); put("busy", s.vaultBusy); put("note", s.vaultNote) } }
     put("instructions", set.instructions)
     put("webPages", set.webPages)
+    settings(s, a.swarm)
     put("routine", set.routine)
     put("memory", set.memory)
     put("learn", set.learn)
@@ -169,7 +167,7 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
     // So that the page knows when to ask for them again.
     put("memoriesAre", sha256(memoriesView(s).toString()).take(16))
     putAll("grants", (p.allowed + set.watchGrants).map { g ->
-        val where = when { isWatchChat(g[0]) -> "Watch: ${mine.firstOrNull { it.second.chatId == g[0] }?.let { visible(it.second.title) } ?: "a deleted one"}"; g[0] == Assistant.MAIN -> "In our chat"; g[0].startsWith(Assistant.TASK) -> p.tasks.firstOrNull { it.id == g[0].removePrefix(Assistant.TASK) }?.let { "Task: ${it.title}" } ?: "A deleted task"; else -> "A chat in the Swarm app" }
+        val where = when { isWatchChat(g[0]) -> "Watch: ${set.projects.firstNotNullOfOrNull { c -> c.watching.firstOrNull { it.chatId == g[0] } }?.let { visible(it.title) } ?: "a deleted one"}"; g[0] == Assistant.MAIN -> "In our chat"; g[0].startsWith(Assistant.TASK) -> p.tasks.firstOrNull { it.id == g[0].removePrefix(Assistant.TASK) }?.let { "Task: ${it.title}" } ?: "A deleted task"; else -> "A chat in the Swarm app" }
         // For a web page that's the site. For a tool server it repeats the name.
         buildJsonObject { put("grant", texts(g)); put("where", where); put("title", visible(g[3])); put("what", g[4].takeIf { it.startsWith("http") }) }
     })
@@ -186,7 +184,7 @@ internal fun view(r: Resident, a: Assistant, config: Config, tpm: Boolean? = nul
             }
         }
     }
-    putAll("devices", set.devices.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)); put("chats", d.chats); put("reached", s.reached[d.id]); put("listed", set.known.any { it.id == d.id }) } })
+    putAll("devices", set.devices.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)); put("chats", d.chats); put("models", d.offers.sumOf { it.models.size }); put("reached", s.reached[d.id]); put("listed", set.known.any { it.id == d.id }) } })
     putAll("hidden", set.known.filter { it.id in set.hidden }.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)) } })
     put("autoLink", set.linksItself)
     s.code?.let { code -> put("code", code); put("qr", texts(qrCode(code).map { row -> row.joinToString("") { if (it) "1" else "0" } })) }
@@ -206,7 +204,7 @@ internal fun memoriesView(s: SwarmState): JsonObject = buildJsonObject {
     putAll("all", s.notes.map { n ->
         buildJsonObject {
             put("id", n.id); put("text", n.text); put("at", n.changedAt); put("core", n.core)
-            if (n.from != null) { put("later", true); s.chats[n.from]?.let { put("chat", visible(it.title)) } }
+            if (n.from != null) { put("later", true); s.chats[n.from]?.let { put("chat", visible(it.title)); put("chatId", it.id) } }
         }
     })
 }

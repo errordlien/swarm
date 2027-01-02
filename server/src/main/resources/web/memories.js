@@ -10,8 +10,7 @@ function memoryCard() {
   const limits = [25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000]
   return h('.card', {}, h('h3', {}, 'Memory'),
     h('p.quiet', {}, 'What Swarm remembers about you goes to every model you chat with, cloud ones included. Models that can use tools add to it as you talk.'),
-    h('button.open', { onclick: () => show('settings/memories') }, h('span.grow', {}, h('b', {}, 'Manage memories'),
-      h('span.quiet', {}, state.memories ? `${memories(state.memories)}. Search, change or delete them.` : 'Nothing remembered yet. Add something, or import it from another AI.')), h('span', { 'aria-hidden': 'true' }, '›')),
+    openRow(tile('psychology', 34), 'Manage memories', state.memories ? `${memories(state.memories)}. Search, change or delete them.` : 'Nothing remembered yet. Add something, or import it from another AI.', () => go('settings/memories')),
     toggle('Use memory here', state.memory, memory => send('settings', { memory })),
     state.memory && [
       toggle('Pick up what was missed', state.learn, learn => send('settings', { learn })),
@@ -73,7 +72,7 @@ function memoriesPage() {
       body: [text, h('label.switch', {}, h('input', { type: 'checkbox', name: 'core', checked: !!note?.core }), 'Use in every chat'),
         h('p.quiet', {}, 'Otherwise, once you have a lot of memories, it only goes with chats it has something to do with.'),
         note && h('p.quiet', {}, `Last changed ${dayOf(note.at)}${note.chat ? ` · Picked up from "${note.chat}"` : ''}`),
-        note && h('.row', {}, h('button.danger', { type: 'button', onclick: () => { dialog.close(); remove([note.id]) } }, 'Delete this memory'))],
+        note && h('.row', {}, note.chatId && h('button', { type: 'button', onclick: () => { dialog.close(); goChat(note.chatId) } }, 'Open that chat'), h('button.danger', { type: 'button', onclick: () => { dialog.close(); remove([note.id]) } }, 'Delete this memory'))],
       async work(f) { await send('memory', { id: note?.id, text: f.get('text'), core: f.get('core') === 'on' }) },
     })
   }
@@ -136,7 +135,7 @@ function memoriesPage() {
     if (!problem) load()
   }
   const on = {}
-  return [[h('.row', {}, h('button.text', { onclick: () => show('settings'), 'aria-label': 'Back to Settings' }, '‹ Settings'), h('h2.grow.flat', {}, 'Memories')), search, tools, kinds, rows], () => {
+  return [[pageHead('Memories', 'settings/personal'), search, tools, kinds, rows], () => {
     if (on.memory !== state.memory) { on.memory = state.memory; list() }
     load()
   }]
@@ -194,5 +193,3 @@ function importMemories(now) {
   first()
 }
 
-/** Whether it's on the clipboard now. Without https the browser doesn't let a page do this. */
-const copyText = text => navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false)

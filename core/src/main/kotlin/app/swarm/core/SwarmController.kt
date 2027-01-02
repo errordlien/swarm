@@ -388,6 +388,36 @@ class SwarmController(
         }
     }
 
+    // Several screens
+
+    private val seating = Any()
+
+    /**
+     * Does what someone at [seat] asks for, as if theirs was the only screen.
+     * Nothing stays open here afterwards. Only for what's over when it returns:
+     * anything it starts has to know by itself which chat it's for.
+     */
+    fun <T> from(seat: Seat, act: SwarmController.() -> T): Seated<T> = synchronized(seating) {
+        val before = state.value.alert
+        mutable.update { seat.view(it).copy(alert = null) }
+        try {
+            val value = act()
+            val after = state.value
+            Seated(value, Seat.of(after), after.alert)
+        } finally {
+            mutable.update { Seat().view(it).copy(alert = before) }
+        }
+    }
+
+    /** Someone at a [Seat] has read what's in a channel, or with a project's coordinator, up to now. */
+    fun read(projectId: String) {
+        val s = state.value
+        val project = s.project(projectId)?.takeIf { s.unread(it) > 0 } ?: return
+        val newest = s.coordinator(projectId)?.messages?.maxOfOrNull { it.createdAt } ?: 0
+        mutable.update { it.copy(settings = it.settings.copy(seen = it.settings.seen + (project.id to maxOf(now(), newest)))) }
+        saveSettings()
+    }
+
     // Chats
 
     fun open(id: String?, messageId: String? = null) {
@@ -609,12 +639,12 @@ class SwarmController(
         links.changed()
     }
 
-    /** Which model answers. Where it runs is [runOn]'s to say, so in a chat that's tied to a device this only takes one that's there. */
-    fun pickModel(ref: ModelRef) {
+    /** Which model answers. Where it runs is [runOn]'s to say, so in a chat that's tied to a device this only takes one that's there. Unless it's [usual] from now on, it's only for this chat. */
+    fun pickModel(ref: ModelRef, usual: Boolean = true) {
         val s = state.value
         val model = if (s.tied == null) ref else s.usable(ref, s.tied) ?: run { alert(s.obstacle(ref, s.tied)!!); return }
         val id = s.target?.id
-        mutable.update { it.copy(draftModel = if (id == null) model else it.draftModel, settings = it.settings.copy(model = model)) }
+        mutable.update { it.copy(draftModel = if (id == null) model else it.draftModel, settings = if (usual || it.settings.model == null) it.settings.copy(model = model) else it.settings) }
         if (id != null) change(id) { it.copy(model = model, follows = false, followsAt = if (it.follows) maxOf(now(), it.followsAt + 1) else it.followsAt) }
         saveSettings()
         // Where the project says what its coordinator runs on, this is the same choice made elsewhere.
@@ -749,22 +779,22 @@ class SwarmController(
         }
     }
 
-    /** Sends a changed copy of [message] as a new version. The old one stays, one tap away. */
-    fun edit(message: Message, text: String): Boolean {
+    /** Sends a changed copy of [message] as a new version. The old one stays, one tap away. [turn] is for a chat that's answered in its own way. */
+    fun edit(message: Message, text: String, turn: Turn? = null): Boolean {
         val s = state.value
         val chat = s.open ?: return false
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         if (text.isBlank() && message.attachments.isEmpty()) return false
-        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, skill = message.skill, createdAt = now())), model)
+        return ask(chat, listOf(Message(if (message.refines) refiningId() else newId(), parentId = message.parentId, role = Role.USER, text = text.trim(), attachments = message.attachments, research = message.research, review = message.review, skill = message.skill, createdAt = now())), model, turn)
     }
 
     /** Asks for another version of a reply, from whichever model is picked now. */
-    fun retry(reply: Message): Boolean {
+    fun retry(reply: Message, turn: Turn? = null): Boolean {
         val s = state.value
         val chat = s.open ?: return false
         val model = s.model ?: return alert(s.obstacle ?: "Pick a model first.")
         val asked = chat.messages.firstOrNull { it.id == reply.parentId }
-        return ask(chat.copy(leafId = reply.parentId), emptyList(), model, reports = asked?.fromTeam == true)
+        return ask(chat.copy(leafId = reply.parentId), emptyList(), model, turn, reports = asked?.fromTeam == true)
     }
 
     fun stop() {
@@ -1076,6 +1106,15 @@ class SwarmController(
         val message = Message(parentId = chat.leafId, role = Role.USER, text = turn.text.trim(), attachments = turn.attachments, createdAt = now())
         if (!ask(chat, listOf(message), model, turn)) throw ChatException("I'm still busy with the last thing in this chat.")
         return state.value.chats.getValue(turn.chatId).leafId!!
+    }
+
+    /** A chat with nothing in it yet, for who wants to open it before anything is said. */
+    fun blank(chatId: String, title: String) {
+        val at = now()
+        mutable.update { s -> if (chatId in s.chats) s else s.copy(chats = s.chats + (chatId to Conversation(id = chatId, title = title, createdAt = at, updatedAt = at, model = s.settings.model))) }
+        unsaved += chatId
+        scope.launch { save(chatId) }
+        links.changed()
     }
 
     /** Puts something in a chat that didn't come from asking there: what it was about, and what came of it. */
@@ -3697,7 +3736,8 @@ class SwarmController(
         }
 
         /** Going by the bytes, not the name. These four are what vision models accept. */
-        internal fun imageType(b: ByteArray): String? {
+        /** What kind of picture this really is, or null. */
+        fun imageType(b: ByteArray): String? {
             fun at(i: Int, s: String) = b.size >= i + s.length && s.indices.all { b[i + it] == s[it].code.toByte() }
             return when {
                 b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte() -> "image/jpeg"

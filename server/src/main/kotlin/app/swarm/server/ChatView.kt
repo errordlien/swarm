@@ -1,0 +1,286 @@
+package app.swarm.server
+
+import app.swarm.core.Artifact
+import app.swarm.core.ArtifactKind
+import app.swarm.core.Attachment
+import app.swarm.core.Block
+import app.swarm.core.CallState
+import app.swarm.core.Conversation
+import app.swarm.core.DiffRow
+import app.swarm.core.MAIN_CHANNEL
+import app.swarm.core.Message
+import app.swarm.core.ModelRef
+import app.swarm.core.Project
+import app.swarm.core.Role
+import app.swarm.core.Step
+import app.swarm.core.SwarmState
+import app.swarm.core.ToolCall
+import app.swarm.core.artifactKind
+import app.swarm.core.artifactName
+import app.swarm.core.away
+import app.swarm.core.channel
+import app.swarm.core.channelsRead
+import app.swarm.core.choice
+import app.swarm.core.coordinatorModel
+import app.swarm.core.emojiIn
+import app.swarm.core.fileChange
+import app.swarm.core.fileName
+import app.swarm.core.fromMain
+import app.swarm.core.fromTeam
+import app.swarm.core.fromWatch
+import app.swarm.core.ignoresEffort
+import app.swarm.core.inks
+import app.swarm.core.isChannel
+import app.swarm.core.isCoordinator
+import app.swarm.core.isThread
+import app.swarm.core.isWatch
+import app.swarm.core.modelGroups
+import app.swarm.core.nameOf
+import app.swarm.core.obstacle
+import app.swarm.core.parseMarkdown
+import app.swarm.core.parsePatch
+import app.swarm.core.placeFor
+import app.swarm.core.refines
+import app.swarm.core.stage
+import app.swarm.core.thread
+import app.swarm.core.toolArguments
+import app.swarm.core.visible
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.util.IdentityHashMap
+
+/*
+ * Chats as a browser tab shows them. The page only ever gets text, and HTML
+ * that [blocks] made, which escapes everything.
+ */
+
+/** What was made from each message and chat last time, so only new ones take any work. */
+internal class Drawn {
+    private var had = IdentityHashMap<Any, JsonElement>()
+    private var has = IdentityHashMap<Any, JsonElement>()
+    private var chats = HashMap<String, Triple<Conversation, Any, JsonElement>>()
+
+    /** Forgets what wasn't asked for since the last time. */
+    fun next() { had = has; has = IdentityHashMap() }
+
+    fun of(what: Any, draw: () -> JsonElement): JsonElement = has[what] ?: (had[what] ?: draw()).also { has[what] = it }
+
+    /** [with] is what else it depends on. */
+    fun chat(chat: Conversation, with: Any, draw: () -> JsonElement): JsonElement {
+        chats[chat.id]?.let { (before, than, drawn) -> if (before === chat && than === with) return drawn }
+        return draw().also { chats[chat.id] = Triple(chat, with, it) }
+    }
+
+    fun keep(ids: Set<String>) { chats.keys.retainAll(ids) }
+}
+
+internal fun fileView(file: Attachment) = buildJsonObject { put("id", file.id); put("name", visible(file.name)); put("mime", file.mime); put("size", file.size); put("kind", file.kind.name) }
+
+internal fun refView(ref: ModelRef) = buildJsonObject { put("provider", ref.providerId); put("model", ref.model); put("device", ref.device); put("effort", ref.effort) }
+
+private fun rows(all: List<DiffRow>) = JsonArray(all.map { r -> buildJsonObject { if (r.skipped > 0) put("skipped", r.skipped) else { r.left?.let { put("l", it) }; r.old?.let { put("old", it) }; r.right?.let { put("r", it) }; r.new?.let { put("new", it) } } } })
+
+/** Code with where each colour starts and ends. */
+internal fun codeView(code: String, language: String): JsonArray = JsonArray(inks(code, language).flatMap { listOf(JsonPrimitive(it.start), JsonPrimitive(it.end), JsonPrimitive(it.ink.name.lowercase())) })
+
+/** What a model wrote, block by block: HTML, or an object for code. */
+internal fun markdownView(text: String): JsonArray {
+    if (text.isBlank()) return JsonArray(emptyList())
+    val out = mutableListOf<JsonElement>()
+    val rest = mutableListOf<Block>()
+    fun settle() { if (rest.isNotEmpty()) out += JsonPrimitive(blocks(rest)); rest.clear() }
+    // Lists are one piece, and other things one each, so that little is sent again while it's written.
+    var code = 0
+    parseMarkdown(text).forEach { block ->
+        if (block is Block.Code) {
+            settle()
+            out += codeBlock(block, code++)
+        } else {
+            if (rest.isNotEmpty() && !(block is Block.Item && rest.last() is Block.Item)) settle()
+            rest += block
+        }
+    }
+    settle()
+    return JsonArray(out)
+}
+
+private fun codeBlock(block: Block.Code, at: Int) = buildJsonObject {
+    put("at", at)
+    put("language", block.language)
+    val kind = block.artifactKind()
+    val patch = if (block.language.lowercase() in setOf("diff", "patch")) parsePatch(block.code) else emptyList()
+    if (kind != null) {
+        // It's opened beside the chat, and only then sent.
+        put("made", block.artifactName()); put("kind", kind.name); put("label", kind.label); put("lines", block.code.count { it == '\n' } + 1)
+    } else {
+        put("code", block.code)
+        if (patch.isNotEmpty()) putAll("files", patch.map { f -> buildJsonObject { put("name", f.name); put("rows", rows(f.rows)) } })
+        else put("inks", codeView(block.code, block.language))
+    }
+}
+
+/** All there is to know about one use of a tool. Results can be long, so it's only sent when it's opened, or has to be agreed to. */
+internal fun callDetails(call: ToolCall): JsonObject = buildJsonObject {
+    val change = fileChange(call)
+    putAll("arguments", toolArguments(call.arguments).filter { (name, _) -> (change == null || name !in CHANGED) && !(call.about != null && name == "Ref") }.map { (name, value) -> JsonArray(listOf(JsonPrimitive(name), JsonPrimitive(value))) })
+    change?.let { put("change", rows(it)) }
+    call.about?.let { put("about", visible(it)) }
+    call.result?.let { put("result", visible(it)) }
+}
+
+/** The arguments a comparison shows instead. */
+private val CHANGED = setOf("Content", "Old text", "New text")
+
+private fun callView(call: ToolCall) = buildJsonObject {
+    put("name", call.name); put("title", visible(call.title)); put("state", call.state.name)
+    toolArguments(call.arguments).firstOrNull()?.second?.replace(Regex("\\s+"), " ")?.take(200)?.let { put("hint", it) }
+    call.why?.let { put("why", visible(it)) }
+    if (call.asking) { put("asking", true); put("once", call.once); call.always?.let { put("always", visible(it)) }; put("details", callDetails(call)) }
+    call.browser?.let { put("browser", it) }
+    if (call.files.isNotEmpty()) putAll("files", call.files.map(::fileView))
+    call.thread()?.let { put("thread", it) }
+    call.channel()?.let { c -> putJsonObject("channel") { put("id", c.id); put("name", visible(c.name)); put("purpose", visible(c.purpose)); put("icon", c.icon); put("notes", visible(c.notes)); put("why", visible(c.why)) } }
+}
+
+private fun stepView(step: Step) = buildJsonObject {
+    if (step.reasoning.isNotBlank()) put("reasoning", visible(step.reasoning.trim()))
+    if (step.text.isNotBlank()) put("text", markdownView(step.text))
+    putAll("calls", step.calls.map(::callView))
+}
+
+private fun messageView(m: Message, drawn: Drawn) = buildJsonObject {
+    val from = when {
+        m.fromWatch -> "watch"
+        m.fromMain -> "main"
+        m.fromTeam -> "team"
+        m.role == Role.USER && m.text.startsWith(Assistant.RAN) -> "task"
+        m.role == Role.USER -> "me"
+        else -> null
+    }
+    put("at", m.createdAt)
+    put("state", m.state.name)
+    if (m.attachments.isNotEmpty()) putAll("files", m.attachments.map(::fileView))
+    if (from != null) {
+        put("from", from)
+        // A report starts with the watch's name.
+        if (from == "watch") { put("title", visible(m.text.substringBefore('\n'))); put("text", markdownView(m.text.substringAfter('\n', "").trim())) }
+        else put("said", if (from == "task") m.text.removePrefix("[").trimEnd().removeSuffix("]").removeSuffix(":") else m.text)
+        if (m.research) put("research", true)
+        if (m.review) put("review", true)
+        m.skill?.let { put("skill", it) }
+        if (m.refines) put("refines", true)
+    } else {
+        m.model?.let { put("model", it.model); put("device", it.device) }
+        if (m.steps.isNotEmpty()) putAll("steps", m.steps.map { step -> drawn.of(step) { stepView(step) } })
+        if (m.reasoning.isNotBlank()) put("reasoning", visible(m.reasoning.trim()))
+        put("text", markdownView(m.text))
+        m.notice?.let { put("notice", it) }
+        if (m.tokens > 0) put("tokens", m.tokens)
+        m.channelsRead().takeIf { it.isNotEmpty() }?.let { put("read", JsonArray(it.map(::JsonPrimitive))) }
+    }
+}
+
+private fun chatRow(s: SwarmState, chat: Conversation) = buildJsonObject {
+    put("title", visible(chat.title)); put("at", chat.updatedAt)
+    chat.projectId?.takeIf { s.project(it) != null }?.let { project ->
+        put("project", project)
+        if (chat.isWatch) put("kind", "watch") else if (chat.isCoordinator) put("kind", "lead") else if (chat.isThread) { put("kind", "thread"); put("stage", s.stage(chat).name); if (chat.remindAt > chat.updatedAt) put("remindAt", chat.remindAt) }
+    }
+    if (chat.busy) put("busy", true)
+    if (chat.busy || chat.isThread || chat.isCoordinator) put("state", s.threadState(chat).name)
+    if (chat.messages.isEmpty()) put("empty", true)
+}
+
+internal fun projectRow(s: SwarmState, p: Project, now: Long) = buildJsonObject {
+    put("name", visible(p.name)); put("icon", emojiIn(p.icon)?.let(::visible) ?: p.icon); put("color", p.color)
+    if (p.isChannel) put("channel", true) else if (p.group.isNotEmpty()) put("group", visible(p.group))
+    if (p.goal.isNotBlank()) put("goal", visible(p.goal))
+    if (p.instructions.isNotBlank()) put("about", visible(p.instructions))
+    s.unread(p).takeIf { it > 0 }?.let { put("unread", it) }
+    p.watching.count { !it.paused && (it.running || it.next(now, s.settings.quietHours) != null) }.takeIf { it > 0 }?.let { put("watching", it) }
+    if (p.links.isNotEmpty()) putAll("folders", p.links.map { f -> buildJsonObject { put("name", visible(f.name)); s.away(f)?.let { put("away", visible(it)) } } })
+    // Changes with anything on its own page, which is only sent when that's open.
+    put("rev", listOf(p, s.settings.threadModels[p.id], s.coordinatorModel(p), s.settings.guides, s.settings.threadsAuto, s.settings.threadsAtOnce).hashCode())
+    if (p.isChannel) lastSaid(s, p)?.let { put("said", it) }
+}
+
+private fun lastSaid(s: SwarmState, channel: Project): String? = s.coordinator(channel.id)?.path()?.lastOrNull { it.fullText.isNotBlank() }?.let { m ->
+    visible(if (m.fromMain) "From Main: " + m.text else if (m.fromWatch) m.text.substringBefore('\n') + ": " + m.text.substringAfter('\n').trim() else m.text.ifBlank { m.fullText }).take(600).replace(Regex("[*_`#>|]+"), "").replace(Regex("\\s+"), " ").take(200)
+}
+
+/** What [s], which is how things look from one tab, has in its chats. [main] is the chat that's also in Matrix. */
+internal fun JsonObjectBuilder.chats(s: SwarmState, main: String, drawn: Drawn, now: Long) {
+    drawn.next()
+    putJsonObject("chats") { s.chats.values.forEach { chat -> put(chat.id, drawn.chat(chat, s.settings) { chatRow(s, chat) }) } }
+    drawn.keep(s.chats.keys)
+    putJsonObject("projects") { (s.channels + s.projects).forEach { put(it.id, projectRow(s, it, now)) } }
+    put("folded", JsonArray(s.settings.foldedGroups.map(::JsonPrimitive)))
+    put("main", main)
+    val waiting = s.settings.mail.filter { s.chats[it.to]?.let(s::onTeam) == true }
+    putJsonObject("mail") { waiting.groupBy { it.to }.forEach { (to, all) -> putJsonObject(to) { put("held", s.waitsForPerson(s.chats.getValue(to))); putAll("texts", all.map { JsonPrimitive(visible(it.text)) }) } } }
+    putJsonObject("place") {
+        put("open", s.openId); put("project", s.project?.id); put("solo", s.solo); put("meeting", s.meeting)
+        put("picked", s.picked?.words)
+        s.lender?.let { put("lender", visible(it.name)) }
+        put("obstacle", s.obstacle)
+        put("searches", s.searches)
+        s.folder?.let { put("folder", visible(it)); s.folderDevice?.let { d -> put("folderOn", visible(d.name)) } }
+        putAll("lends", s.settings.devices.filter { it.folders.isNotEmpty() && it.offers.isNotEmpty() }.map { d -> buildJsonObject { put("id", d.id); put("name", visible(d.name)); put("folders", JsonArray(d.folders.map(::JsonPrimitive))) } })
+    }
+    putAll("skills", s.skills.map { k -> buildJsonObject { put("id", k.id); put("name", visible(k.name)); put("about", visible(k.about)); put("on", k.on); if (k.builtIn) put("builtIn", true) } })
+    val open = s.open ?: return
+    val path = open.path()
+    putJsonObject("open") {
+        put("id", open.id)
+        put("path", JsonArray(path.map { JsonPrimitive(it.id) }))
+        // Which of its versions each message is.
+        putJsonObject("versions") {
+            val together = open.messages.groupBy { it.parentId to it.role }
+            path.forEach { m -> together.getValue(m.parentId to m.role).takeIf { it.size > 1 }?.sortedBy { it.createdAt }?.let { all -> put(m.id, JsonArray(all.map { JsonPrimitive(it.id) })) } }
+        }
+        put("corrected", JsonArray(path.indices.filter { path[it].refines }.mapNotNull { at -> path.take(at).lastOrNull { it.role == Role.ASSISTANT }?.id }.distinct().map(::JsonPrimitive)))
+        s.watch(open)?.let { put("watch", it.id) }
+        putJsonObject("messages") { path.forEach { m -> put(m.id, drawn.of(m) { messageView(m, drawn) }) } }
+    }
+}
+
+/** What it says where no model was picked: that it goes by [whom], and what that comes to now. */
+internal fun followed(whom: String, model: ModelRef?) = "Follow the $whom" + model?.let { " (${it.words})" }.orEmpty()
+
+/** Every model once, and where it would run, for picking one in place of [picked]. [follows] is what it's called to pick none and what that is now, where that can be done. */
+internal fun modelsView(s: SwarmState, picked: ModelRef?, follows: Pair<String, ModelRef?>? = null): JsonObject = buildJsonObject {
+    picked?.let { put("now", refView(it)); if (s.ignoresEffort(it)) put("fixed", true) }
+    follows?.let { (whom, model) -> put("usual", followed(whom, model)) }
+    s.obstacle(picked, null)?.let { put("problem", it) }
+    putAll("groups", s.modelGroups.map { g ->
+        buildJsonObject {
+            put("name", visible(g.name)); put("hidden", g.models.count { it !in g.shown })
+            // For a name that isn't listed.
+            s.placeFor(g.devices, null).let { at -> g.on(at, "")?.let { put("provider", it.providerId); put("device", it.device) } }
+            putAll("models", g.shown.map { model ->
+                buildJsonObject {
+                    put("model", model)
+                    val ref = s.choice(g, model, picked, null)
+                    if (ref != null) put("ref", refView(ref))
+                    if (picked != null && g.has(picked) && picked.model == model) put("on", true)
+                    ref?.device?.let { put("place", visible(s.nameOf(it))); if (s.reached[it] == false) put("asleep", true) }
+                }
+            })
+        }
+    })
+}
+
+/** One version of something made in a chat, for the panel beside it. */
+internal fun madeView(made: Artifact, at: Int): JsonObject = buildJsonObject {
+    val version = made.versions[at]
+    put("name", visible(made.name)); put("kind", made.kind.name); put("language", made.language); put("file", made.fileName())
+    put("at", at); putAll("spots", made.versions.map { JsonPrimitive(it.spot) }); put("finished", version.finished)
+    put("code", version.code); put("inks", codeView(version.code, made.language))
+    if (made.kind == ArtifactKind.DOCUMENT) put("text", markdownView(version.code))
+}

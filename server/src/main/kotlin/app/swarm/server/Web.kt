@@ -1,25 +1,37 @@
 package app.swarm.server
 
 import app.swarm.core.Answer
+import app.swarm.core.Artifact
+import app.swarm.core.Attachment
 import app.swarm.core.ChatException
-import app.swarm.core.EFFORTS
+import app.swarm.core.Conversation
 import app.swarm.core.MAX_NOTE
 import app.swarm.core.MAX_NOTES
 import app.swarm.core.MEMORY_PROMPT
+import app.swarm.core.Message
+import app.swarm.core.EFFORTS
 import app.swarm.core.ModelRef
 import app.swarm.core.NoModelListException
 import app.swarm.core.Permission
 import app.swarm.core.Plan
+import app.swarm.core.Project
 import app.swarm.core.Provider
 import app.swarm.core.Repeat
+import app.swarm.core.Seat
 import app.swarm.core.SwarmController
 import app.swarm.core.ToolServer
+import app.swarm.core.artifacts
+import app.swarm.core.boxedPage
 import app.swarm.core.isExposed
+import app.swarm.core.isThread
+import app.swarm.core.isWatch
 import app.swarm.core.memoriesIn
 import app.swarm.core.memoriesInFile
 import app.swarm.core.newId
 import app.swarm.core.normaliseBaseUrl
 import app.swarm.core.normaliseServerUrl
+import app.swarm.core.searchChats
+import app.swarm.core.threadDefault
 import app.swarm.core.visible
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -46,6 +58,7 @@ import java.nio.file.StandardCopyOption
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.concurrent.withLock
 
 /** One-time ways in to the page: from the chat, or from Honeycomb. */
 class Tickets(private val now: () -> Long = System::currentTimeMillis) {
@@ -87,6 +100,7 @@ class Sessions(private val file: File, private val now: () -> Long = System::cur
 /** The page, and what Synapse and Honeycomb ask. */
 class Web(private val config: Config, private val bot: Bot, private val tickets: Tickets) {
     private val sessions = Sessions(File(config.data, "sessions.json"))
+    private val lives = Lives()
     private val connecting = ConcurrentHashMap<String, SwarmController.Connecting>()
     private val threads = Executors.newVirtualThreadPerTaskExecutor()
     private val server = HttpServer.create(InetSocketAddress(config.port), 0).apply {
@@ -134,7 +148,13 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
 
     // Answers
 
-    private fun HttpExchange.answer(status: Int, bytes: ByteArray, type: String) {
+    private fun HttpExchange.answer(status: Int, bytes: ByteArray, type: String, policy: String = POLICY) {
+        start(type, policy)
+        sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
+        if (bytes.isNotEmpty()) responseBody.write(bytes)
+    }
+
+    private fun HttpExchange.start(type: String, policy: String) {
         responseHeaders.apply {
             set("Content-Type", type)
             set("Cache-Control", "no-store")
@@ -142,10 +162,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             set("Referrer-Policy", "no-referrer")
             set("Cross-Origin-Opener-Policy", "same-origin")
             set("Cross-Origin-Resource-Policy", "same-origin")
-            set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            set("Content-Security-Policy", policy)
         }
-        sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
-        if (bytes.isNotEmpty()) responseBody.write(bytes)
     }
 
     private fun HttpExchange.answer(status: Int, text: String, type: String) = answer(status, text.encodeToByteArray(), "$type; charset=utf-8")
@@ -158,7 +176,13 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
 
     private fun HttpExchange.body(limit: Int): JsonObject {
         val bytes = requestBody.readNBytes(limit + 1)
-        if (bytes.size > limit) throw Stop(413, "That's too long.")
+        if (bytes.size > limit) {
+            // Without hearing them out, the connection ends before they get the answer.
+            val rest = ByteArray(65_536)
+            var left = 20_000_000
+            while (left > 0) { val n = requestBody.read(rest); if (n < 0) break; left -= n }
+            throw Stop(413, "That's too long.")
+        }
         return parseObject(bytes.decodeToString()) ?: throw Stop(400, "That wasn't JSON.")
     }
 
@@ -273,8 +297,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         when {
             name in FILES -> {
                 if (requestMethod != "GET") throw Stop(405, "Use GET.")
-                val file = name.ifEmpty { "index.html" }
-                answer(200, Web::class.java.getResourceAsStream(if (file == "swarm.png") "/swarm.png" else "/web/$file")!!.readBytes(), FILES.getValue(name))
+                answer(200, read(name), FILES.getValue(name))
             }
             name == "api/enter" -> {
                 mustBeOurs()
@@ -321,16 +344,43 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 mustBeOurs()
                 answer(200, runBlocking { lock(resident(), name.removePrefix("api/lock/"), body(2_000)) } ?: JsonObject(emptyMap()))
             }
+            name == "api/live" -> live(resident())
             name == "api/file" -> {
                 if (requestMethod != "GET") throw Stop(405, "Use GET.")
                 val assistant = assistant()
-                val id = requestURI.query?.substringAfter("id=", "").orEmpty()
-                // Only what's in the chat on this page.
-                val file = assistant.swarm.state.value.chats[assistant.person.value.chatId]?.messages.orEmpty().flatMap(Assistant::made).firstOrNull { it.id == id }
-                val bytes = file?.let { runBlocking { assistant.swarm.file(it.id) } } ?: throw Stop(404, "That file is gone.")
-                // Always saved, never shown as part of this page.
-                responseHeaders.set("Content-Disposition", "attachment; filename*=UTF-8''" + java.net.URLEncoder.encode(file.name, "UTF-8").replace("+", "%20").replace("*", "%2A"))
-                answer(200, bytes, "application/octet-stream")
+                val id = asked("id")?.takeIf(FILE_ID::matches) ?: throw Stop(404, "That file is gone.")
+                val bytes = runBlocking { assistant.swarm.file(id) } ?: throw Stop(404, "This file isn't here yet. Open Swarm on the device it was made on.")
+                // Only what really is a picture is ever shown. Anything else is saved, never part of this page.
+                val picture = if (asked("show") != null) SwarmController.imageType(bytes) ?: throw Stop(404, "That isn't a picture.") else null
+                if (picture == null) responseHeaders.set("Content-Disposition", "attachment; filename*=UTF-8''" + java.net.URLEncoder.encode(visible(asked("name") ?: "file").take(200), "UTF-8").replace("+", "%20").replace("*", "%2A"))
+                answer(200, bytes, picture ?: "application/octet-stream")
+            }
+            name == "api/preview" -> {
+                if (requestMethod != "GET") throw Stop(405, "Use GET.")
+                val made = made(assistant().swarm.state.value.chats[asked("chat")], asked("spot").orEmpty()) ?: throw Stop(404, "That's gone.")
+                // A place of its own, which can't reach this page or its cookie, even when it's opened by itself.
+                answer(200, boxedPage(made.first.versions[made.second].code).encodeToByteArray(), "text/html; charset=utf-8", "sandbox allow-scripts allow-forms allow-modals; frame-ancestors 'self'")
+            }
+            name == "api/browser" -> {
+                if (requestMethod != "GET") throw Stop(405, "Use GET.")
+                val watching = lives.find(assistant().person.value.userId, asked("live").orEmpty())?.watching?.takeIf { it.open && it.id == asked("id") } ?: throw Stop(409, "The browser was closed here.")
+                watching.next(asked("n")?.toLongOrNull() ?: 0)?.let { answer(200, it) } ?: answer(204, ByteArray(0), "application/json")
+            }
+            name == "api/project-file" -> {
+                mustBeOurs("application/octet-stream")
+                val assistant = assistant()
+                val bytes = requestBody.readNBytes(MAX_UPLOAD + 1)
+                if (bytes.size > MAX_UPLOAD) throw Stop(413, "That's over 20 MB.")
+                // Each is sent by itself, so the page says what the others became.
+                val taken = asked("taken")?.split('/')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+                answer(200, if (asked("as") == "skill") skillFile(visible(asked("name") ?: "file").take(200), bytes) else runBlocking { projectFile(assistant, asked("as").orEmpty(), asked("id").orEmpty(), visible(asked("name") ?: "file").take(200), asked("type")?.take(200)?.ifEmpty { null }, bytes, taken) })
+            }
+            name == "api/attach" -> {
+                mustBeOurs("application/octet-stream")
+                val assistant = assistant()
+                val bytes = requestBody.readNBytes(MAX_UPLOAD + 1)
+                if (bytes.size > MAX_UPLOAD) throw Stop(413, "That's over 20 MB.")
+                answer(200, fileView(runBlocking { assistant.swarm.attach(visible(asked("name") ?: "file").take(200), asked("type")?.take(200)?.ifEmpty { null }, bytes) }))
             }
             name == "return" -> {
                 // The cookie says whose sign-in this is, so nobody can finish theirs in someone else's assistant.
@@ -345,7 +395,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 val bytes = requestBody.readNBytes(MAX_UPLOAD + 1)
                 if (bytes.size > MAX_UPLOAD) throw Stop(413, "That's over 20 MB. If it's a zip file, unzip it and choose memories.json.")
                 // Without a name it's what they pasted.
-                val from = config.publicUrl.newBuilder().encodedQuery(requestURI.rawQuery).build().queryParameter("name")
+                val from = asked("name")
                 val raw = if (from == null) memoriesIn(bytes.decodeToString()) else memoriesInFile(visible(from).take(200), bytes)
                 if (from == null && bytes.decodeToString().trim() == MEMORY_PROMPT) throw ChatException("That's the prompt. Send it to your other AI, then paste its answer here.")
                 answer(200, foundView(raw, assistant.swarm.state.value.notes))
@@ -354,10 +404,88 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 mustBeOurs()
                 val assistant = assistant()
                 val what = name.removePrefix("api/")
-                answer(200, runBlocking { act(resident(), assistant, what, body(if (what == "memories/add") 4_000_000 else 200_000)) } ?: JsonObject(emptyMap()))
+                answer(200, runBlocking { act(resident(), assistant, what, body(if (what in LONG) 4_000_000 else 200_000)) } ?: JsonObject(emptyMap()))
             }
             else -> throw Stop(404, "There's nothing here.")
         }
+    }
+
+    /** Something in the address, after the question mark. */
+    private fun HttpExchange.asked(name: String): String? = config.publicUrl.newBuilder().encodedQuery(requestURI.rawQuery).build().queryParameter(name)
+
+    /** What was written at [spot] in a chat, and which version that is. */
+    private fun made(chat: Conversation?, spot: String): Pair<Artifact, Int>? = artifacts(chat?.path().orEmpty()).firstNotNullOfOrNull { made -> made.versions.indexOfFirst { it.spot == spot }.takeIf { it >= 0 }?.let { made to it } }
+
+    /**
+     * Everything one tab shows, and then what's different, for as long as it
+     * listens. `n` counts what it was sent: if it missed something, it gets it
+     * all again. With `once` it's over after the first news, for networks that
+     * hold an answer back until it's complete.
+     */
+    private fun HttpExchange.live(resident: Resident) {
+        if (requestMethod != "GET") throw Stop(405, "Use GET.")
+        val id = asked("id")?.takeIf { Regex("[0-9A-Za-z_-]{16,64}").matches(it) } ?: throw Stop(400, "Something's missing: id.")
+        val live = lives.find(resident.userId, id) ?: lives.open(resident.userId, id, Seat(asked("chat"), asked("project")))
+        val me = Any()
+        live.listener = me
+        live.wake()
+        val once = asked("once") != null
+        val start = System.nanoTime()
+        if (!once) {
+            responseHeaders.set("X-Accel-Buffering", "no")
+            start("text/event-stream; charset=utf-8", POLICY)
+            sendResponseHeaders(200, 0)
+        }
+        try {
+            // So that the page knows at once whether anything on the way holds this back.
+            if (!once) say(":\n\n")
+            // Only one connection at a time changes what the tab is known to have.
+            live.sending.withLock {
+                if (asked("n")?.toLongOrNull() != live.times || live.times == 0L) { live.sent = null; live.times = 0 }
+                var said = System.nanoTime()
+                var seen: List<Any?>? = null
+                while (live.listener === me) {
+                    val assistant = resident.open.value
+                    val at = System.nanoTime()
+                    if (assistant != null && !assistant.swarm.state.value.loaded && at - start < LOADING_MS * 1_000_000) { Thread.sleep(20); continue }
+                    val now = if (assistant == null) listOf(null, resident.changing, resident.openers) else listOf(resident.openers, resident.keptHere, resident.alone, bot.keeper.tpm, assistant.swarm.state.value, assistant.person.value, assistant.questions.value, assistant.problems.value, live.seat)
+                    if (seen == null || now.size != seen!!.size || now.indices.any { now[it] !== seen!![it] }) {
+                        seen = now
+                        // They may have signed out somewhere else meanwhile.
+                        if (cookie?.let(sessions::who) != resident.userId) return
+                        val view = if (assistant == null) lockedView(resident, config) else view(resident, assistant, config, bot.keeper.tpm, live, System.currentTimeMillis())
+                        val first = live.sent == null
+                        val change = patch(live.sent, view)
+                        if (change != null) {
+                            live.sent = view
+                            live.times++
+                            val news = buildJsonObject { put("n", live.times); if (first) put("first", true); put("build", BUILD); put("is", change) }
+                            if (once) return answer(200, news)
+                            say("data: $news\n\n")
+                            said = at
+                        }
+                    }
+                    if (at - said > (if (once) 25 else 10) * 1_000_000_000L) {
+                        if (once) return answer(204, ByteArray(0), "application/json")
+                        if (cookie?.let(sessions::who) != resident.userId) return
+                        say(":\n\n")
+                        said = at
+                    }
+                    live.heardAt = at
+                    live.rest(200)
+                }
+                if (once) answer(204, ByteArray(0), "application/json")
+            }
+        } catch (e: java.io.IOException) {
+            // They went away. What was sent last may not have got there, which they'll say when they're back.
+        } finally {
+            if (live.listener === me) live.listener = null
+        }
+    }
+
+    private fun HttpExchange.say(text: String) {
+        responseBody.write(text.encodeToByteArray())
+        responseBody.flush()
     }
 
     /** Answers once there's something the page doesn't have, or after a while anyway. */
@@ -404,16 +532,89 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         fun need(name: String) = b.text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
         fun on() = b.flag("on") == true
         fun texts(name: String) = b.list(name).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        /** From the tab that asks, with what it has open. */
+        fun <T> here(work: SwarmController.() -> T): T = (lives.find(a.person.value.userId, b.text("live").orEmpty()) ?: throw Stop(409, "The server just restarted. Try again in a moment.")).act(swarm, work)
+        fun chat(id: String = need("id")) = swarm.state.value.chats[id] ?: throw ChatException("That chat is gone.")
+        fun message(chat: Conversation = chat(need("chat"))) = chat.messages.firstOrNull { it.id == b.text("message") } ?: throw ChatException("That message is gone.")
+        fun call(): Triple<Message, Int, Int> = message().let { m -> Triple(m, b.number("step")?.toInt() ?: -1, b.number("call")?.toInt() ?: -1) }.also { (m, step, call) -> if (m.steps.getOrNull(step)?.calls?.getOrNull(call) == null) throw ChatException("That's gone.") }
+        /** The chat that's also in Matrix has its own way of answering. */
+        fun SwarmController.ours() = if (state.value.openId == a.person.value.chatId) a.again() else null
         fun model() = ModelRef(need("provider"), need("model").take(200), b.text("device"), effort = b.text("effort").orEmpty().takeIf { it in EFFORTS }.orEmpty())
         fun safely(url: String) { if (isExposed(url)) throw ChatException("That address isn't encrypted, so your key and chats could be read on the way. Use https.") }
         when (what) {
             "chat" -> a.type(need("text").take(50_000))
             "stop" -> a.stop()
-            "fresh" -> a.fresh()
+            "fresh" -> { a.fresh(); here { open(a.person.value.chatId) } }
             "answer" -> {
                 val q = a.questions.value.firstOrNull { it.key == b.text("key") } ?: throw ChatException("That's already been settled.")
                 a.answer(q, when (b.text("answer")) { "yes" -> Answer.ONCE; "always" -> Answer.ALWAYS; else -> Answer.NO })
             }
+
+            // What a tab looks at
+            "open" -> here { open(b.text("id"), b.text("message")) }
+            "open/project" -> here { openProject(b.text("id")) }
+            "open/lead" -> here { openCoordinator(need("id")) }
+            "open/channel" -> here { openChannel(need("id")) }
+            "open/solo" -> here { goSolo(on()) }
+            // For the chat that's open, or in place of what's sent along.
+            "models" -> return here {
+                val s = state.value
+                if (b.flag("other") == true) return@here modelsView(s, if (b.text("model") == null) null else model())
+                val thread = s.open?.takeIf { it.isThread && s.onTeam(it) }
+                modelsView(s, if (thread?.follows == true) null else s.model ?: s.picked, thread?.let { s.project(it.projectId) }?.let { "project" to s.threadDefault(it) })
+            }
+            // What the assistant and its tasks use is only changed in its own chat, and in Settings.
+            // Without a model, a thread goes back to what its project has for them.
+            "pick" -> here { if (b.text("model") == null) state.value.open?.let { setThreadModel(it.id, null) } else pickModel(model(), usual = state.value.openId == a.person.value.chatId) }
+            "folder" -> here {
+                val on = b.text("on")
+                val folder = b.text("folder")
+                if (folder != null && state.value.settings.devices.none { it.id == on && folder in it.folders }) throw ChatException("That folder isn't shared any more.")
+                workIn(folder, on)
+            }
+
+            // Saying something
+            "say" -> {
+                val files = b.list("files").orEmpty().map { json.decodeFromJsonElement(Attachment.serializer(), it) }
+                if (files.any { !FILE_ID.matches(it.id) }) throw Stop(400, "That isn't a file.")
+                val text = b.text("text").orEmpty().take(200_000)
+                val plain = b.flag("research") != true && b.flag("review") != true && b.text("skill") == null
+                here {
+                    // The chat that's also in Matrix has its own way of answering, with tasks and what was said there.
+                    if (state.value.openId == a.person.value.chatId && plain && state.value.model != null) { if (text.isNotBlank() || files.isNotEmpty()) a.type(text, files) }
+                    else if (!begin(text, files, b.flag("research") == true, b.flag("review") == true, b.text("skill")) && state.value.alert == null) throw ChatException("That couldn't be sent. Try again.")
+                }
+            }
+            "edit" -> here { if (!edit(message(state.value.open ?: throw ChatException("That chat is gone.")), need("text"), ours()) && state.value.alert == null) throw ChatException("That couldn't be sent. Wait for the reply to end.") }
+            "retry" -> here { if (!retry(message(state.value.open ?: throw ChatException("That chat is gone.")), ours()) && state.value.alert == null) throw ChatException("That couldn't be sent. Wait for the reply to end.") }
+            "version" -> here { showVersion(need("message")) }
+            "halt" -> here { stop() }
+            "carry" -> here { carryOn(need("id")) }
+            "team/stop" -> swarm.stopTeam(need("id"))
+            "thread/stop" -> swarm.stopThread(need("id"))
+            "call" -> { val (m, step, call) = call(); return callDetails(m.steps[step].calls[call]) }
+            "call/answer" -> {
+                val (m, step, call) = call()
+                if (!m.steps[step].calls[call].asking) throw ChatException("That's already been settled.")
+                swarm.answer(m, step, call, when (b.text("answer")) { "yes" -> Answer.ONCE; "always" -> Answer.ALWAYS; else -> Answer.NO })
+            }
+            "made" -> {
+                val (made, at) = made(chat(need("chat")), need("spot")) ?: throw ChatException("That's gone.")
+                return madeView(made, if (b.flag("newest") == true) made.versions.lastIndex else at)
+            }
+
+            // Chats
+            "search" -> return buildJsonObject {
+                putAll("found", searchChats(swarm.state.value.chats.values.filter { !it.isWatch }, need("text").take(200)).take(100).map { hit -> buildJsonObject { put("id", hit.chat.id); put("message", hit.messageId); put("snippet", hit.snippet?.let(::visible)) } })
+            }
+            "chat/rename" -> swarm.rename(need("id"), need("title").take(200))
+            "chat/move" -> swarm.moveChat(chat().id, b.text("project")?.also { if (swarm.state.value.project(it) == null) throw ChatException("That project is gone.") })
+            "chat/remind" -> swarm.remind(need("id"), b.number("at")?.takeIf { it > System.currentTimeMillis() })
+            "chat/archive" -> swarm.archive(need("id"), on())
+            "chat/delete" -> swarm.delete(need("id"))
+            "read" -> swarm.read(need("id"))
+            "fold" -> swarm.foldGroup((b.text("name") ?: throw Stop(400, "Something's missing: name.")).take(200), on())
+            "group/rename" -> swarm.renameGroup(need("name"), b.text("to").orEmpty().take(Project.MAX_GROUP))
 
             "task" -> {
                 val plan = Plan(need("start").take(16), Repeat.entries.firstOrNull { it.name == b.text("repeat") } ?: Repeat.ONCE, b.number("every")?.toInt() ?: 1, b.list("days").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(Plan::day) }.toSet())
@@ -514,9 +715,19 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "device/auto" -> swarm.linkByItself(on())
             "device/chats" -> swarm.syncChats(need("id"), on())
 
+            "browser/open" -> {
+                val live = lives.find(a.person.value.userId, b.text("live").orEmpty()) ?: throw Stop(409, "The server just restarted. Try again in a moment.")
+                val now = Watching(swarm, need("place").take(200), b.text("chat")?.let { chat(it).id })
+                live.watching.also { live.watching = now }?.close()
+                return buildJsonObject { put("id", now.id) }
+            }
+            "browser/do", "browser/hold", "browser/close" -> {
+                val watching = lives.find(a.person.value.userId, b.text("live").orEmpty())?.watching?.takeIf { it.open && it.id == b.text("id") } ?: if (what == "browser/close") return null else throw Stop(409, "The browser was closed here.")
+                when (what) { "browser/do" -> watching.does(b.list("all").orEmpty().mapNotNull { it as? JsonObject }); "browser/hold" -> watching.hold(on()); else -> watching.close() }
+            }
             "room" -> bot.ensureRoom(resident)
             "dismiss" -> { swarm.dismissAlert(); a.problems.value = null }
-            else -> throw Stop(404, "There's nothing here.")
+            else -> return projectAction(a, what, b, ::model) ?: settingsAction(a, what, b) ?: throw Stop(404, "There's nothing here.")
         }
         return null
     }
@@ -545,6 +756,11 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
     }
 
     private companion object {
+        const val POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        /** How files are known: by their SHA-256. */
+        val FILE_ID = Regex("[0-9a-f]{64}")
+        /** What may hold whole documents. */
+        val LONG = setOf("memories/add", "doc/save", "say", "edit", "guide/save", "skill/save")
         const val COOKIE = "swarm"
         /** How long reading what's saved may take before the page is told. */
         const val LOADING_MS = 15_000L
@@ -552,8 +768,11 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         const val MAX_UPLOAD = 20 * 1024 * 1024
         /** In front of the cookie of someone who has gone to the homeserver to sign in. */
         const val TRYING = "try_"
-        val FILES = mapOf(
-            "" to "text/html; charset=utf-8", "app.js" to "text/javascript; charset=utf-8", "memories.js" to "text/javascript; charset=utf-8", "app.css" to "text/css; charset=utf-8", "swarm.png" to "image/png",
-        )
+        val FILES = mapOf("" to "text/html; charset=utf-8", "swarm.png" to "image/png", "app.css" to "text/css; charset=utf-8") +
+            listOf("app.js", "icons.js", "parts.js", "chat.js", "projects.js", "settings.js", "browser.js", "memories.js").associateWith { "text/javascript; charset=utf-8" } +
+            listOf("regular", "medium", "semibold", "italic", "mono_regular").associate { "font/geist_$it.ttf" to "font/ttf" }
+        private fun read(name: String) = Web::class.java.getResourceAsStream(if (name == "swarm.png") "/swarm.png" else "/web/${name.ifEmpty { "index.html" }}")!!.use { it.readBytes() }
+        /** Changes with the page, so that one left open knows it's an old one. */
+        val BUILD = sha256(FILES.keys.filter { !it.startsWith("font/") }.joinToString("") { sha256(java.util.Base64.getEncoder().encodeToString(read(it))) }).take(12)
     }
 }

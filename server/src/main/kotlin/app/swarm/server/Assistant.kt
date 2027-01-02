@@ -254,9 +254,9 @@ class Assistant(
     }
 
     /** Something the person wrote on the page. */
-    fun type(text: String) {
+    fun type(text: String, files: List<Attachment> = emptyList()) {
         questions.value.filter { it.task == null }.forEach { answer(it, Answer.NO) }
-        queue.trySend(Heard(text, emptyList(), inRoom = false))
+        queue.trySend(Heard(text, files, inRoom = false))
     }
 
     /** Stops the reply being written. False if there's none. */
@@ -268,8 +268,16 @@ class Assistant(
 
     fun fresh() {
         swarm.stop(person.value.chatId)
+        if (chat()?.messages?.isEmpty() == true) return
         change { it.copy(chatId = newId()) }
+        swarm.blank(person.value.chatId, CHAT)
     }
+
+    /** How it answers in its own chat, wherever it's asked from. */
+    private fun turn(text: String, files: List<Attachment>) = SwarmController.Turn(person.value.chatId, CHAT, text, files, aside(), MAIN, chat()?.path().orEmpty().any { it.role == Role.USER && it.text.startsWith(RAN) })
+
+    /** For asking something in its own chat again, or in other words. */
+    fun again(): SwarmController.Turn { inRoom = false; return turn("", emptyList()) }
 
     /** Whether it's answering or doing a task or watch. */
     val busy: Boolean get() = running.isNotEmpty() || swarm.watchRunning || swarm.state.value.chats.values.any { it.busy }
@@ -327,7 +335,7 @@ class Assistant(
         chat()?.let { if (it.messages.size > 400 && now() - it.updatedAt > 6 * HOUR) fresh() }
         val chatId = person.value.chatId
         inRoom = here
-        val id = swarm.say(SwarmController.Turn(chatId, CHAT, text, files, aside(), MAIN, chat()?.path().orEmpty().any { it.role == Role.USER && it.text.startsWith(RAN) }))
+        val id = swarm.say(turn(text, files))
         val typing = if (here) scope.launch { while (true) { if (questions.value.none { it.task == null }) quietly { mouth.typing(it, true) }; delay(20_000) } } else null
         val reply = try {
             swarm.state.first { s -> s.chats[chatId]?.messages?.firstOrNull { it.id == id }?.state != MessageState.STREAMING }.chats[chatId]?.messages?.firstOrNull { it.id == id }

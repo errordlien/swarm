@@ -1,7 +1,7 @@
 package app.swarm.desktop
 
-import app.swarm.ui.Ink
-import app.swarm.ui.inks
+import app.swarm.core.Ink
+import app.swarm.core.inks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
