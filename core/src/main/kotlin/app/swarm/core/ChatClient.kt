@@ -22,6 +22,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -43,6 +46,9 @@ class NoPicturesException(message: String, val certain: Boolean) : ChatException
 
 /** The model takes nothing but questions and answers, so what it's told ahead has to go in the first question. */
 class NoSystemException(message: String) : ChatException(message)
+
+/** The model doesn't think that hard, or can't be told. */
+private class NoEffortException(message: String) : ChatException(message)
 
 /** The chat is more than the model can take. [limit] is how many tokens it can, if that was said. */
 class TooLongException(message: String, val limit: Int? = null) : ChatException(message)
@@ -101,17 +107,37 @@ class ChatClient(
     }
 
     /** [withLooks] says some of the pictures are from tools, which it can do without. */
-    fun chat(provider: Provider, key: String?, model: String, messages: List<JsonObject>, tools: List<JsonObject> = emptyList(), withLooks: Boolean = false): Flow<ChatEvent> {
+    fun chat(provider: Provider, key: String?, model: String, messages: List<JsonObject>, tools: List<JsonObject> = emptyList(), withLooks: Boolean = false, effort: String = ""): Flow<ChatEvent> {
+        if (effort !in EFFORTS || ignoresEffort(provider.baseUrl)) return once(provider, key, model, messages, tools, withLooks, "")
+        val asked = listOf(provider.baseUrl, model, effort)
+        return flow {
+            while (true) {
+                val now = efforts[asked] ?: effort
+                try {
+                    return@flow emitAll(once(provider, key, model, messages, tools, withLooks, now))
+                } catch (_: NoEffortException) {
+                    // It said no before anything was written. The hardest isn't known everywhere.
+                    efforts[asked] = if (now == EFFORTS.last()) EFFORTS[EFFORTS.size - 2] else ""
+                }
+            }
+        }
+    }
+
+    /** What a model takes instead of the effort it was asked for. */
+    private val efforts = ConcurrentHashMap<List<String>, String>()
+
+    private fun once(provider: Provider, key: String?, model: String, messages: List<JsonObject>, tools: List<JsonObject>, withLooks: Boolean, effort: String): Flow<ChatEvent> {
         val body = buildJsonObject {
             put("model", model)
             put("stream", true)
             put("messages", JsonArray(messages))
             if (tools.isNotEmpty()) put("tools", JsonArray(tools))
+            if (effort.isNotEmpty()) if (isOpenRouter(provider)) putJsonObject("reasoning") { put("effort", effort) } else put("reasoning_effort", effort)
         }.toString().toRequestBody("application/json".toMediaType())
         val request = request("${provider.baseUrl}/chat/completions", key)
             .header("Accept", "text/event-stream")
             .post(body).build()
-        return exchange(request, withTools = tools.isNotEmpty(), withLooks = withLooks, patient = true, read = ::readReply)
+        return exchange(request, withTools = tools.isNotEmpty(), withLooks = withLooks, patient = true, failed = { if (effort.isNotEmpty() && it != null && EFFORT.containsMatchIn(it)) NoEffortException(it) else null }, read = ::readReply)
     }
 
     /** What a provider has to pick an image model from. Throws a ChatException if it doesn't say. */
@@ -324,6 +350,7 @@ class ChatClient(
         const val MAX_WAIT_SECONDS = 60
         const val MAX_ANSWER = 64L * 1024 * 1024
         val SHAPE = Regex("\\bsize\\b|aspect.?ratio|resolution|dimension", RegexOption.IGNORE_CASE)
+        val EFFORT = Regex("reasoning|effort|think", RegexOption.IGNORE_CASE)
         val TOOLS = Regex("tool|function|--jinja", RegexOption.IGNORE_CASE)
         val NO_TOOLS = Regex("(not|n't) (currently )?(support|allow|have|enable)[a-z]* (for )?(the )?(use of )?(tool|function)|no endpoints found that support tool|tool[a-z_ ]* (is|are) not (supported|enabled)|enable-auto-tool-choice", RegexOption.IGNORE_CASE)
         val PICTURES = Regex("image|vision|multi-?modal|mmproj|picture|content.{0,40}(must be|expected|should be) a? ?(valid )?string", RegexOption.IGNORE_CASE)

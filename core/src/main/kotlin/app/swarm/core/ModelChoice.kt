@@ -89,13 +89,13 @@ internal fun SwarmState.automatic(ref: ModelRef): ModelRef? {
         ref.device != null && ref.device in places && ready(ref.device) -> ref.device
         else -> places.keys.filterNotNull().let { others -> others.firstOrNull { reached[it] == true } ?: others.firstOrNull(::ready) } ?: if (cloud && null in places) null else if (ref.device in places) ref.device else places.keys.first()
     }
-    return group.on(place, ref.model)
+    return group.on(place, ref.model)?.copy(effort = ref.effort)
 }
 
 /** [ref] on this one [device], or null if it isn't there. */
 private fun SwarmState.only(ref: ModelRef, device: String?): ModelRef? {
     val (group, was) = groupOf(ref) ?: return null
-    return group.on(device, ref.model)?.takeIf { same(it.providerId, was.providerId) || ref.model in group.offers.getValue(device).models }
+    return group.on(device, ref.model)?.takeIf { same(it.providerId, was.providerId) || ref.model in group.offers.getValue(device).models }?.copy(effort = ref.effort)
 }
 
 /** [ref] on the device it's [tied] to, or where it's best run if it isn't, or null if it can't be. A server that does the work gets its models from anywhere, and then that's only about files. */
@@ -107,14 +107,36 @@ fun SwarmState.usable(ref: ModelRef?, tied: String? = null): ModelRef? = when (t
 /** What was picked, the way this device says it, or null if nothing was. */
 fun SwarmState.here(pick: ModelPick?): ModelRef? = pick?.model?.let { if (it.device == settings.me) it.copy(device = null) else it }
 
+/** What [project]'s coordinator runs on: what was set for it, or else what was last picked in its chat. */
+fun SwarmState.coordinatorModel(project: Project): ModelRef? = here(project.picks[Project.COORDINATOR]) ?: coordinator(project.id)?.model ?: settings.model
+
+/** What was set for [project]'s threads, or null if they run on what the coordinator does. */
+fun SwarmState.threadPick(project: Project): ModelRef? = project.picks[Project.THREADS].let { pick ->
+    // Before there was this setting, the first of the models for threads was the usual one.
+    if (pick == null) settings.threadModels[project.id]?.firstOrNull() else here(pick)
+}
+
+/** What [project]'s threads run on, unless one has its own. */
+fun SwarmState.threadDefault(project: Project): ModelRef? = threadPick(project) ?: coordinatorModel(project)
+
+/** What was picked for [chat], there or in its project. It may not be there now. */
+fun SwarmState.pickedFor(chat: Conversation): ModelRef? {
+    val project = project(chat.projectId) ?: return chat.model
+    return when {
+        chat.isCoordinator -> here(project.picks[Project.COORDINATOR]) ?: chat.model
+        chat.isThread && chat.follows -> threadDefault(project) ?: chat.model
+        else -> chat.model
+    }
+}
+
 /** What [project]'s watches run on unless one has its own: what was set for them, or else what its chat runs on. */
-fun SwarmState.watchDefault(project: Project): ModelRef? = here(project.picks[Project.WATCHES]) ?: coordinator(project.id)?.model ?: settings.model
+fun SwarmState.watchDefault(project: Project): ModelRef? = here(project.picks[Project.WATCHES]) ?: coordinatorModel(project)
 
 /** What [watch] runs on. It may not be there now, see [usable] and [obstacle]. */
 fun SwarmState.watchModel(project: Project, watch: Watch): ModelRef? = here(watch.pick) ?: watchDefault(project)
 
 /** What a chat runs on now. */
-fun SwarmState.modelOf(chat: Conversation): ModelRef? = usable(chat.model, chat.tied)
+fun SwarmState.modelOf(chat: Conversation): ModelRef? = usable(pickedFor(chat), chat.tied)
 
 /** A device's name, for the person, even if it isn't linked any more. */
 fun SwarmState.nameOf(device: String): String =
@@ -144,5 +166,9 @@ fun SwarmState.obstacle(ref: ModelRef?, tied: String?): String? {
 /** What picking [model] from [group] comes to: where it was, if it's the one that's [picked] already, or else where it's best run. Null if the chat is [tied] to a device without it. */
 fun SwarmState.choice(group: ModelGroup, model: String, picked: ModelRef? = null, tied: String? = null): ModelRef? {
     val ref = picked?.takeIf { group.has(it) && it.model == model } ?: group.on(placeFor(group.places(model).ifEmpty { group.devices }, null), model)
-    return usable(ref, tied)
+    return usable(ref, tied)?.copy(effort = picked?.effort.orEmpty())
 }
+
+/** Whether [ref]'s provider takes no notice of its effort. Claude's own address has it that way for apps made for OpenAI's. */
+fun SwarmState.ignoresEffort(ref: ModelRef): Boolean = settings.provider(ref.providerId)?.baseUrl?.let(::ignoresEffort) == true
+internal fun ignoresEffort(baseUrl: String) = baseUrl.startsWith("https://api.anthropic.com/")

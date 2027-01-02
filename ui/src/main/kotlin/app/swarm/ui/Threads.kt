@@ -39,6 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.swarm.core.Conversation
+import app.swarm.core.Project
+import app.swarm.core.coordinatorModel
+import app.swarm.core.here
+import app.swarm.core.threadPick
 import app.swarm.core.Stage
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
@@ -178,21 +182,28 @@ fun ThreadLimit(state: SwarmState, swarm: SwarmController) {
     }
 }
 
-/** What a project's threads run on. */
+/** What a project's coordinator and its threads run on. */
+@Composable
+fun TeamModels(project: Project, state: SwarmState, swarm: SwarmController) {
+    ModelRow("Coordinator", state.here(project.picks[Project.COORDINATOR]), "Whatever's picked in its chat" + state.coordinatorModel(project)?.let { " (${it.words})" }.orEmpty(), state, swarm) { swarm.setCoordinatorModel(project.id, it) }
+    ModelRow("Threads", state.threadPick(project), state.followed("coordinator", state.coordinatorModel(project)), state, swarm) { swarm.setThreadDefault(project.id, it) }
+}
+
+/** What else the coordinator can have a thread run on. */
 @Composable
 fun ThreadModels(projectId: String, state: SwarmState, swarm: SwarmController) {
     var picking by remember { mutableStateOf(false) }
     val models = state.settings.threadModels[projectId].orEmpty()
     Panel {
-        if (models.isEmpty()) Text("Threads run on the same model as the coordinator. Add one to use another.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (models.isEmpty()) Text("Add models the coordinator can pick for a thread by itself, like a quick one for small jobs.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         models.forEachIndexed { i, ref ->
             if (i > 0) Line()
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                    Text(ref.model, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text(ref.words, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                     // Wherever the coordinator has to run, its threads do too.
                     val place = state.usable(ref, state.coordinator(projectId)?.tied)?.let { now -> if (now.device == null) state.settings.providers.firstOrNull { it.id == now.providerId }?.name else state.nameOf(now.device!!) }
-                    Text((place ?: "Not available here") + if (i == 0) ", used unless the coordinator picks another" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(place ?: "Not available here", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton({ swarm.setThreadModels(projectId, models - ref) }) { Icon(Icons.Outlined.Close, "Remove ${ref.model}", Modifier.size(18.dp)) }
             }

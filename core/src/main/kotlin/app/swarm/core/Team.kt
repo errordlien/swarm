@@ -105,7 +105,7 @@ private const val MAX_TASK = 40_000
 
 /** What a coordinator decided. The device with the chat carries it out. */
 internal sealed interface TeamChange {
-    data class Start(val id: String, val title: String, val task: String, val model: String?) : TeamChange
+    data class Start(val id: String, val title: String, val task: String, val model: String?, /** One of [EFFORTS]. */ val effort: String? = null) : TeamChange
     data class Tell(val id: String, val thread: String, val text: String) : TeamChange
     data class Stop(val thread: String) : TeamChange
     data class Archive(val thread: String) : TeamChange
@@ -126,7 +126,7 @@ private fun JsonObject.thread() = line("thread")?.trim('[', ']')
 private fun change(messageId: String, at: Int, name: String, args: JsonObject): TeamChange? = when (name) {
     START_THREAD -> args.line("task")?.let { task ->
         val title = (args.line("title") ?: task).replace(Regex("\\s+"), " ").take(80)
-        TeamChange.Start(THREAD + digest("$messageId $at").take(12), title, task, args.line("model"))
+        TeamChange.Start(THREAD + digest("$messageId $at").take(12), title, task, args.line("model"), args.line("effort"))
     }
     MESSAGE_THREAD -> args.thread()?.let { to -> args.line("message")?.let { TeamChange.Tell(mailId("$messageId $at"), to, it) } }
     STOP_THREAD -> args.thread()?.let { TeamChange.Stop(it) }
@@ -167,12 +167,14 @@ internal fun teamTools(messageId: String, team: Team): List<Tool> {
                 Triple("title", "string", "A few words saying what the thread is for"),
                 Triple("task", "string", "Everything it needs: the goal, the facts and names from this chat that matter, what not to do, and what to report back"),
                 *(if (team.models.size > 1) arrayOf(Triple("model?", "string", "What it runs on, one of: ${team.models.joinToString("; ")}. Leave it out for the first")) else emptyArray()),
+                Triple("effort?", "string", "How hard it thinks: ${EFFORTS.joinToString()}. Leave it out unless this work needs more or less than usual"),
             ), asks = false,
         ) { args ->
             val start = change(messageId, done, START_THREAD, args) as? TeamChange.Start ?: return@Tool no("Say what the task is.")
             when {
                 start.task.length > MAX_TASK -> no("That task is too long. Keep it under $MAX_TASK characters.")
                 start.model != null && start.model !in team.models -> no("Threads can't run on that. They can run on: ${team.models.joinToString("; ")}.")
+                start.effort != null && start.effort !in EFFORTS -> no("\"effort\" has to be one of: ${EFFORTS.joinToString()}.")
                 started >= MAX_STARTS -> no("You've started $MAX_STARTS threads since the person last said something. Tell them how it's going, and ask before starting more.")
                 else -> {
                     done++

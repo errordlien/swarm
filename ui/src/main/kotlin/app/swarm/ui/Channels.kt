@@ -70,11 +70,13 @@ import app.swarm.core.SwarmState
 import app.swarm.core.ThreadState
 import app.swarm.core.Watch
 import app.swarm.core.channelsRead
+import app.swarm.core.coordinatorModel
 import app.swarm.core.fromMain
 import app.swarm.core.fromWatch
 import app.swarm.core.here
 import app.swarm.core.isChannel
 import app.swarm.core.newChannelId
+import app.swarm.core.threadPick
 import app.swarm.core.watchDefault
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -153,6 +155,8 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
     var channel by remember { mutableStateOf(shown ?: idea?.let { Project(it.id, it.name, it.purpose, icon = it.icon) } ?: Project(newChannelId(), "")) }
     val modelBefore = remember { state.here(before?.picks?.get(Project.WATCHES)) }
     var model by remember { mutableStateOf(modelBefore) }
+    val threadsBefore = remember { before?.let(state::threadPick) }
+    var threads by remember { mutableStateOf(threadsBefore) }
     var styling by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     if (deleting) {
@@ -174,6 +178,7 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
                 if (channel.color.isNotEmpty()) swarm.saveProject(channel, channel.copy(color = ""))
             }
             if (model != modelBefore) swarm.setWatchDefault(channel.id, model)
+            if (threads != threadsBefore) swarm.setThreadDefault(channel.id, threads)
             if (shown == null) onOpen(channel.id); onClose()
         },
         // Closing by a stray press would lose what was typed.
@@ -186,6 +191,7 @@ fun ChannelDialog(shown: Project?, state: SwarmState, swarm: SwarmController, on
             label = { Text("Purpose") }, placeholder = { Text("What it's for, what matters to you here, and what the AI should or shouldn't do") },
         )
         WatchDefault(channel, model, state, swarm) { model = it }
+        ModelRow("Model for threads", threads, state.followed("channel's chat", state.coordinatorModel(channel)), state, swarm) { threads = it }
         if (shown != null && shown.id != MAIN_CHANNEL.id) TextButton({ deleting = true }) { Text("Delete channel", color = MaterialTheme.colorScheme.error) }
     }
 }
@@ -315,7 +321,7 @@ fun WatchReport(message: Message, state: SwarmState, swarm: SwarmController, pla
 /** What the watches in a channel or project run on, unless one has its own. */
 @Composable
 fun WatchDefault(project: Project, picked: ModelRef?, state: SwarmState, swarm: SwarmController, onPick: (ModelRef?) -> Unit) = ModelRow(
-    "Model for watches", picked, "Follow the ${if (project.isChannel) "channel's chat" else "coordinator"}" + (state.coordinator(project.id)?.model ?: state.settings.model)?.let { " (${it.model})" }.orEmpty(), state, swarm, onPick,
+    "Model for watches", picked, state.followed(if (project.isChannel) "channel's chat" else "coordinator", state.coordinatorModel(project)), state, swarm, onPick,
 )
 
 /** The same, applied as it's picked. */
@@ -440,7 +446,7 @@ fun WatchDialog(project: Project, shown: Watch, new: Boolean, state: SwarmState,
                 }
             }
         }
-        ModelRow("Model", model, "Follow the ${if (project.isChannel) "channel" else "project"}" + state.watchDefault(project)?.let { " (${it.model})" }.orEmpty(), state, swarm) { model = it }
+        ModelRow("Model", model, state.followed(if (project.isChannel) "channel" else "project", state.watchDefault(project)), state, swarm) { model = it }
         if (devices.size > 1) {
             Text("Runs on", style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { devices.forEach { (id, name) -> FilterChip(on == id, { on = id }, { Text(name) }) } }

@@ -97,7 +97,7 @@ internal class Lender(
         alive(wire, turn) {
             suspend fun say(told: Told) = turn.withLock { wire.send(told) }
             try {
-                client.chat(provider, key(provider.id), ask.model, ask.messages.filterIsInstance<JsonObject>(), ask.tools.filterIsInstance<JsonObject>(), ask.withLooks).collect { event ->
+                client.chat(provider, key(provider.id), ask.model, ask.messages.filterIsInstance<JsonObject>(), ask.tools.filterIsInstance<JsonObject>(), ask.withLooks, ask.effort).collect { event ->
                     say(when (event) {
                         is ChatEvent.Text -> Told.Said(event.text)
                         is ChatEvent.Reasoning -> Told.Said(event.text, thinking = true, field = event.field)
@@ -189,14 +189,14 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         throw ChatException("Can't reach ${nameOf(device)}. Open Swarm there, then try again.", e)
     }
 
-    fun model(device: String, providerId: String, model: String) = object : FarModel {
+    fun model(device: String, providerId: String, model: String, effort: String = "") = object : FarModel {
         override fun chat(messages: List<JsonObject>, tools: List<JsonObject>, withLooks: Boolean): Flow<ChatEvent> = flow {
             var failed: ChatException? = null
             val events = Channel<ChatEvent>(Channel.BUFFERED)
             coroutineScope {
                 launch {
                     try {
-                        talk(device, Ask.Chat(providerId, model, JsonArray(messages), JsonArray(tools), withLooks)) { wire ->
+                        talk(device, Ask.Chat(providerId, model, JsonArray(messages), JsonArray(tools), withLooks, effort)) { wire ->
                             while (true) when (val told = wire.next(device)) {
                                 is Told.Said -> events.send(if (told.thinking) ChatEvent.Reasoning(told.text, told.field) else ChatEvent.Text(told.text))
                                 is Told.Wants -> events.send(ChatEvent.Calls(told.calls))

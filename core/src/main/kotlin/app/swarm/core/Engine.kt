@@ -304,7 +304,7 @@ internal class Engine(
     }
 
     private fun ask(work: Work, messages: List<JsonObject>, tools: List<JsonObject> = emptyList(), withLooks: Boolean = false) =
-        work.far?.chat(messages, tools, withLooks) ?: client.chat(work.provider, work.key, work.model.model, messages, tools, withLooks)
+        work.far?.chat(messages, tools, withLooks) ?: client.chat(work.provider, work.key, work.model.model, messages, tools, withLooks, work.model.effort)
 
     /** Wherever a secret got into the chat from, like a file a command wrote, it goes no further. */
     private fun veiled(messages: List<JsonObject>) = vault?.veil?.let { veil -> messages.map(veil::hide) } ?: messages

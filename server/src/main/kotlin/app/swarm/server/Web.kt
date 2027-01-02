@@ -5,6 +5,7 @@ import app.swarm.core.ChatException
 import app.swarm.core.MAX_NOTE
 import app.swarm.core.MAX_NOTES
 import app.swarm.core.MEMORY_PROMPT
+import app.swarm.core.EFFORTS
 import app.swarm.core.ModelRef
 import app.swarm.core.NoModelListException
 import app.swarm.core.Permission
@@ -404,6 +405,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         fun on() = b.flag("on") == true
         fun texts(name: String) = b.list(name).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         fun model() = ModelRef(need("provider"), need("model").take(200), b.text("device"))
+        fun model() = ModelRef(need("provider"), need("model").take(200), b.text("device"), effort = b.text("effort").orEmpty().takeIf { it in EFFORTS }.orEmpty())
         fun safely(url: String) { if (isExposed(url)) throw ChatException("That address isn't encrypted, so your key and chats could be read on the way. Use https.") }
         when (what) {
             "chat" -> a.type(need("text").take(50_000))
