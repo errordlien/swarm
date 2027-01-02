@@ -486,6 +486,37 @@ the clock while it has something to run; it doesn't start with Windows. On Andro
 it runs in the background, at a time Android picks, so it can be late. Anything that
 needs your OK waits for you, up to 12 hours.
 
+### Pausing everything
+
+**Pause all background work**, at the top of Activity, holds every watch, task, thread and
+coordinator, and reading chats for memory, on your server and all your devices. What was
+going stops before its next step and carries on from there. What you ask yourself still gets
+an answer.
+
+## Notifications
+
+With [your server](#your-server-does-the-work) doing the work, it tells your devices when an
+answer is ready, a thread has finished, a watch or task has something to say, something failed
+or a tool needs your OK. Each notification is its own, and stays until you swipe it away, open
+its chat or settle its question.
+
+- **Allow** and **Don't allow** are on a question if all of what would run fits in the
+  notification. Otherwise it opens Swarm, so you can read it first. Allow counts once, and
+  needs the phone unlocked.
+- An answer that came within a minute only notifies the device you asked from.
+- **On Android it works with Swarm closed.** Your server wakes the phone through Google, by the
+  push gateway that Honeycomb runs for Nectar, so push has to be on there. Or choose an app like
+  [ntfy](https://ntfy.sh) under Activity (UnifiedPush). Neither is told anything but that
+  Swarm has something: the phone then asks your server what, over their own encrypted link.
+  They do learn when that happens. **Try it** shows if it works.
+- **On Windows** closing the window leaves Swarm beside the clock, where it keeps listening. It
+  doesn't start with Windows.
+- **The browser page** can do it while it's open in a tab. Turn that on under Activity.
+- On a locked screen, Android shows only what kind of thing it is, if you have it hide private
+  notifications.
+
+Without a server, each device tells you about its own work while it runs.
+
 ## Projects
 
 A project keeps chats together, with instructions and files that every chat in it

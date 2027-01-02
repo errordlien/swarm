@@ -80,6 +80,8 @@ data class Device(
     val home: Boolean = false,
     /** What its Swarm can do for work on code. See [CODING]. */
     val coding: Int = 0,
+    /** It says itself what's worth telling the person, and can wake this device for it. */
+    val tells: Boolean = false,
 )
 
 /** One of the person's devices as their Matrix account lists it, encrypted. Whoever is on the list gets linked. */
@@ -144,7 +146,13 @@ internal sealed interface Ask {
     /** What's on the person's GitHub, answered with a [Told.Repositories]. The server has the token. */
     @Serializable data object Repositories : Ask
     /** Say how the chats are now, and keep saying it. [prints] are of those that are here already. [mail] and [awaited] are left from when this device did the work. */
-    @Serializable data class Live(val prints: Map<String, String>, val mail: List<Mail> = emptyList(), val awaited: Map<String, String> = emptyMap()) : Ask
+    @Serializable data class Live(val prints: Map<String, String>, val mail: List<Mail> = emptyList(), val awaited: Map<String, String> = emptyMap(), /** Say what's news too, since this. Null from an older Swarm, which wouldn't understand it. */ val news: Long? = null) : Ask
+    /** What's news since then, answered with a [Told.News]. It also says that this device knows of everything before. */
+    @Serializable data class News(val since: Long) : Ask
+    /** Where this device can be woken for news, or null if it needn't be. [test]: do it now, and say how that went. */
+    @Serializable data class Phone(val push: Push?, val test: Boolean = false) : Ask
+    /** The person's answer to the question in this [app.swarm.core.News]. */
+    @Serializable data class Settle(val news: Long, val answer: Answer) : Ask
     /** Whether an [Code] would get anywhere now. */
     @Serializable data object Ready : Ask
     /** Something with the files in a linked folder. A [size] means that much content comes next. [passOn]: ask the device that holds it, if this one doesn't. */
@@ -163,7 +171,7 @@ internal enum class FolderAsk { LIST, READ, VERSION, WRITE, SEARCH }
 
 @Serializable
 internal sealed interface Told {
-    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false, val lends: Boolean = false, val home: Boolean = false, val coding: Int = 0) : Told
+    @Serializable data class Hi(val name: String, val offers: List<Offer>, val folders: List<String>, val threads: Boolean = false, val projectFolders: Boolean = false, val watches: Boolean = false, val server: Boolean = false, val channels: Boolean = false, /** Whose storage on a server its chats are kept in, as a fingerprint, or null if they aren't. */ val chatsIn: String? = null, val sandbox: Boolean = false, val docs: Boolean = false, val skills: Boolean = false, val browser: Boolean = false, val lends: Boolean = false, val home: Boolean = false, val coding: Int = 0, val tells: Boolean = false) : Told
     /** Attached files it doesn't have yet. They come next, one frame each. */
     @Serializable data class Need(val files: List<String>) : Told
     /** The reply as it stands. */
@@ -202,6 +210,8 @@ internal sealed interface Told {
     @Serializable data class Repositories(val all: List<GitHubRepository>, /** Why there are none. */ val problem: String? = null) : Told
     /** The tools of each tool server that the server can use, and which it's signed in to. */
     @Serializable data class Services(val tools: Map<String, List<ServerTool>>, val signedIn: Set<String>, val vault: HomeVault? = null) : Told
+    /** What to tell the person, which questions among everything told so far are still [open], and up to when this goes. */
+    @Serializable data class News(val news: List<app.swarm.core.News>, val open: Set<Long>, val upTo: Long) : Told
     /** That's everything there was. From here on, it's news. */
     @Serializable data object Caught : Told
     @Serializable data object Ok : Told

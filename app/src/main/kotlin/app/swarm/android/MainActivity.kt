@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity(), Platform {
     override val version: String = BuildConfig.VERSION_NAME
     override val updates get() = (application as SwarmApplication).updates
     override val isDesktop = false
+    override val waking by lazy { (application as SwarmApplication).pushes.on(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity(), Platform {
         if (savedInstanceState == null) take(intent)
         if (Build.VERSION.SDK_INT >= 33) lifecycleScope.launch {
             // Only once there's something to be told about.
-            swarm.state.first { s -> s.settings.notify && (s.channels + s.projects).any { it.watching.isNotEmpty() } }
+            swarm.state.first { s -> s.settings.notify && (s.home != null || s.working || (s.channels + s.projects).any { it.watching.isNotEmpty() }) }
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notices.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { updates?.run() } }

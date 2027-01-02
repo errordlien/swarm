@@ -157,7 +157,11 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         // The page about updates says it all already.
-        Below({ UpdateBanner(state, platform, state.loaded && !(screen == Screen.SETTINGS && page == SettingsPage.UPDATES)) { openSettings(SettingsPage.UPDATES) } }) {
+        Below({
+            UpdateBanner(state, platform, state.loaded && !(screen == Screen.SETTINGS && page == SettingsPage.UPDATES)) { openSettings(SettingsPage.UPDATES) }
+            // Or a watch that stays away would be a riddle. On the page with the switch that's plain.
+            if (state.settings.resting && screen != Screen.ACTIVITY) Banner("Background work is paused.", null, "Carry on") { swarm.setResting(false) }
+        }) {
             val wide = maxWidth >= 840.dp
             if (!state.loaded) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))

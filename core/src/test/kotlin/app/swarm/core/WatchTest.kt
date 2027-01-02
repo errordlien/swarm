@@ -3,7 +3,9 @@ package app.swarm.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -108,7 +110,7 @@ class WatchTest {
         fun thread() = swarm.state.value.chats.getValue(id)
         fun stage() = swarm.state.value.stage(thread(), now())
         // What the coordinator answers is news too, and can come any time.
-        fun told() = news.count { it.title == "Beds" }
+        fun told() = news.count { it.title == "Beds" && it.kind == News.Kind.REPORT }
         swarm.archive(id, true)
         val day = 24 * 3_600_000L
         swarm.remind(id, now() + 10 * day)
@@ -123,6 +125,7 @@ class WatchTest {
         swarm.runDue()
         withTimeout(5_000) { while (told() == 0) delay(20) }
         assertEquals(Stage.IDLE, stage())
+        assertEquals(1, news.count { it.kind == News.Kind.THREAD })
         // Only once.
         swarm.runDue()
         delay(100)
@@ -243,6 +246,32 @@ class WatchTest {
         assertEquals(2, asked.size)
     }
 
+    @Test fun `with background work paused, nothing starts, and what's going waits`() = runBlocking {
+        swarm.setResting(true)
+        swarm.saveWatch(MAIN_CHANNEL.id, every(), runNow = true)
+        kotlinx.coroutines.delay(1_000)
+        assertTrue(asked.isEmpty())
+        assertNull(swarm.nextWatch.first())
+        // What the person asks for themselves still goes ahead.
+        assertTrue(swarm.send("Hello"))
+        until { it.open?.path()?.lastOrNull()?.text == "ok" }
+        assertEquals(1, asked.size)
+        // Paused in the middle, it waits before the model's next turn.
+        script["Check the price"] = { uses("pay", "{}") }
+        swarm.setResting(false)
+        val asks = until { s -> s.chats[WATCH + "w1"]?.messages?.lastOrNull()?.asking()?.size == 1 }.chats.getValue(WATCH + "w1").messages.last()
+        swarm.setResting(true)
+        swarm.answer(asks, 0, 0, Answer.ONCE)
+        val waiting = until { s -> s.chats[WATCH + "w1"]?.messages?.lastOrNull()?.notice == RESTING }.chats.getValue(WATCH + "w1").messages.last()
+        assertEquals(MessageState.STREAMING, waiting.state)
+        val before = asked.size
+        kotlinx.coroutines.delay(500)
+        assertEquals(before, asked.size)
+        swarm.setResting(false)
+        until { s -> s.all.flatMap { it.watching }.single().last?.outcome == WatchRun.Outcome.DONE }
+        Unit
+    }
+
     @Test fun `three failures in a row pause it`() = runBlocking {
         script["Check the price"] = { MockResponse(code = 400, body = """{"error":{"message":"Broken"}}""") }
         swarm.saveWatch(MAIN_CHANNEL.id, every(), runNow = true)
@@ -280,11 +309,13 @@ class WatchTest {
         val me = watch().on
         suspend fun cut(vararg calls: ToolCall) {
             swarm.close()
+            // All of it, or something it was still saving could land on top of what's written here.
+            scope.coroutineContext[Job]!!.cancelAndJoin()
             val store = ChatStore(folder.root)
             val at = now()
             store.saveSettings(store.loadSettings().let { s -> s.copy(projects = s.projects.map { p -> p.watch("w1") { it.copy(last = WatchRun(at)) } }) })
             store.saveChat(Conversation("watch-w1", "Price", at, at, listOf(Message("a", null, Role.USER, "Check the price", createdAt = at), Message("b", "a", Role.ASSISTANT, "", steps = calls.map { Step(calls = listOf(it)) }, createdAt = at + 1, state = MessageState.STREAMING)), "b", projectId = MAIN_CHANNEL.id))
-            scope.cancel(); scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             asked.clear()
             create()
         }

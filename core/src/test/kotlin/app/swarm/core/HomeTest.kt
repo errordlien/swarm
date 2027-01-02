@@ -2,10 +2,14 @@ package app.swarm.core
 
 import computer.iroh.presetMinimal
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
@@ -25,11 +29,15 @@ import java.util.concurrent.TimeUnit
 class HomeTest {
     @get:Rule val folder = TemporaryFolder()
     private val model = MockWebServer().apply { start() }
+    /** What passes pushes on to Google. */
+    private val google = MockWebServer().apply { start() }
     private val made = mutableListOf<Node>()
 
     private inner class Node(val name: String, val leads: Boolean = false, val dir: File = folder.newFolder(name), val secrets: Secrets = Secrets()) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val swarm = SwarmController(ChatStore(dir), secrets, scope, asksRoom = false, computer = if (name != "pc") null else ({ computerTools(it) }), usualName = name, network = Network(::presetMinimal, relayed = false), places = FolderPlaces({ LocalFiles(File(it)) }, paths = true).takeIf { name == "pc" }, runsWatches = true, leads = leads)
+        val swarm = SwarmController(ChatStore(dir), secrets, scope, asksRoom = false, computer = if (name != "pc") null else ({ computerTools(it) }), usualName = name, network = Network(::presetMinimal, relayed = false), places = FolderPlaces({ LocalFiles(File(it)) }, paths = true).takeIf { name == "pc" }, runsWatches = true, leads = leads, gateway = google.url("/_matrix/push/v1/notify").toString())
+        val told = java.util.concurrent.ConcurrentLinkedQueue<News>()
+        init { scope.launch(start = CoroutineStart.UNDISPATCHED) { swarm.news.collect { told += it } } }
         init { made += this; runBlocking { until("loading") { it.loaded } } }
         val now get() = swarm.state.value
         suspend fun until(what: String = "", test: (SwarmState) -> Boolean): SwarmState = try { withTimeout(30_000) { swarm.state.first(test) } } catch (e: kotlinx.coroutines.TimeoutCancellationException) { throw AssertionError("$name: $what. Alert: ${now.alert}. Chats: ${now.chats.values}") }
@@ -42,7 +50,7 @@ class HomeTest {
         override fun write(text: String) { this.text = text }
     }
 
-    @After fun stop() = runBlocking { made.toList().forEach { it.quit() }; model.close() }
+    @After fun stop() = runBlocking { made.toList().forEach { it.quit() }; model.close(); google.close() }
 
     private suspend fun link(server: Node, app: Node) {
         server.swarm.invite()
@@ -146,6 +154,60 @@ class HomeTest {
         // PowerShell writes it in UTF-16.
         assertEquals("ham", File(work, "out.txt").readText().filter(Char::isLetter))
         assertEquals(work.path, pc.now.run { swarmFolder(id) })
+    }
+
+    @Test fun `a closed phone is woken without saying what for, and can answer`() = runBlocking {
+        val server = server()
+        val dir = folder.newFolder("phone-files"); val secrets = Secrets()
+        var phone = Node("phone", dir = dir, secrets = secrets); val pc = Node("pc")
+        link(server, phone); link(server, pc)
+        phone.swarm.setPush(Push("token-1", google = true))
+        server.until("the phone's address") { it.settings.phones.size == 1 }
+        // Trying it out comes back right away.
+        google.enqueue(MockResponse(body = "{\"rejected\":[]}"))
+        assertNull(phone.swarm.tryPush())
+        withTimeout(10_000) { while (phone.told.none { it.title == "Notifications work" }) delay(20) }
+        assertTrue(pc.told.isEmpty())
+        google.takeRequest()
+        // While the app is open, it hears of things over its own line, so nothing goes through Google.
+        val work = folder.newFolder("work")
+        pc.swarm.goSolo(true)
+        pc.swarm.pickModel(pc.until { it.modelGroups.isNotEmpty() }.modelGroups.first().on(pc.now.home!!.id, "m1")!!)
+        pc.swarm.workIn(work.path, HERE)
+        val command = call("run_command", "{\"folder\":\"work\",\"command\":\"echo ham > out.txt\"}")
+        model.enqueue(command); model.enqueue(sse("Nope"))
+        pc.swarm.send("Secret plan")
+        val id = pc.now.openId!!
+        val first = withTimeout(20_000) { var n: News?; do { delay(20); n = phone.told.firstOrNull { it.question != null } } while (n == null); n }
+        assertTrue(first.question!!.about.any { "echo ham" in it })
+        phone.until("still open") { it.asking == setOf(first.id) }
+        assertNull(phone.swarm.settle(first.id, yes = false))
+        phone.until("settled") { it.asking == emptySet<Long>() }
+        pc.ended(id, "Nope")
+        assertEquals("That was settled already.", phone.swarm.settle(first.id, yes = true))
+        delay(4_000)
+        assertEquals(1, google.requestCount)
+        // The answer came at once, so only who asked is told.
+        assertTrue(phone.told.none { it.kind == News.Kind.REPLY })
+        phone.quit()
+        google.enqueue(MockResponse(body = "{\"rejected\":[]}"))
+        model.enqueue(command); model.enqueue(sse("done"))
+        pc.swarm.send("Go")
+        val push = withContext(Dispatchers.IO) { google.takeRequest(20, TimeUnit.SECONDS) }!!.body!!.utf8()
+        assertEquals(Phones.notice("token-1").toString(), push)
+        phone = Node("phone", dir = dir, secrets = secrets)
+        assertTrue(phone.swarm.fetchNews())
+        withTimeout(10_000) { while (phone.told.none { it.question != null }) delay(20) }
+        val asked = phone.told.single { it.question != null }
+        assertNull(phone.swarm.settle(asked.id, yes = true))
+        pc.ended(id, "done")
+        assertEquals("ham", File(work, "out.txt").readText().filter(Char::isLetter))
+        // Google says that phone is gone.
+        phone.quit()
+        google.enqueue(MockResponse(body = "{\"rejected\":[\"token-1\"]}"))
+        server.swarm.tell(News.Kind.REPORT, id, "News", "Something")
+        server.until("forgotten") { it.settings.phones.isEmpty() }
+        Unit
     }
 
     private fun SwarmState.swarmFolder(id: String) = copy(openId = id).folder
