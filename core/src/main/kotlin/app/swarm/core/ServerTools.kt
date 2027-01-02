@@ -18,6 +18,7 @@ import okhttp3.RequestBody
 import okio.BufferedSink
 import java.io.IOException
 import java.net.InetAddress
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -42,6 +43,10 @@ data class Offers(
     val browser: Boolean = false,
     /** Whether looking something up gets an empty one, which is thrown away afterwards. */
     val searchBrowser: Boolean = false,
+    /** Whether a chat can have a sandbox that stays while it works on code. */
+    val workspace: Boolean = false,
+    /** Whether an app that runs in one can be looked at in a browser there. */
+    val preview: Boolean = false,
 )
 
 /**
@@ -72,7 +77,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         val offers = if (helper == null) Offers() else try {
             quick.fetch(Request.Builder().url("${helper.address}/info").build(), WHO) { response ->
                 val body = if (response.isSuccessful) parse(response.source(100_000).readUtf8()) as? JsonObject else null
-                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1", body.text("windows") == "1", body.text("windowsDomain") == "1", body.text("browser") == "1", body.text("searchBrowser") == "1") else Offers()
+                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1", body.text("windows") == "1", body.text("windowsDomain") == "1", body.text("browser") == "1", body.text("searchBrowser") == "1", body.text("workspace") == "1", body.text("preview") == "1") else Offers()
             }
         } catch (_: ChatException) {
             null
@@ -178,6 +183,17 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         val helper = helper() ?: throw ChatException("Sign in with Matrix in Settings first, so Swarm can reach your Honeycomb.")
         return ServerLine(http, helper, "search/browser")
     }
+
+    /** A line to a browser that shows what runs in a chat's workspace. Everyone who opens one sees the same. */
+    suspend fun previewLine(chatId: String): BrowserLine {
+        val helper = helper() ?: throw ChatException("Sign in with Matrix in Settings first, so Swarm can reach your Honeycomb.")
+        return ServerLine(http, helper, "workspace/${spaceOf(chatId)}/browser")
+    }
+
+    /** The workspace of a chat there. */
+    fun workBox(chatId: String): WorkBox = ServerBox(http, helper, spaceOf(chatId))
+
+    private fun spaceOf(chatId: String) = MessageDigest.getInstance("SHA-256").digest("workspace for $chatId".encodeToByteArray()).joinToString("") { "%02x".format(it) }.take(40)
 
     /** Ends the browser there and deletes everything it kept. */
     suspend fun forgetBrowser() { ask("browser") { delete() } }

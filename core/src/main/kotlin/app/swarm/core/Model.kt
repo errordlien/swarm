@@ -349,6 +349,12 @@ data class Project(
     /** Other projects' AIs can't read it or write to it, and the other way round. */
     val apart: Boolean = false,
     val apartAt: Long = 0,
+    /** What the workspaces of its chats start with. */
+    val build: BuildSetup = BuildSetup(),
+    val buildAt: Long = 0,
+    /** Names of the secrets its commands are handed. Only the server that does the work has what they stand for, and it's the one that changes this. */
+    val secrets: List<String> = emptyList(),
+    val secretsAt: Long = 0,
 ) {
     val repositories: List<String> get() = repos.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     /** Those on GitHub, like "owner/name". Chats get a copy of each to work in. */
@@ -414,6 +420,9 @@ data class Project(
             memoryAt = if (after.memory != (before?.memory ?: true)) later(memoryAt) else memoryAt,
             apart = if (after.apart != (before?.apart ?: false)) after.apart else apart,
             apartAt = if (after.apart != (before?.apart ?: false)) later(apartAt) else apartAt,
+            // How its app starts is noted by the chats, and nobody types that.
+            build = if (after.build != (before?.build ?: BuildSetup())) runCatching { after.build.checked() }.getOrNull()?.copy(app = build.app) ?: build else build,
+            buildAt = if (after.build != (before?.build ?: BuildSetup())) later(buildAt) else buildAt,
         )
     }
 
@@ -431,6 +440,8 @@ data class Project(
         val (reposAt, repos) = pick(reposAt to repos, other.reposAt to other.repos)
         val (memoryAt, memory) = maxOf(memoryAt to memory, other.memoryAt to other.memory, compareBy({ it.first }, { it.second }))
         val (apartAt, apart) = maxOf(apartAt to apart, other.apartAt to other.apart, compareBy({ it.first }, { it.second }))
+        val (buildAt, build) = maxOf(buildAt to build, other.buildAt to other.build, compareBy({ it.first }, { it.second.toString() }))
+        val (secretsAt, secrets) = maxOf(secretsAt to secrets, other.secretsAt to other.secrets, compareBy({ it.first }, { it.second.toString() }))
         val files = (files + other.files).sortedWith(compareBy({ it.name }, { it.id }, { it.mime })).distinctBy { it.id }.filter { file ->
             val here = filesAt[file.id] ?: 0
             val there = other.filesAt[file.id] ?: 0
@@ -443,7 +454,7 @@ data class Project(
         return Project(id, name, instructions, files, namedAt, instructedAt, filesAt, folders = folders, icon = icon, color = color, iconAt = iconAt, colorAt = colorAt, group = group, groupAt = groupAt, watches = watches, docs = joinDocs(docs, other.docs), guides = joinGuides(guides, other.guides),
             picks = (picks.keys + other.picks.keys).sorted().associateWith { (picks[it] ?: ModelPick()).join(other.picks[it] ?: ModelPick()) },
             goal = goal, goalAt = goalAt, repos = repos, reposAt = reposAt, memory = memory, memoryAt = memoryAt,
-            todos = joinTodos(todos, other.todos), rules = joinRules(rules, other.rules), drafts = joinDrafts(drafts, other.drafts), apart = apart, apartAt = apartAt)
+            todos = joinTodos(todos, other.todos), rules = joinRules(rules, other.rules), drafts = joinDrafts(drafts, other.drafts), apart = apart, apartAt = apartAt, build = build, buildAt = buildAt, secrets = secrets, secretsAt = secretsAt)
     }
 
     companion object {
@@ -497,7 +508,12 @@ data class ProjectFolder(
     val at: Long = 0,
     /** Only kept so that linked devices take it out too. */
     val gone: Boolean = false,
-)
+    /** Threads all work in the folder itself, also if it's a Git repository. Otherwise each has a working tree of its own. */
+    val shared: Boolean = false,
+) {
+    /** Whether threads could have working trees of it. Only a PC's own folders have Git and commands. */
+    val forTrees: Boolean get() = kind == FolderKind.DEVICE && !readOnly
+}
 
 /** How this device reaches a [ProjectFolder]. Never leaves it, and any password is kept with the API keys. */
 @Serializable

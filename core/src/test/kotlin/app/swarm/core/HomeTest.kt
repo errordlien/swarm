@@ -169,6 +169,59 @@ class HomeTest {
         assertFalse(File(work, "new.txt").exists())
     }
 
+    @Test fun `a terminal on the PC, used from the phone`() = runBlocking {
+        val server = server()
+        val phone = Node("phone"); val pc = Node("pc")
+        link(server, phone); link(server, pc)
+        val work = folder.newFolder("work").also { File(it, "sub").mkdir() }
+        pc.swarm.goSolo(true)
+        pc.swarm.pickModel(pc.until { it.modelGroups.isNotEmpty() }.modelGroups.first().on(pc.now.home!!.id, "m1")!!)
+        pc.swarm.workIn(work.path, HERE)
+        model.enqueue(sse("Hi"))
+        pc.swarm.send("Go")
+        val id = pc.now.openId!!
+        phone.ended(id, "Hi")
+        suspend fun runs() = phone.swarm.panel(id, PanelAsk.Runs) as PanelAnswer.Runs
+        val place = withTimeout(20_000) { var at = runs().places; while (at.isEmpty()) { delay(100); at = runs().places }; at.single() }
+        suspend fun run(command: String, at: String? = null) = (phone.swarm.panel(id, PanelAsk.Run(place.key, command, at)) as PanelAnswer.Started).run.id
+        suspend fun output(run: String) = phone.swarm.panel(id, PanelAsk.Output(run, 0)) as PanelAnswer.Output
+        suspend fun ended(run: String) = withTimeout(30_000) { var out = output(run); while (out.run.running) { delay(50); out = output(run) }; out }
+        val first = ended(run("echo ham > out.txt\necho fine\ncd sub"))
+        assertEquals("fine" to 0, first.text.trim() to first.run.exit)
+        assertEquals("ham", File(work, "out.txt").readText().filter(Char::isLetter))
+        // The next one goes on from there.
+        assertEquals(File(work, "sub").canonicalPath, File(first.run.at).canonicalPath)
+        ended(run("echo egg > here.txt", first.run.at)); assertTrue(File(work, "sub/here.txt").exists())
+        assertEquals(3, ended(run("exit 3")).run.exit)
+        // What goes on for long is seen as it goes, and can be stopped.
+        val long = run("echo began; sleep 60; echo over > late.txt")
+        withTimeout(20_000) { while ("began" !in output(long).text) delay(50) }
+        phone.swarm.panel(id, PanelAsk.Stop(long))
+        assertEquals("Stopped.", ended(long).run.note)
+        assertEquals(4, runs().runs.size)
+        assertTrue(runCatching { phone.swarm.panel(id, PanelAsk.Run("picked:/etc", "ls")) }.exceptionOrNull() is ChatException)
+    }
+
+    @Test fun `a project's secrets stay on the server`() = runBlocking {
+        val keep = Secrets()
+        val server = Node("server", leads = true, secrets = keep); val phone = Node("phone")
+        link(server, phone)
+        phone.swarm.saveProject(Project(name = "Shop"))
+        val project = phone.now.projects.single()
+        server.until("the project") { it.projects.isNotEmpty() }
+        phone.swarm.panel(project.id, PanelAsk.Secret("API_KEY", "s3cret-value"))
+        assertEquals(listOf("API_KEY"), phone.until("its name") { it.project(project.id)?.secrets?.isNotEmpty() == true }.project(project.id)!!.secrets)
+        assertTrue("s3cret-value" in keep.text!!)
+        assertFalse(phone.dir.walk().filter { it.isFile }.any { "s3cret-value" in it.readText() } || "s3cret-value" in phone.secrets.text.orEmpty())
+        assertTrue(runCatching { phone.swarm.panel(project.id, PanelAsk.Secret("PATH", "x")) }.exceptionOrNull() is ChatException)
+        // What else it builds with is the phone's to change, and doesn't touch those.
+        phone.swarm.saveProject(project.copy(build = BuildSetup("npm ci", listOf("java"), listOf("npm"))), project)
+        val build = server.until("the setup") { it.project(project.id)?.build?.script == "npm ci" }.project(project.id)!!
+        assertEquals(listOf("registry.npmjs.org") to listOf("API_KEY"), build.build.sites to build.secrets)
+        phone.swarm.deleteProject(project.id)
+        withTimeout(20_000) { while ("s3cret-value" in keep.text!!) delay(50) }
+    }
+
     @Test fun `a closed phone is woken without saying what for, and can answer`() = runBlocking {
         val server = server()
         val dir = folder.newFolder("phone-files"); val secrets = Secrets()

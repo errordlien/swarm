@@ -51,6 +51,7 @@ import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -334,7 +335,8 @@ class SwarmController(
     }
     init { store.docOf = { id -> state.value.settings.projects.firstOrNull { p -> p.docs.any { id in it.files } }?.id } }
     private val browsing = Browsing(scope, Browsers())
-    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools, { here })
+    private val workspaces = Workspaces(scope, serverTools::workBox).also { it.onApp = ::noteApp }
+    private val engine = Engine(store, client, computer, { state.value.settings }, keys::get, signIn, tools, grants, pdf, serverTools, localCode, picksImages, ::nearBox, if (browses) Pair(browsing, suspend { browserPlace() }) else null, Rooms(asks = asksRoom), passwords?.let { Vault(it, { keys[VAULT_KEY].takeIf { _ -> state.value.settings.vault != null } }) }, { deviceName }, ::gotTools, { here }, workspaces, ::building)
     /** Whether tool servers can be programs on this device. */
     val runsPrograms: Boolean get() = computer != null
     private val documents = Documents(store, pdf)
@@ -384,6 +386,7 @@ class SwarmController(
                     .onFailure { keysUnreadable = true; problem = "Your saved API keys couldn't be read. Restart Swarm, or enter them again in Settings." }
                 runCatching { store.pruneFiles((chats.flatMap { c -> c.messages.flatMap { it.files } } + settings.projects.flatMap { it.files }).map { it.id }.toSet() + settings.projects.flatMap { p -> p.docs.flatMap { it.files } }) }
                 if (store.unreadable == 0) runCatching { engine.checkouts.tidy(chats.map { it.id }.toSet()) }
+                if (places?.paths == true) scope.launch(Dispatchers.IO) { runCatching { folders.trees.tidy() } }
                 mutable.update { it.copy(loaded = true, settings = settings.copy(me = links.own() ?: settings.me), chats = chats.associateBy { c -> c.id }, withKey = keys.keys.toSet(), alert = problem, homeId = settings.homeDevice?.id?.takeIf { !leads }, asking = if (leads || settings.homeDevice == null) emptySet() else null) }
                 scope.launch(Dispatchers.IO) { store.lockOld() }
                 if (settings.devices.isNotEmpty()) scope.launch { links.start() }
@@ -516,6 +519,7 @@ class SwarmController(
         mutable.update { s ->
             s.copy(projectId = s.projectId?.takeIf { it != id }, settings = s.settings.copy(projects = s.settings.projects.map { if (it.id == id) Project(id, "", deleted = true) else it }, threadModels = s.settings.threadModels - id))
         }
+        dropLooseSecrets()
         saveSettings()
         links.changed()
     }
@@ -658,6 +662,7 @@ class SwarmController(
         if (state.value.chats[id]?.busy == true || state.value.home == null) halt(id)
         browsing.forget(id)
         scope.launch(Dispatchers.IO) { engine.checkouts.forget(id) }
+        workspaces.forget(id)
         dropMail(setOf(id))
         mutable.update { s ->
             val chat = s.chats[id] ?: return@update s
@@ -865,7 +870,7 @@ class SwarmController(
     /** Finds the folders that [chat]'s replies changed files in. */
     private fun undoPlaces(chat: Conversation): (KeptEdit) -> FolderFiles {
         val project = state.value.project(chat.projectId)
-        val mounts = folders.mounts(project?.links.orEmpty())
+        val mounts = folders.mounts(project?.links.orEmpty(), tree = treeFor(chat))
         return { kept ->
             val repository = kept.copies?.let { project?.onGitHub.orEmpty().firstOrNull { "repository ${it.lowercase()}" == kept.key } ?: throw ChatException("That repository isn't linked to the project any more.") }
             when {
@@ -877,12 +882,15 @@ class SwarmController(
         }
     }
 
+    /** Threads work side by side, so each has working trees of its own. */
+    private fun treeFor(chat: Conversation): String? = if (chat.isThread) treeOf(chat.id) else null
+
     /** The folder picked for [chat] itself. */
-    private fun picked(chat: Conversation): Mount? {
+    private fun picked(chat: Conversation, beside: List<Mount> = emptyList()): Mount? {
         val path = chat.folder ?: return null
         if (!leads) return state.value.allowed(path, null)?.let { Mount("", it, it, readOnly = false, LocalFiles(File(it))) }
         val device = chat.tied?.takeIf { it != HERE } ?: chat.model?.device ?: return null
-        return folders.picked(device, path, emptyList()).also { links.lentFolders[it.key] = device }
+        return folders.picked(device, path, beside).also { links.lentFolders[it.key] = device }
     }
 
     fun stop() {
@@ -971,7 +979,9 @@ class SwarmController(
     }
 
     /** A project can be deleted on another device while its threads work here. */
-    private fun endLostTeams() = if (state.value.home != null) Unit else state.value.settings.projects.filter { it.deleted }.forEach { project ->
+    private fun endLostTeams() = dropLooseSecrets().also { stopLostTeams() }
+
+    private fun stopLostTeams() = if (state.value.home != null) Unit else state.value.settings.projects.filter { it.deleted }.forEach { project ->
         val s = state.value
         val team = s.chats.values.filter { it.projectId == project.id && (it.isThread || it.isCoordinator) }
         if (team.any { chat -> chat.busy || s.mailFor(chat.id).isNotEmpty() }) stopTeam(project.id)
@@ -1336,7 +1346,7 @@ class SwarmController(
             return true
         }
         val away = started.folder?.takeIf { leads }?.let { path -> (started.tied?.takeIf { it != HERE } ?: model.device)?.let { it to path } }
-        val mounts = folders.mounts(linked).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
+        val mounts = folders.mounts(linked, tree = treeFor(started)).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
         // Taken together with the address, in case Settings changes both while the reply is going.
         val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, recorder = Recorder(engine.undoing, started.id, reply.id), repos = project?.onGitHub.orEmpty(), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
             far = borrowed?.second, lent = if (leads) { have -> links.lent(mounts, turn?.alone != null, have) } else null,
@@ -1660,10 +1670,110 @@ class SwarmController(
     }
 
     private suspend fun beside(chatId: String, ask: PanelAsk): PanelAnswer {
-        if (chatId !in state.value.chats) throw ChatException("That chat is gone.")
+        if (ask is PanelAsk.Secret) { keepSecret(chatId, ask.name, ask.value); return PanelAnswer.Done }
+        val chat = state.value.chats[chatId] ?: throw ChatException("That chat is gone.")
+        if (ask is PanelAsk.Pull) { care.act(chatId, ask); return PanelAnswer.Done }
+        val project = state.value.project(chat.projectId)
+        val linked = folders.mounts(project?.links.orEmpty(), tree = treeFor(chat))
+        val mounts = linked + listOfNotNull(picked(chat, linked))
+        return terminal(chat, ask, mounts, project) ?: engine.workbench(chatId, mounts, project?.onGitHub.orEmpty()).answer(ask)
+    }
+
+    /** What the terminal beside a chat is asked, or null if this isn't for it. */
+    private suspend fun terminal(chat: Conversation, ask: PanelAsk, mounts: List<Mount>, project: Project?): PanelAnswer? {
+        val repos = project?.onGitHub.orEmpty()
+        suspend fun space() = if (repos.isEmpty()) null else engine.space(chat.id, mounts, repos)
+        workspaces.used(chat.id)
         return when (ask) {
-            is PanelAsk.Pull -> { care.act(chatId, ask); PanelAnswer.Done }
+            PanelAsk.Runs -> {
+                val space = space()
+                val places = mounts.filter { !it.readOnly && (folders.forCommands(it.key) != null || links.shell(it.key) != null) }.map { WorkPlace(it.key, it.name.ifEmpty { it.where }, it.where) } +
+                    space?.kit?.copies.orEmpty().map { (name, copy) -> WorkPlace(copy.key, name, "github.com/${copy.repository}", repository = true) }
+                PanelAnswer.Runs(
+                    places, workspaces.runs(chat.id).map { it.now }, if (repos.isNotEmpty() && space == null) "Commands for repositories run on your Honeycomb. Its admin turns on \"Run code\" there, under AI tools, and it may need an update." else null,
+                    workspaces.trouble(chat.id), project?.build?.app, space?.previews == true,
+                )
+            }
+            is PanelAsk.Run -> {
+                val command = ask.command.trim().ifEmpty { throw ChatException("There's no command to run.") }
+                if (command.length > MAX_COMMAND) throw ChatException("That's too long for a command. Put it in a file and run that.")
+                val space = space()
+                val name = space?.kit?.copies?.entries?.firstOrNull { it.value.key == ask.key }?.key
+                val run = if (name != null) workspaces.inCopy(chat.id, name, command, ask.at, emptyList(), null, RunBy.PERSON, space.kit) else {
+                    val here = folders.forCommands(ask.key)?.folder
+                    val device = if (here != null) null else links.shell(ask.key) ?: throw ChatException("Commands can't run there now. Is Swarm open on the PC that has the folder, and up to date?")
+                    if (mounts.none { it.key == ask.key && !it.readOnly }) throw ChatException("This chat doesn't work in that folder any more.")
+                    workspaces.start(chat.id, ask.key, command, RunBy.PERSON, ask.at.orEmpty(), veil = engine.vault?.veil) { run ->
+                        val at = ask.at?.ifEmpty { null }
+                        val ended = if (here != null) runShell(at?.let(::File) ?: here, command, run::say) else links.borrower.shell(device!!, ask.key, command, at, run::say)
+                        run.end(ended.exit, ended.at, ended.note)
+                    }
+                }
+                PanelAnswer.Started(run.now)
+            }
+            is PanelAsk.Start -> {
+                val space = space()
+                val name = space?.kit?.copies?.entries?.firstOrNull { it.value.key == ask.key }?.key ?: throw ChatException("Apps run in a copy of a repository, and there's none to run this in.")
+                val run = workspaces.startApp(chat.id, name, ask.command.trim().ifEmpty { throw ChatException("Say how the app starts, like npm run dev.") }, ask.port, emptyList(), space.kit)
+                noteApp(chat.id, AppCommand(ask.command.trim(), ask.port, name))
+                PanelAnswer.Started(run.now)
+            }
+            is PanelAsk.Output -> workspaces.find(chat.id, ask.id).let { run ->
+                // In this order, or the end of what it said could be missed.
+                val now = run.now
+                run.output(ask.from).let { (text, upTo) -> PanelAnswer.Output(text, upTo, now) }
+            }
+            is PanelAsk.Stop -> { workspaces.stop(chat.id, ask.id); PanelAnswer.Done }
+            is PanelAsk.Show -> {
+                val run = workspaces.find(chat.id, ask.id)
+                if (run.port == null || !run.now.running) throw ChatException("That app isn't running any more.")
+                if (!workspaces.answers(chat.id, run, 20)) throw ChatException("Nothing answers on port ${run.port} yet. See what the app says, and try again.")
+                val place = PREVIEW + chat.id
+                // The AI may be in the middle of something there.
+                if (browsing.place(chat.id) != place || !chat.busy) browsing.open(chat.id, "http://localhost:${run.port}/".toHttpUrl(), home = true, at = place)
+                PanelAnswer.Shown(place)
+            }
+            else -> null
         }
+    }
+
+    /** What a chat's workspace starts with. The secrets are only here, on what does the work. */
+    private fun building(chatId: String): Pair<BuildSetup, Map<String, String>> {
+        val project = state.value.project(state.value.chats[chatId]?.projectId) ?: return BuildSetup() to emptyMap()
+        // It came from another device, so it's looked at again.
+        return (runCatching { project.build.checked() }.getOrNull() ?: BuildSetup()) to project.secrets.mapNotNull { name -> keys[project.id + PROJECT_SECRET + name]?.let { name to it } }.toMap()
+    }
+
+    private fun noteApp(chatId: String, app: AppCommand) {
+        val project = state.value.project(state.value.chats[chatId]?.projectId)?.takeIf { it.build.app != app } ?: return
+        mutable.update { s -> s.withProject(project.id) { it.copy(build = it.build.copy(app = app), buildAt = maxOf(now(), it.buildAt + 1)) } }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Keeps what a project's secret stands for, or forgets it. It never leaves this device again, except to the commands it's for. */
+    private suspend fun keepSecret(projectId: String, name: String, value: String?) {
+        val project = state.value.project(projectId) ?: throw ChatException("That project was deleted.")
+        if (!BuildSetup.isSecretName(name)) throw ChatException("Use letters, digits and _ for the name, like API_KEY.")
+        if (keysUnreadable) throw ChatException("The saved keys couldn't be read, so this would be lost. Restart Swarm first.")
+        if (value != null) {
+            if (value.isBlank() || value.length > BuildSetup.MAX_SECRET || '\u0000' in value) throw ChatException("That's empty, or too long for a secret.")
+            if (name !in project.secrets && project.secrets.size >= BuildSetup.MOST_SECRETS) throw ChatException("A project can have ${BuildSetup.MOST_SECRETS} secrets at most.")
+            keys[projectId + PROJECT_SECRET + name] = value
+        } else keys.remove(projectId + PROJECT_SECRET + name)
+        mutable.update { s -> s.withProject(projectId) { it.copy(secrets = (it.secrets - name + listOfNotNull(name.takeIf { value != null })).sorted(), secretsAt = maxOf(now(), it.secretsAt + 1)) } }
+        withContext(NonCancellable) { saveKeys() }
+        saveSettings()
+        links.changed()
+    }
+
+    /** Secrets go with their project. */
+    private fun dropLooseSecrets() {
+        if (keysUnreadable) return
+        val gone = state.value.settings.projects.filter { it.deleted }.map { it.id }.toSet()
+        val loose = keys.keys.filter { PROJECT_SECRET in it && it.substringBefore('#') in gone }.ifEmpty { return }
+        loose.forEach(keys::remove)
+        scope.launch { saveKeys() }
     }
 
     /** What a linked device needs of these projects' documents to write a reply. Nothing if its Swarm is too old. */
@@ -3427,7 +3537,14 @@ class SwarmController(
             saveSettings()
         }
 
-        private fun holders(key: String): Set<String> = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == key } }?.on?.keys ?: lentFolders[key]?.let(::setOf).orEmpty()
+        private fun holders(key: String): Set<String> = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == splitTree(key).first } }?.on?.keys ?: lentFolders[key]?.let(::setOf).orEmpty()
+        /** The device that can run the person's commands in this folder, if there's one. */
+        fun shell(key: String): String? {
+            val link = state.value.all.firstNotNullOfOrNull { p -> p.links.firstOrNull { it.id == splitTree(key).first } }
+            if (link?.readOnly == true || (link != null && link.kind != FolderKind.DEVICE)) return null
+            return state.value.settings.devices.filter { it.id in holders(key) && it.coding >= TERMINAL && state.value.reached[it.id] != false }.maxByOrNull { state.value.reached[it.id] == true }?.id
+        }
+
         /** Which device each picked folder is on, by what it's called in [FarPlace.folders]. */
         val lentFolders = ConcurrentHashMap<String, String>()
 
@@ -4099,13 +4216,13 @@ class SwarmController(
 
     private inner class Browsers : BrowserPlaces {
         override suspend fun chosen() = browserPlace()
-        override fun name(place: String) = nameOf(place)
-        override suspend fun line(place: String): BrowserLine = when (place) {
+        override fun name(place: String) = if (isPreview(place)) "the workspace" else nameOf(place)
+        override suspend fun line(place: String): BrowserLine = if (isPreview(place)) serverTools.previewLine(place.removePrefix(PREVIEW)) else when (place) {
             HERE -> (pcBrowser ?: throw ChatException("There's no browser on this device that Swarm can use.")).connect()
             BrowserPlace.HONEYCOMB -> serverTools.browserLine()
             else -> links.browser(place)
         }
-        override fun atHome(place: String): (suspend (String) -> Boolean)? = when (place) {
+        override fun atHome(place: String): (suspend (String) -> Boolean)? = if (isPreview(place)) null else when (place) {
             HERE -> PublicOnly::hides
             // That one can't reach it in the first place.
             BrowserPlace.HONEYCOMB -> null
@@ -4280,6 +4397,9 @@ class SwarmController(
         private const val OFFERS_MS = 20_000L
         /** About 15,000 tokens, which fits most local models. */
         private const val MAX_RECENT = 60_000
+        private const val MAX_COMMAND = 16_000
+        /** After a project's id and before a secret's name. With a # it stays on this device. */
+        private const val PROJECT_SECRET = "#secret-"
         /** Tokens of skills that go to a device that can't make room for them itself. */
         private const val OLD_SKILLS = 4_000
         private const val MAX_RECENT_MESSAGES = 60

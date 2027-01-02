@@ -1,5 +1,10 @@
 package app.swarm.desktop
 
+import app.swarm.core.AppCommand
+import app.swarm.core.BuildSetup
+import app.swarm.core.RunBy
+import app.swarm.core.TermRun
+import app.swarm.ui.BuildSettings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +50,7 @@ import app.swarm.core.HiveCopy
 import app.swarm.core.LocalFiles
 import app.swarm.core.MAIN_CHANNEL
 import app.swarm.core.Mail
+import app.swarm.core.LineNote
 import app.swarm.core.Message
 import app.swarm.core.MessageState
 import app.swarm.core.ModelRef
@@ -54,11 +60,16 @@ import app.swarm.core.PcBrowser
 import app.swarm.core.Permission
 import app.swarm.core.Plan
 import app.swarm.core.Project
+import app.swarm.core.WorkPlace
+import app.swarm.core.PanelAsk
+import app.swarm.core.PanelAnswer
+import app.swarm.core.FolderEntry
+import app.swarm.core.ChangedFile
+import app.swarm.core.PullState
+import app.swarm.core.PullCheck
+import app.swarm.core.Pull
 import app.swarm.core.ProjectFolder
 import app.swarm.core.Provider
-import app.swarm.core.Pull
-import app.swarm.core.PullCheck
-import app.swarm.core.PullState
 import app.swarm.core.Repeat
 import app.swarm.core.Role
 import app.swarm.core.Screen
@@ -94,6 +105,9 @@ import app.swarm.ui.DOCS
 import app.swarm.ui.DeviceCheckDialog
 import app.swarm.ui.DocEditor
 import app.swarm.ui.DocPopup
+import app.swarm.ui.CodeDesk
+import app.swarm.ui.CodePart
+import app.swarm.ui.OpenFile
 import app.swarm.ui.Edits
 import app.swarm.ui.GuideEditor
 import app.swarm.ui.HoneyButton
@@ -783,8 +797,38 @@ class ScreensTest {
         val chat = Conversation("pulls", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1), Message("b", "a", Role.ASSISTANT, "The pull request is open.", createdAt = 2), news, Message("d", "x-github-team", Role.ASSISTANT, "Having a look.", createdAt = 4)), "d", pulls = listOf(failed, ready, ready.copy(number = 5, title = "Old one", state = PullState.MERGED, ready = false)))
         ChatStore(folder.root).saveChat(chat)
         draw("pulls-wide", 1180, 700, dark = true, open = "pulls")
-        draw("pulls-panel", 520, 1500, dark = false, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!, DesktopPlatform()) {} }
+        draw("pulls-panel", 520, 1500, dark = false, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!.state.value, swarm!!, DesktopPlatform(), CodeDesk()) {} }
         draw("pulls-phone", 400, 500, dark = false, open = "pulls")
+    }
+
+    @Test fun `draws the changes and files beside a chat`() {
+        val was = "fun total(prices: List<Int>): Int {\n    var sum = 0\n    for (p in prices) sum += p\n    return sum\n}\n"
+        val now = "fun total(prices: List<Int>): Int {\n    val sum = prices.sum()\n    // With GST\n    return sum * 11 / 10\n}\n"
+        val chat = Conversation("desk", "Quotes", 1, 1, listOf(Message("a", null, Role.USER, "Add GST to quotes", createdAt = 1)), "a", folder = folder.root.path)
+        val file = ChangedFile("k", "src/Quote.kt", EditKind.CHANGED, 3, 3)
+        val answers: suspend (PanelAsk) -> PanelAnswer = { asked ->
+            when (asked) {
+                is PanelAsk.Changes -> PanelAnswer.Changes(listOf(WorkPlace("k", "quotes", "github.com/acme/quotes", repository = true)), listOf(file, ChangedFile("k", "src/main/kotlin/QuoteTest.kt", EditKind.MADE, 12, 0), ChangedFile("k", "old.png", EditKind.DELETED)))
+                is PanelAsk.Change -> PanelAnswer.Change(was, now)
+                PanelAsk.Runs -> PanelAnswer.Runs(
+                    listOf(WorkPlace("k", "quotes", "github.com/acme/quotes", repository = true), WorkPlace("f", "Plans", "D:\\Plans on My PC")),
+                    listOf(TermRun("1", "k", "npm ci", RunBy.SETUP, running = false, exit = 0), TermRun("2", "k", "npm test", RunBy.AI, running = false, exit = 1, note = "It tried to reach sites it isn't allowed: example.com."), TermRun("3", "k", "npm run dev", RunBy.APP, port = 5173), TermRun("4", "f", "git status", RunBy.PERSON, running = false, exit = 0)),
+                    app = AppCommand("npm run dev", 5173, "quotes"), shows = true,
+                )
+                is PanelAsk.Output -> PanelAnswer.Output(if (asked.id == "3") "VITE v7.1.2  ready in 312 ms\n\n  Local:   http://localhost:5173/\n" else "On branch main\nnothing to commit, working tree clean\n", 60, TermRun(asked.id, "k", "", RunBy.AI))
+                else -> PanelAnswer.Folder(listOf(FolderEntry("docs", true), FolderEntry("src", true), FolderEntry("README.md", false), FolderEntry("run.sh", false)))
+            }
+        }
+        val note = LineNote("k", "quotes/src/Quote.kt", 4, false, "    return sum * 11 / 10", "Round this to the cent.")
+        fun desk(part: CodePart) = CodeDesk().apply { shown = true; this.part = part; unfolded += "k" to "src/Quote.kt"; notes = listOf(note); writing = note.copy(line = 3, text = "Say which rate") }
+        var swarm: SwarmController? = null
+        fun panel(name: String, desk: CodeDesk, dark: Boolean) = draw(name, 560, 760, dark, open = null, before = { swarm = it }) { CodePanel(chat, swarm!!.state.value, swarm!!, DesktopPlatform(), desk, answers) {} }
+        panel("desk-changes", desk(CodePart.CHANGES), dark = true)
+        panel("desk-files", desk(CodePart.FILES), dark = false)
+        panel("desk-terminal", desk(CodePart.TERMINAL), dark = true)
+        val built = Project(name = "Quotes", repos = "acme/quotes", secrets = listOf("API_KEY"), build = BuildSetup("npm ci", listOf("java"), listOf("registry.npmjs.org")))
+        draw("desk-build", 560, 1000, dark = false, open = null, before = { swarm = it }) { androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) { BuildSettings(built, swarm!!) } }
+        panel("desk-editor", desk(CodePart.FILES).apply { this.file = OpenFile("k", "src/Quote.kt", now + "\n", now, "1") }, dark = true)
     }
 
     @Test fun `draws changes to code`() {

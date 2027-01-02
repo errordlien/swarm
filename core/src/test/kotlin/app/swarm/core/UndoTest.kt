@@ -122,4 +122,25 @@ class UndoTest {
         log.add("c", "m3", "k", "f", null, listOf(FileChange("x", ByteArray(1), "1", null)))
         assertEquals(1, log.kept("c").size)
     }
+
+    @Test fun `shows the person all a chat changed in a folder`() = runBlocking {
+        val swarm = open(); val work = work()
+        swarm.workIn(work.path)
+        answers += listOf(write("old.txt", "second"), write("new.txt", "a"), says("Done."), write("old.txt", "third"), says("Done."))
+        swarm.send("Go"); val id = swarm.rests().id
+        swarm.send("More"); swarm.rests()
+        val changes = swarm.panel(id, PanelAsk.Changes) as PanelAnswer.Changes
+        val place = changes.places.single()
+        assertEquals("work", place.name)
+        assertEquals(listOf("new.txt" to EditKind.MADE, "old.txt" to EditKind.CHANGED), changes.files.map { it.path to it.kind })
+        // From before the first change to how it is now.
+        assertEquals(PanelAnswer.Change("first", "third"), swarm.panel(id, PanelAsk.Change(place.key, "old.txt")))
+        assertEquals(PanelAnswer.Change(null, "a"), swarm.panel(id, PanelAsk.Change(place.key, "new.txt")))
+    }
+
+    @Test fun `puts comments on lines into one message`() {
+        val notes = listOf(LineNote("k", "r/src/a.kt", 12, false, "    val a = 1", "Why one?"), LineNote("k", "r/b.kt", null, false, "", "Not needed."))
+        assertEquals("2 comments on your changes:\n\nr/src/a.kt, line 12\n> val a = 1\nWhy one?\n\nr/b.kt\nNot needed.", notes.written())
+        assertEquals("A comment on your changes:\n\nr/src/a.kt, old line 3\n> x\nNo", listOf(LineNote("k", "r/src/a.kt", 3, true, "x", " No ")).written())
+    }
 }

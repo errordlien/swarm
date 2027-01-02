@@ -47,7 +47,7 @@ private val WEB_TOOLS = setOf(ASK_WEB, ServerTools.SEARCH, "read_web_page")
 /** Whether anything from the web was read for these messages. */
 internal fun Iterable<Message>.sawWeb(): Boolean = any { it.steps.sawWeb() || it.bringsWeb }
 @JvmName("stepsSawWeb")
-internal fun List<Step>.sawWeb(): Boolean = any { step -> step.calls.any { (it.name in WEB_TOOLS || it.name.startsWith("browser_") || SEARCHER_CALL.containsMatchIn(it.name) || ((it.name == READ_PROJECT || it.name == LIST_TODOS) && WEB_MARK in it.result.orEmpty())) && it.state != CallState.REFUSED && it.state != CallState.WAITING } }
+internal fun List<Step>.sawWeb(): Boolean = any { step -> step.calls.any { (it.name in WEB_TOOLS || it.name.startsWith("browser_") || SEARCHER_CALL.containsMatchIn(it.name) || ((it.name == READ_PROJECT || it.name == LIST_TODOS) && WEB_MARK in it.result.orEmpty())) && !isPreview(it.browser) && it.state != CallState.REFUSED && it.state != CallState.WAITING } }
 private val SEARCHER_CALL = Regex("^(${SEARCHERS.joinToString("|")})_", RegexOption.IGNORE_CASE)
 
 /**

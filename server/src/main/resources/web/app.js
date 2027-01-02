@@ -603,7 +603,7 @@ function take(news) {
   // Whatever goes wrong here, asking the server again won't help.
   try { draw() } catch (e) { console.error(e) }
   // The server has a newer page than this one. Not while they're in the middle of something.
-  if (news.build !== build && !dialog.open && ![...drafts.values()].some(d => d.text || d.files.length)) location.reload()
+  if (news.build !== build && !dialog.open && !unsavedCode() && ![...drafts.values()].some(d => d.text || d.files.length)) location.reload()
 }
 
 async function listen() {

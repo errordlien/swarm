@@ -121,6 +121,7 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
     val messages = remember { SnackbarHostState() }
     // What's typed in each chat, kept while moving around the app. "" is the new chat.
     val drafts = remember { mutableStateMapOf<String, Draft>() }
+    val desks = remember { HashMap<String, CodeDesk>() }
     // Turning the phone keeps the place.
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     // The project whose page is open. Null is the list of them.
@@ -191,7 +192,7 @@ fun SwarmApp(swarm: SwarmController, platform: Platform) {
             val onMenu = if (!wide) ({ scope.launch { drawer.open() }; Unit }) else if (folded) ({ folded = false }) else null
             val content: @Composable () -> Unit = {
                 when (screen) {
-                    Screen.CHAT -> ChatScreen(state, swarm, platform, drafts, artifact, { artifact = it }, onMenu, ::openSettings, ::openProject)
+                    Screen.CHAT -> ChatScreen(state, swarm, platform, drafts, desks, artifact, { artifact = it }, onMenu, ::openSettings, ::openProject)
                     Screen.PROJECTS ->
                         if (shown == null) ProjectList(state, swarm, onMenu, ::openProject)
                         else key(shown.id) { ProjectScreen(shown, state, swarm, platform, drafts, onBack = { looking = null }, onSettings = ::openSettings) { screen = Screen.CHAT } }

@@ -139,7 +139,9 @@ internal data class RepoCopy(
 
 /** All the copies on this device. */
 internal class Checkouts(private val store: ChatStore, private val gitHub: GitHub, private val now: () -> Long = System::currentTimeMillis) {
-    class Held { val turn = Mutex(); @Volatile var copy: RepoCopy? = null }
+    inner class Held(chatId: String) { val turn = Mutex(); @Volatile var copy: RepoCopy? = null; val onChange = { onChange(chatId) } }
+    /** Told that a file in a chat's copy changed. */
+    var onChange: (chatId: String) -> Unit = {}
 
     private val held = ConcurrentHashMap<Pair<String, String>, Held>()
     private val zips = ConcurrentHashMap<String, SoftReference<RepoZip>>()
@@ -148,7 +150,7 @@ internal class Checkouts(private val store: ChatStore, private val gitHub: GitHu
     /** The copy that [chatId] has of [repository], for one reply. */
     fun open(chatId: String, repository: String, token: String?, recorder: Recorder? = null): Checkout {
         val id = repository.lowercase()
-        return Checkout(repository, chatId, token, gitHub, held.getOrPut(chatId to id) { Held() }, {
+        return Checkout(repository, chatId, token, gitHub, held.getOrPut(chatId to id) { Held(chatId) }, {
             store.loadRepo(chatId, id)?.let { bytes -> runCatching { json.decodeFromString<RepoCopy>(bytes.decodeToString()) }.getOrNull() }
         }, { store.saveRepo(chatId, id, json.encodeToString(it).encodeToByteArray()) }, recorder) { commit -> zip(id, commit, token) }
     }
@@ -197,6 +199,7 @@ internal class Checkout(
 ) : FolderFiles {
     private var looked = false
     val short = repository.substringAfter('/')
+    val key = key(repository)
 
     /** What this device knows without asking GitHub. */
     suspend fun known(): RepoCopy? = held.turn.withLock { here() }
@@ -210,6 +213,7 @@ internal class Checkout(
         val was = held.copy
         withContext(Dispatchers.IO) { save(copy) }
         held.copy = copy
+        if (was != null && was.changes != copy.changes) held.onChange()
         // Another commit to start from is another copy.
         if (recorder != null && was?.base == copy.base && was.changes != copy.changes) note(was, copy, zip(copy.base), recorder)
         return copy
@@ -304,7 +308,7 @@ internal class Checkout(
         }
     }
 
-    private fun allowed(path: String): String = clean(path).also { at ->
+    internal fun allowed(path: String): String = clean(path).also { at ->
         if (at.isEmpty()) throw ChatException("\"$path\" isn't a file.")
         if (at.split('/').any { it.equals(".git", ignoreCase = true) }) throw ChatException("There's no .git folder here. Use push_changes to put changes on GitHub.")
     }
@@ -328,6 +332,26 @@ internal class Checkout(
         if (next.values.sumOf { it.content?.length ?: 0 } > MAX_CHANGED) throw ChatException("The changes in this copy are over ${MAX_CHANGED / 4 * 3 / 1024 / 1024} MB together, which is more than it can keep.")
         return all
     }
+
+    /** What this chat changed since its copy was made, pushed or not. */
+    suspend fun changed(most: Int): List<ChangedFile> {
+        if (known()?.changes.isNullOrEmpty()) return emptyList()
+        return with { copy, zip ->
+            withContext(Dispatchers.Default) {
+                copy.changes.entries.take(most).map { (path, change) ->
+                    val was = zip.files[path]
+                    val kind = if (change.content == null) EditKind.DELETED else if (was == null) EditKind.MADE else EditKind.CHANGED
+                    val before = if (was != null && was.size < MAX_COUNTED) zip.read(path)?.let(::plain) else null
+                    val after = change.bytes?.takeIf { it.size < MAX_COUNTED }?.let(::plain)
+                    val rows = if ((was != null && before == null) || (change.content != null && after == null)) null else compare(before.orEmpty(), after.orEmpty())
+                    ChangedFile("", path, kind, rows?.count { !it.same && it.new != null }, rows?.count { !it.same && it.old != null }, change.waits)
+                }
+            }
+        }
+    }
+
+    /** A file as it was when the copy was made, and as it is now. */
+    suspend fun versions(path: String): Pair<ByteArray?, ByteArray?> = with { copy, zip -> withContext(Dispatchers.Default) { clean(path).let { zip.read(it) to bytes(copy, zip, it) } } }
 
     /** What's different from GitHub, as the model and the person can read it. */
     suspend fun changes(): String = with { copy, zip ->
@@ -481,13 +505,34 @@ internal class Checkout(
         "This is a new copy of \"$branch\" as it is now." + if (kept.isNotEmpty()) " Your changes to ${kept.keys.take(20).joinToString()} are in it, not pushed yet." else ""
     }
 
+    /** What's different from when it was as [was], for a folder somewhere else that had that. */
+    class News(val copy: RepoCopy, /** All of it as it was downloaded, if that has to be there first. */ val whole: ByteArray?, /** With null for what's gone. */ val files: Map<String, Pair<ByteArray, String>?>) {
+        val nothing get() = whole == null && files.isEmpty()
+    }
+
+    suspend fun since(was: RepoCopy?): News = with { copy, zip ->
+        withContext(Dispatchers.Default) {
+            val afresh = was?.base != copy.base
+            val paths = if (afresh) copy.changes.keys else (was!!.changes.keys + copy.changes.keys).filter { path -> was.changes[path].let { it?.content to it?.mode } != copy.changes[path].let { it?.content to it?.mode } || (path in was.changes) != (path in copy.changes) }
+            News(copy, zip.bytes.takeIf { afresh }, paths.associateWith { path -> bytes(copy, zip, path)?.let { it to (mode(copy, zip, path) ?: PLAIN) } })
+        }
+    }
+
+    /** Takes in what was [made] in a folder that had it as [was]. What changed here meanwhile stays. Returns how that folder is then, and the paths that came. */
+    suspend fun take(was: RepoCopy, made: Map<String, Pair<ByteArray, String>?>): Pair<RepoCopy, List<String>> = with { copy, zip ->
+        if (copy.base != was.base) throw ChatException("The copy was started afresh meanwhile.")
+        val fine = made.filterKeys { was.changes[it] == copy.changes[it] }
+        keep(copy.with(zip, fine))
+        was.with(zip, made) to fine.keys.toList()
+    }
+
     /** Runs [command] on it in the sandbox, and keeps what that changed. */
     suspend fun run(command: String, sites: List<String>, seconds: Int, box: suspend (CodeJob) -> Ran): ToolResult = with { copy, zip ->
         val files = withContext(Dispatchers.Default) { mapOf("base.zip" to zip.bytes, "changes.zip" to packed(copy), "command.sh" to command.encodeToByteArray(), "before.py" to BEFORE.encodeToByteArray(), "after.py" to AFTER.encodeToByteArray()) }
         if (files.values.sumOf { it.size.toLong() } > MAX_SENT) throw ChatException("$repository is over ${MAX_SENT / 1024 / 1024} MB packed, which is more than the sandbox takes. You can still read and change its files. The checks on a pull request can test it.")
         val whole = (seconds + SPARE).coerceAtMost(if (sites.isEmpty()) 300 else 900)
         val ran = box(CodeJob("bash", "FOLDER='${short.replace(Regex("[^\\w.-]"), "_")}'\nSECONDS_LEFT=${whole - SPARE}\n$AROUND", whole, files, sites = sites))
-        val (made, problem) = withContext(Dispatchers.Default) { ran.files.firstOrNull { it.first == CHANGED }?.second?.let(::unpacked) } ?: (emptyMap<String, Pair<ByteArray, String>?>() to if (ran.exit == UNREADY) null else "What it changed was lost, as it didn't end by itself.")
+        val (made, problem) = withContext(Dispatchers.Default) { ran.files.firstOrNull { it.first == CHANGED }?.second?.let { unpackedChanges(it, ::allowed) } } ?: (emptyMap<String, Pair<ByteArray, String>?>() to if (ran.exit == UNREADY) null else "What it changed was lost, as it didn't end by itself.")
         var lost = problem
         if (made.isNotEmpty()) try { keep(copy.with(zip, made)) } catch (e: ChatException) { lost = "What it changed wasn't kept. ${e.message}" }
         ToolResult(
@@ -510,42 +555,15 @@ internal class Checkout(
         }
     }.toByteArray()
 
-    /** What came back from the sandbox, where the code could have written anything. */
-    private fun unpacked(bytes: ByteArray): Pair<Map<String, Pair<ByteArray, String>?>, String?> {
-        var list: JsonObject? = null
-        val contents = HashMap<String, ByteArray>()
-        var room = MAX_BACK
-        try {
-            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    val out = ByteArrayOutputStream()
-                    val part = ByteArray(65_536)
-                    while (true) { val n = zip.read(part); if (n < 0) break; room -= n; if (room < 0) return emptyMap<String, Pair<ByteArray, String>?>() to TOO_MUCH; out.write(part, 0, n) }
-                    if (entry.name == "list.json") list = parse(out.toByteArray().decodeToString()) as? JsonObject else contents[entry.name.removePrefix("files/")] = out.toByteArray()
-                }
-            }
-        } catch (_: ZipException) { }
-        val said = list ?: return emptyMap<String, Pair<ByteArray, String>?>() to "What it changed couldn't be read, so it wasn't kept."
-        said.text("problem")?.let { return emptyMap<String, Pair<ByteArray, String>?>() to "What it changed wasn't kept: ${visible(it).take(300)}" }
-        return (said["files"] as? JsonObject).orEmpty().mapNotNull { (path, mode) ->
-            val at = try { allowed(path) } catch (_: ChatException) { return@mapNotNull null }
-            val kind = (mode as? JsonPrimitive)?.content.orEmpty()
-            if (kind.isEmpty()) at to null else contents[path]?.let { at to (it to if (kind == LINK || kind == PROGRAM) kind else PLAIN) }
-        }.toMap() to null
-    }
-
     private companion object {
         const val MAX_SEARCHED = 1024L * 1024
         /** As base64. */
         const val MAX_CHANGED = 32 * 1024 * 1024
-        const val MAX_BACK = 24 * 1024 * 1024
         const val MAX_DIFF = 24_000
         /** Seconds for unpacking and packing. */
         const val SPARE = 30
         const val CHANGED = "swarm-changes.zip"
         const val UNREADY = 98
-        const val TOO_MUCH = "It changed more than 24 MB of files, so none of that was kept. Add what it builds to .gitignore, or build outside the folder."
 
         /** Git is only there to tell what changed. The command can use it too, but there's no history and nowhere to push. */
         const val BEFORE = """import json, os, subprocess, sys, zipfile
@@ -619,6 +637,7 @@ try:
 except Exception as e:
     tell({}, "%s: %s" % (type(e).__name__, e))
 """
+        const val MAX_COUNTED = 300_000
         /** What isn't wanted back goes where the sandbox doesn't look for files that were made. */
         const val AROUND = """cd /work && python3 -I before.py "${'$'}FOLDER" || exit 98
 (cd "${'$'}FOLDER" && timeout -k 5 "${'$'}SECONDS_LEFT" bash ../command.sh)
@@ -633,10 +652,10 @@ internal const val RUN_IN_REPOSITORY = "run_in_repository"
 internal const val PUSH_CHANGES = "push_changes"
 internal const val OPEN_PULL_REQUEST = "open_pull_request"
 internal const val UPDATE_BRANCH = "bring_in_branch"
-private const val START_OVER = "start_over"
+internal const val START_OVER = "start_over"
 
 /** What a reply can do with the repositories of its project, beside what it can do with any folder. */
-internal class RepoTools(private val gitHub: GitHub, private val token: String?, /** By the name each goes by. */ private val copies: Map<String, Checkout>) {
+internal class RepoTools(private val gitHub: GitHub, private val token: String?, /** By the name each goes by. */ val copies: Map<String, Checkout>) {
     val mounts: List<Mount> = copies.map { (name, copy) -> Mount(name, "github.com/${copy.repository}", key(copy.repository), readOnly = false, copy) }
 
     /** What the model is told about them. */
@@ -659,7 +678,7 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
     private fun orNull(args: JsonObject) = try { of(args) } catch (_: ChatException) { null }
 
     /** [box] runs code, if anything does, and may reach sites if [online]. */
-    fun tools(box: (suspend (CodeJob) -> Ran)?, online: Boolean): List<Tool> {
+    fun tools(box: (suspend (CodeJob) -> Ran)?, online: Boolean, /** Stays between commands, so it's used instead of [box]. */ space: RepoSpace? = null): List<Tool> {
         val where = Triple(if (copies.size == 1) "repository?" else "repository", "string", "Which one: ${copies.keys.joinToString()}")
         val spots = Spots(mounts, true)
         fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean = false, doubt: (suspend (JsonObject, Boolean) -> Doubt?)? = null, known: (JsonObject) -> Boolean = { false }, covers: (JsonObject) -> String = { "" }, shown: (JsonObject) -> String? = { null }, publishes: suspend (JsonObject) -> String? = { null }, run: suspend (JsonObject) -> ToolResult) =
@@ -671,7 +690,57 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
             ToolResult(if (gone == 1) "Deleted ${spot.shown}." else "Deleted ${spot.shown}, with $gone files.")
         }
         val changes = tool("repository_changes", "See what changed in a repository", "Shows what you changed in your copy of a repository and haven't pushed. Read it through before you push.", schema(where)) { args -> ToolResult(of(args).changes()) }
-        val run = box?.let {
+        /** What a command would reach besides what the project's workspaces may anyway. */
+        fun more(args: JsonObject) = Sites.of(args).orEmpty() - space?.kit?.sites.orEmpty().toSet()
+        fun sites(args: JsonObject): List<String> {
+            val sites = Sites.of(args) ?: throw ChatException("\"sites\" has to be exact names, like registry.npmjs.org, or one of powershell, terraform, python, npm and github.")
+            if (sites.isNotEmpty() && !online) throw ChatException("Code can't use the internet here. If it runs on the person's Honeycomb, its admin can turn that on there, under AI tools.")
+            return sites
+        }
+        fun runs(name: String, title: String, about: String, schema: String, run: suspend (JsonObject) -> ToolResult) = tool(
+            name, title, about, parse(schema) as JsonObject,
+            // Names that don't make sense are turned down below, without bothering anyone.
+            asks = online, known = { more(it).isEmpty() },
+            doubt = { args, _ -> more(args).let { sites -> if (Sites.onlyPackages(sites, args.text("command").orEmpty())) null else Doubt(covers = sites, always = "Allow these sites in this chat") } },
+            covers = { more(it).joinToString(" ") },
+            shown = { args -> more(args).takeIf { it.isNotEmpty() }?.let { "This can reach ${it.joinToString()}. It can also send them what's in the copy of ${orNull(args)?.repository ?: "the repository"}${if (space?.kit?.secrets.isNullOrEmpty()) "" else ", and this project's secrets"}." } },
+            run = run,
+        )
+        val whichOne = """"repository":{"type":"string","description":${JsonPrimitive(where.third)}},"""
+        val needed = if (copies.size == 1) "" else "\"repository\","
+        val inSpace = space?.let { it ->
+            val names = it.kit.secrets.keys
+            fun nameOf(copy: Checkout) = copies.entries.first { (_, one) -> one === copy }.key
+            listOf(
+                runs(
+                    RUN_IN_REPOSITORY, "Run a command in a repository",
+                    "Runs a bash command in the top folder of your copy of a repository, in this chat's own workspace on the server, and keeps the files it changes, except ignored ones. For building, tests and formatting. The workspace stays: what you installed or built is still there for the next command. There's Python, Node, PowerShell, Terraform, git and the usual Linux tools" +
+                        it.kit.setup.chains.joinToString("") { chain -> ", ${chain.title}" } + ". You aren't root. The person sees what you run in the terminal beside the chat. For something that goes on running, use $START_APP. " +
+                        (if (names.isEmpty()) "" else "These secrets are in its environment: ${names.joinToString()}. You aren't shown what they are. ") +
+                        (if (!online) "There's no internet." else if (it.kit.sites.isEmpty()) "Without sites there's no internet." else "It can always reach ${it.kit.sites.joinToString()}. Name others in sites."),
+                    """{"type":"object","properties":{${if (online) Sites.SCHEMA else ""}$whichOne
+"command":{"type":"string","description":"One or more lines of bash, like npm ci && npm test"},
+"seconds":{"type":"integer","description":"How long it may take, up to 1800. 600 unless you say."}},"required":[$needed"command"]}""",
+                ) { args ->
+                    val command = args.text("command")?.takeIf { it.isNotBlank() } ?: throw ChatException("There was no command to run.")
+                    it.run(nameOf(of(args)), command, sites(args), args.text("seconds")?.toDoubleOrNull()?.toInt()?.coerceIn(1, 1800) ?: 600)
+                },
+                runs(
+                    START_APP, "Start the app",
+                    "Starts something that goes on running in the workspace, like a development server, and waits until it answers. Changes you make to files reach it at once." + (if (it.previews) " Then look at it with $OPEN at http://localhost:PORT, click through it as a person would, and fix what's wrong before you say it works. The person can watch, and open it themselves." else "") + " One that's on the same port is stopped first.",
+                    """{"type":"object","properties":{${if (online) Sites.SCHEMA else ""}$whichOne
+"command":{"type":"string","description":"Like npm run dev -- --port 5173"},
+"port":{"type":"integer","description":"The port it listens on, from 1024"}},"required":[$needed"command","port"]}""",
+                ) { args ->
+                    val command = args.text("command")?.takeIf { it.isNotBlank() } ?: throw ChatException("There was no command to run.")
+                    it.startApp(nameOf(of(args)), command, args.text("port")?.toDoubleOrNull()?.toInt() ?: throw ChatException("Say in \"port\" where it listens."), sites(args))
+                },
+                tool(CHECK_APP, "Check on the app", "Shows what an app you started has printed and whether it still runs, or stops it.", schema(Triple("port?", "integer", "Which one, if there are several"), Triple("stop?", "boolean", "true to stop it"))) { args ->
+                    it.checkApp(args.text("port")?.toDoubleOrNull()?.toInt(), args.text("stop") == "true")
+                },
+            )
+        }
+        val run = box?.takeIf { space == null }?.let {
             tool(
                 RUN_IN_REPOSITORY, "Run a command in a repository",
                 "Runs a bash command in the top folder of your copy of a repository, in a sandbox, and keeps the files it changes, except ignored ones. For building, tests and formatting. There's Python, Node, PowerShell, Terraform, git and the usual Linux tools. Each run starts afresh, so install dependencies in the same command. " +
@@ -696,7 +765,7 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
             START_OVER, "Start a repository afresh", "Replaces your copy of a repository with a new one of the main branch as it is now, or of another branch to carry on with that one.",
             schema(where, Triple("branch?", "string", "An existing branch to carry on with. The main one unless set"), Triple("changes?", "string", "keep or discard: what to do with changes you haven't pushed")),
         ) { args -> ToolResult(of(args).startOver(args.text("branch"), when (args.text("changes")?.trim()?.lowercase()) { "keep" -> true; "discard" -> false; else -> null })) }
-        val some = listOfNotNull(remove, changes, run, again)
+        val some = listOfNotNull(remove, changes, run, again) + inSpace.orEmpty()
         if (token == null) return some
         return some + tool(
             UPDATE_BRANCH, "Bring in the main branch", "Merges what's new on the main branch, or another one, into your pushed branch, in your copy. Use it when a pull request has conflicts. Push afterwards.",
@@ -722,4 +791,32 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
             doubt = { args, _ -> orNull(args)?.let { if (gitHub.look(it.repository, token)?.pushes == true) null else Doubt("Swarm couldn't see that ${it.repository} is a repository you can push to.") } },
         ) { args -> ToolResult(of(args).openPull(args.text("title")?.trim()?.ifEmpty { null } ?: throw ChatException("Give it a title."), args.text("body").orEmpty(), args.text("draft") == "true")) }
     }
+}
+
+private const val MAX_BACK = 24 * 1024 * 1024
+private const val TOO_MUCH = "It changed more than 24 MB of files, so none of that was kept. Add what it builds to .gitignore, or build outside the folder."
+
+/** What came back from the sandbox, where the code could have written anything. */
+internal fun unpackedChanges(bytes: ByteArray, allowed: (String) -> String): Pair<Map<String, Pair<ByteArray, String>?>, String?> {
+    var list: JsonObject? = null
+    val contents = HashMap<String, ByteArray>()
+    var room = MAX_BACK
+    try {
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val out = ByteArrayOutputStream()
+                val part = ByteArray(65_536)
+                while (true) { val n = zip.read(part); if (n < 0) break; room -= n; if (room < 0) return emptyMap<String, Pair<ByteArray, String>?>() to TOO_MUCH; out.write(part, 0, n) }
+                if (entry.name == "list.json") list = parse(out.toByteArray().decodeToString()) as? JsonObject else contents[entry.name.removePrefix("files/")] = out.toByteArray()
+            }
+        }
+    } catch (_: ZipException) { }
+    val said = list ?: return emptyMap<String, Pair<ByteArray, String>?>() to "What it changed couldn't be read, so it wasn't kept."
+    said.text("problem")?.let { return emptyMap<String, Pair<ByteArray, String>?>() to "What it changed wasn't kept: ${visible(it).take(300)}" }
+    return (said["files"] as? JsonObject).orEmpty().mapNotNull { (path, mode) ->
+        val at = try { allowed(path) } catch (_: ChatException) { return@mapNotNull null }
+        val kind = (mode as? JsonPrimitive)?.content.orEmpty()
+        if (kind.isEmpty()) at to null else contents[path]?.let { at to (it to if (kind == LINK || kind == PROGRAM) kind else PLAIN) }
+    }.toMap() to null
 }

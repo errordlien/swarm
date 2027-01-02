@@ -353,63 +353,6 @@ function madePanel() {
   return panel
 }
 
-// Code, beside the chat
-
-/** The chat that what's beside it is open for. */
-let codeOpen = null
-let drawCode = () => {}
-const openCode = () => { codeOpen = state.open.id; if (madeOpen) { madeOpen = null; drawMade() } drawCode() }
-const MARKS = { bad: 'error_outline', good: 'check_circle', waits: 'schedule' }
-const RESULTS = { PASSED: ['check_circle', 'Passed', 'good'], FAILED: ['error_outline', 'Failed', 'bad'], WAITING: ['schedule', 'Running', 'waits'], SKIPPED: ['block', 'Skipped', 'waits'] }
-
-/** Above the message box: how the pull requests of this chat are going. */
-const pullStrip = pulls => h('.checkstrip', {}, pulls.filter(p => !p.over).slice(0, 3).reverse().map(p => h('button.checkline.pull', { type: 'button', title: 'Show its checks', onclick: openCode },
-  h('span', { class: `mark-${p.mark}` }, icon(MARKS[p.mark], 18)), h('b', {}, p.short), h('span.grow.dim', {}, p.status), h('span.link', {}, p.ready ? 'Merge' : 'Details'))))
-
-function pullCard(chat, p) {
-  const where = `pull/${p.link}`, on = opened.has(where), problem = h('p.bad', { role: 'alert' }, p.trouble)
-  const pull = act => here('pull', { id: chat, act, repository: p.repository, number: p.number })
-  const press_ = act => async event => {
-    const button = event.currentTarget, was = button.textContent
-    button.disabled = true
-    button.textContent = 'Working…'
-    problem.textContent = ''
-    try { await pull(act) } catch (e) { problem.textContent = e.message } finally { button.disabled = false; button.textContent = was }
-  }
-  const few = 6, some = on || p.checks.length <= few ? p.checks : p.checks.filter(c => c.result === 'FAILED' || c.result === 'WAITING').slice(0, few)
-  const busy = !!state.chats[chat]?.busy
-  return h('section.card.pull-card', {},
-    h('.row.flat.top', {}, h('.grow', {}, h('b', {}, p.title || p.short), h('p.small.about-pull', {}, p.about)), h('a.press', { href: p.link, target: '_blank', rel: 'noopener noreferrer', title: 'Open on GitHub', 'aria-label': 'Open on GitHub' }, icon('open_in_new', 18))),
-    h('.row.flat.status', { class: `mark-${p.mark}` }, icon(MARKS[p.mark], 20), h('b', {}, p.status)),
-    problem,
-    !p.over && h('.row', {},
-      p.ready && h('button.main', { type: 'button', onclick: () => ask({ title: `Merge ${p.short}?`, yes: 'Merge', body: h('p', {}, `${p.title} goes into ${p.base}.`), work: async () => { await pull('MERGE') } }) }, 'Merge'),
-      p.broken && h('button.main', { type: 'button', disabled: busy, onclick: press_('FIX') }, busy ? 'Working on it' : 'Fix it now'),
-      h('button', { type: 'button', onclick: press_('LOOK') }, 'Look again')),
-    some.length > 0 && h('ul.pull-checks', {}, some.map(c => { const [name, says, tone] = RESULTS[c.result]; return h('li', {}, h('span', { class: `mark-${tone}` }, icon(name, 16)), c.link ? h('a.grow', { href: c.link, target: '_blank', rel: 'noopener noreferrer' }, c.name) : h('span.grow', {}, c.name), h('span.small', {}, says)) })),
-    p.checks.length > few && h('button.text', { type: 'button', onclick: () => { on ? opened.delete(where) : opened.add(where); drawCode(true) } }, on ? 'Show fewer' : `Show all ${p.checks.length} checks`),
-    !p.over && [toggle('Fix what comes up', p.fixes, on => pull(on ? 'FIXES' : 'NO_FIXES'), 'Failed checks, conflicts and comments from people who work on it'),
-      toggle("Merge when it's ready", p.merges, on => pull(on ? 'MERGES' : 'NO_MERGES'), 'Once the checks have passed and GitHub allows it')],
-    h('button.text', { type: 'button', onclick: press_('FORGET') }, p.over ? 'Take it off this list' : 'Stop looking after it'))
-}
-
-function codePanel() {
-  const panel = h('section', { id: 'code', hidden: true, 'aria-label': 'Code' })
-  let had = null
-  drawCode = force => {
-    const O = state?.open, on = !!codeOpen && O?.id === codeOpen && !!O.pulls && !madeOpen
-    panel.hidden = !on
-    if (!on) { had = null; panel.replaceChildren(); return }
-    const now = JSON.stringify([O.pulls, !!state.chats[O.id]?.busy])
-    if (!force && had === now) return
-    had = now
-    const top = panel.lastChild?.scrollTop || 0
-    panel.replaceChildren(h('.row.head.one', {}, h('h2.grow', {}, O.pulls.length === 1 ? 'Pull request' : 'Pull requests'), press('close', 'Close', () => { codeOpen = null; drawCode() })), h('.code-body', {}, O.pulls.map(p => pullCard(O.id, p))))
-    panel.lastChild.scrollTop = top
-  }
-  return panel
-}
-
 // The message box
 
 /** Everything that can be picked to answer with. */
@@ -625,7 +568,7 @@ function chatHead() {
       channel && lead ? h('.sub', {}, id !== mainChannel && h('button.link', { onclick: () => goChannel(mainChannel) }, 'Under Main'), project.about && h('span', {}, project.about.split('\n').find(l => l.trim())))
         : project ? h('.sub', {}, h('button', { class: inside ? 'link' : 'dim', onclick: up }, channel ? `Back to ${project.name}` : chat?.kind === 'thread' ? `${project.name}, back to the coordinator` : project.name))
         : P.open === state.main && h('.sub', {}, state.room ? `Also in Matrix, with ${state.bot}` : 'Your assistant')),
-    P.open === state.main && chat && !chat.empty && !chat.busy && h('button.text', { onclick: act('fresh', {}, here) }, 'Start over'), extra, row)
+    P.open === state.main && chat && !chat.empty && !chat.busy && h('button.text', { onclick: act('fresh', {}, here) }, 'Start over'), codeParts().length > 0 && press('code', 'Changes and files', () => codeOpen === P.open && !madeOpen ? closeCode() : openCode()), extra, row)
 }
 
 /** The whole page: everything in it is drawn again only when something it shows is different. */
@@ -682,7 +625,7 @@ function chatPage() {
     const P = state.place, chat = state.chats[P.open], project = state.projects[chat ? chat.project : P.project]
     const connected = state.providers.length > 0 || state.devices.length > 0
     const at = P.open || `${P.project} ${P.solo} ${P.meeting}`
-    if (was !== at) { was = at; follow = true; views.clear(); had = {}; list.replaceChildren(); madeOpen = null; codeOpen = null }
+    if (was !== at) { was = at; follow = true; views.clear(); had = {}; list.replaceChildren(); madeOpen = null }
     const fresh = !chat && !P.meeting
     column.classList.toggle('fresh', fresh && connected)
     head.replaceChildren(chatHead())

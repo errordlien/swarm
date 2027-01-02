@@ -93,6 +93,33 @@ internal suspend fun runCommand(folder: File, command: String, seconds: Long, se
     }
 }
 
+/** Runs a command for the terminal beside a chat, and passes on what it says as it comes. It goes on until it's done or this is cancelled. */
+internal suspend fun runShell(folder: File, command: String, said: (String) -> Unit): WorkEnded = withContext(Dispatchers.IO) {
+    if (!folder.isDirectory) throw ChatException("That folder isn't there any more.")
+    // Where it is when it ends, for the next one to start there.
+    val note = File.createTempFile("swarm", ".at")
+    val line = if (isWindows) {
+        val script = "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}\n\$ProgressPreference = 'SilentlyContinue'\n\$swarmOk = \$true\ntry {\n$command\n\$swarmOk = \$?\n} finally { [IO.File]::WriteAllText(\$env:SWARM_AT, (Get-Location).ProviderPath) }\nif (\$LASTEXITCODE) { exit \$LASTEXITCODE }\nif (-not \$swarmOk) { exit 1 }"
+        listOf("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_16LE)))
+    } else listOf("sh", "-c", "trap 'pwd -P > \"\$SWARM_AT\"' EXIT\n$command")
+    val process = try {
+        ProcessBuilder(line).directory(folder).redirectErrorStream(true).apply { environment()["SWARM_AT"] = note.path }.start()
+    } catch (e: IOException) {
+        note.delete()
+        throw ChatException("Couldn't start the command: ${e.message}", e)
+    }
+    process.outputStream.close()
+    val reader = thread(isDaemon = true) { runCatching { process.inputStream.reader().use { from -> val part = CharArray(8192); while (true) { val n = from.read(part); if (n < 0) break; said(String(part, 0, n)) } } } }
+    try {
+        while (process.isAlive) delay(50)
+        reader.join(2_000)
+        WorkEnded(process.exitValue(), false, note.readText().trim().ifEmpty { folder.path })
+    } finally {
+        if (process.isAlive) stop(process)
+        note.delete()
+    }
+}
+
 private fun stop(process: Process) {
     process.descendants().forEach { it.destroyForcibly() }
     process.destroyForcibly()

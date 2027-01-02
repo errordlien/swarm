@@ -45,6 +45,8 @@ import app.swarm.core.WatchExtra
 import app.swarm.core.Trigger
 import app.swarm.core.Todo
 import app.swarm.core.Tip
+import app.swarm.core.Toolchain
+import app.swarm.core.PanelAsk
 import app.swarm.core.StandingRule
 import app.swarm.core.Draft
 import app.swarm.core.watchDefault
@@ -92,12 +94,17 @@ private fun version(v: DocVersion) = buildJsonObject { put("file", v.file); put(
 internal fun projectView(s: SwarmState, p: Project): JsonObject = buildJsonObject {
     put("instructions", p.instructions); put("memory", p.memory)
     putAll("repos", p.linkedRepos.map { r -> buildJsonObject { put("name", visible(r.name)); if (r.copied) put("copied", true) } })
+    putJsonObject("build") {
+        put("script", p.build.script); put("sites", JsonArray(p.build.sites.map(::JsonPrimitive)))
+        putAll("chains", Toolchain.entries.map { tool -> buildJsonObject { put("id", tool.id); put("name", tool.title); if (tool.id in p.build.tools) put("on", true) } })
+    }
+    put("secrets", JsonArray(p.secrets.map { JsonPrimitive(visible(it)) }))
     putAll("files", p.files.map(::fileView))
     putAll("docs", p.documents.map { d -> buildJsonObject { put("name", visible(d.name)); version(d.version).forEach { (k, v) -> put(k, v) }; putAll("past", d.past.map(::version)) } })
     putAll("folders", p.links.map { f ->
         buildJsonObject {
             put("id", f.id); put("name", visible(f.name)); put("kind", if (f.kind == FolderKind.DEVICE) "folder_open" else if (f.kind in CLOUDS) "cloud" else "dns")
-            put("readOnly", f.readOnly); put("where", visible(f.whereabouts())); s.away(f)?.let { put("away", visible(it)) }
+            put("readOnly", f.readOnly); if (f.forTrees) put("trees", !f.shared); put("where", visible(f.whereabouts())); s.away(f)?.let { put("away", visible(it)) }
         }
     })
     put("guides", guidesView(s, p))
@@ -226,8 +233,18 @@ internal suspend fun projectAction(a: Assistant, what: String, b: JsonObject, pa
         }
         "project/repos" -> return buildJsonObject { putAll("repos", swarm.repositories().map { r -> buildJsonObject { put("name", r.name); put("about", visible(r.about)); if (r.closed) put("closed", true) } }) }
         "project/repo" -> { val name = need("name"); change { if (on()) it.linkingRepo(name) else it.unlinkingRepo(name) } }
+        "project/build" -> {
+            val sites = b.text("sites")?.split(Regex("[\\s,]+"))?.filter { it.isNotEmpty() }
+            change { p ->
+                val tool = b.text("tool")
+                // What's wrong with it is said here. Saving would only leave it out.
+                p.copy(build = p.build.copy(script = b.text("script") ?: p.build.script, sites = sites ?: p.build.sites, tools = if (tool == null) p.build.tools else if (on()) p.build.tools + tool else p.build.tools - tool).checked())
+            }
+        }
+        "project/secret" -> swarm.panel(project().id, PanelAsk.Secret(need("name"), b.text("value")))
         "project/delete" -> if (project().isChannel) swarm.deleteChannel(need("id")) else swarm.deleteProject(need("id"))
         "project/file/remove" -> change { p -> p.copy(files = p.files.filter { it.id != need("file") }) }
+        "project/folder/trees" -> change { p -> p.links.firstOrNull { it.id == need("folder") }?.let { p.linking(it.copy(shared = !on())) } ?: p }
         "project/folder/remove" -> { change { it.unlinking(need("folder")) }; swarm.dropLooseFolders() }
         "project/model" -> when (need("for")) {
             "coordinator" -> swarm.setCoordinatorModel(project().id, picked())

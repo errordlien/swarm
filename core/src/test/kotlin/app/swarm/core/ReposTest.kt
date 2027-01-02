@@ -343,4 +343,119 @@ class ReposTest {
         try { RepoZip(ByteArray(100)); error("taken") } catch (_: ChatException) { }
         try { RepoZip(byteArrayOf(0x50, 0x4b, 5, 6) + ByteArray(6) + byteArrayOf(9, 0) + ByteArray(10)); error("taken") } catch (_: ChatException) { }
     }
+
+    @Test fun `shows the person what changed in a copy, and saves what they type`() = runBlocking<Unit> {
+        start()
+        val copies = checkouts()
+        val copy = copies.open("c", "o/r", null)
+        val desk = Workbench("c", listOf(Mount("r", "github.com/o/r", "k", readOnly = false, copy), Mount("locked", "x", "l", readOnly = true, LocalFiles(temp.newFolder("locked")))), UndoLog(ChatStore(dir)))
+        // Looking doesn't make a copy.
+        assertEquals(listOf("r" to true, "locked" to false), desk.changes().places.map { it.name to it.repository })
+        assertEquals(0, downloads)
+        copy.write("src/a.txt", "one\nTWO\nthree\nfour\n".encodeToByteArray(), copy.version("src/a.txt"))
+        copy.write("b.bin", byteArrayOf(0, 1), null)
+        copy.remove("src/gone.txt")
+        assertEquals(
+            listOf(ChangedFile("k", "b.bin", EditKind.MADE, waits = true), ChangedFile("k", "src/a.txt", EditKind.CHANGED, 2, 1, true), ChangedFile("k", "src/gone.txt", EditKind.DELETED, 0, 1, true)),
+            desk.changes().files,
+        )
+        assertEquals(PanelAnswer.Change("one\ntwo\nthree\n", "one\nTWO\nthree\nfour\n"), desk.change("k", "src/a.txt"))
+        assertEquals("It isn't a text file.", desk.change("k", "b.bin").problem)
+        assertEquals(listOf("src" to true, ".gitattributes" to false), desk.folder("k", "").entries.take(2).map { it.name to it.folder })
+        val file = desk.file("k", "src/a.txt")
+        val saved = desk.answer(PanelAsk.Save("k", "src/a.txt", "one\n", file.version)) as PanelAnswer.Saved
+        assertEquals("one\n" to saved.version, desk.file("k", "src/a.txt").run { text to version })
+        suspend fun no(ask: PanelAsk) = try { desk.answer(ask); "" } catch (e: ChatException) { e.message!! }
+        assertTrue("changed since you opened it" in no(PanelAsk.Save("k", "src/a.txt", "mine", file.version)))
+        assertTrue("already a file" in no(PanelAsk.Save("k", "run.sh", "mine", null)))
+        assertTrue("reading only" in no(PanelAsk.Save("l", "new.txt", "mine", null)))
+        assertTrue("outside" in no(PanelAsk.File("k", "../x")))
+        assertTrue("text file" in no(PanelAsk.File("k", "b.bin")))
+        assertTrue("doesn't work in that folder" in no(PanelAsk.File("other", "a")))
+    }
+
+    /** What a workspace on the server does, in a folder here. */
+    private inner class FolderBox(val top: File = temp.newFolder()) : WorkBox {
+        var up = false
+        var opened = 0
+        override suspend fun open(): Boolean { opened++; return !up.also { up = true } }
+        override suspend fun put(path: String, bytes: ByteArray) { File(top, path).run { parentFile.mkdirs(); writeBytes(bytes) } }
+        override suspend fun get(path: String) = File(top, path).readBytes()
+        override suspend fun run(command: String, at: String, env: Map<String, String>, seconds: Int?, sites: List<String>, said: (String) -> Unit): WorkEnded = kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+            val process = ProcessBuilder("bash", "-c", command).directory(File(top, at)).redirectErrorStream(true).apply { environment() += env }.start()
+            try {
+                val reader = process.inputStream.reader()
+                while (process.isAlive || reader.ready()) if (reader.ready()) { val part = CharArray(1000); said(String(part, 0, reader.read(part))) } else Thread.sleep(5)
+            } finally { process.descendants().forEach { it.destroyForcibly() }; process.destroyForcibly() }
+            WorkEnded(process.waitFor(), false, at)
+        }
+        override suspend fun stop() { up = false; top.listFiles()!!.forEach { it.deleteRecursively() } }
+    }
+
+    private fun spaced(all: Checkouts, spaces: Workspaces, setup: BuildSetup = BuildSetup(), secrets: Map<String, String> = emptyMap(), chat: String = "c1"): Kit {
+        all.onChange = spaces::changed
+        val copies = mapOf("r" to all.open(chat, "o/r", "t"))
+        val repos = RepoTools(gitHub, "t", copies)
+        return Kit(fileTools(repos.mounts) + repos.tools(null, online = true, RepoSpace(chat, spaces, WorkKit(setup, secrets, copies, true), previews = true)))
+    }
+
+    @Test fun `keeps a copy and its workspace alike, both ways`() = runBlocking<Unit> {
+        start()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val box = FolderBox()
+        val spaces = Workspaces(scope) { box }
+        val all = checkouts()
+        val kit = spaced(all, spaces, BuildSetup("echo ready > ../.ready; echo setup-says"), mapOf("TOKEN" to "s3cret-value"))
+        suspend fun run(command: String) = kit.use("run_in_repository", args("command" to command))
+        suspend fun read(path: String) = kit.use("read_file", args("path" to "r/$path")).text
+        kit.use("edit_file", args("path" to "r/src/a.txt", "old_text" to "two", "new_text" to "2"))
+
+        val first = run("cat src/a.txt ../.ready; readlink link; ./run.sh; git status --short; mkdir out; echo x > out/x; echo made > made.txt; rm src/gone.txt; echo \$TOKEN; echo later > .hid")
+        assertTrue(first.text, listOf("2", "ready", "src/a.txt", "hi").all { it in first.text.lines() } && "s3cret" !in first.text && "M " !in first.text)
+        assertTrue(first.text, "r/made.txt" in first.text && "r/src/gone.txt" in first.text && "out/x" !in first.text)
+        assertTrue("made" in read("made.txt"))
+        assertTrue(kit.use("read_file", args("path" to "r/src/gone.txt")).failed)
+
+        // What's ignored stays there, and only what's new goes across.
+        kit.use("remove_repository_file", args("path" to "r/made.txt"))
+        kit.use("edit_file", args("path" to "r/src/a.txt", "old_text" to "three", "new_text" to "3"))
+        val second = run("cat out/x src/a.txt; ls made.txt; chmod +x pic.bin; git commit -qam mine; echo more >> src/a.txt; exit 3")
+        assertTrue(second.failed && "error code 3" in second.text && "cannot access" in second.text && "\n3" in second.text)
+        assertTrue("more" in read("src/a.txt"))
+        assertEquals("100755", all.open("c1", "o/r", null).known()!!.changes.getValue("pic.bin").mode)
+        assertEquals(1, spaces.runs("c1").count { it.by == RunBy.SETUP })
+
+        // Too much at once isn't kept, and says so.
+        assertTrue("wasn't kept" in run("head -c 20000000 /dev/urandom > big").text)
+        assertTrue(kit.use("read_file", args("path" to "r/big")).failed)
+        run("rm big")
+
+        // Gone, as after a restart of the server: the next one starts from what the chat has.
+        box.stop()
+        assertTrue(run("cat src/a.txt; ls out").text.let { "more" in it && "cannot access" in it })
+        assertEquals(2, spaces.runs("c1").count { it.by == RunBy.SETUP })
+
+        // Starting afresh from another commit brings that over as a whole.
+        others("main", "src/theirs.txt" to "t\n", "pic.bin" to null)
+        assertFalse(kit.use(START_OVER, args("changes" to "discard")).failed)
+        assertTrue(run("cat src/a.txt src/theirs.txt; ls pic.bin").text.let { "two" in it && "\nt" in it && "cannot access" in it })
+        assertTrue(all.open("c1", "o/r", null).known()!!.changes.isEmpty())
+    }
+
+    @Test fun `an app goes on running and sees changes at once`() = runBlocking<Unit> {
+        start()
+        val spaces = Workspaces(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) { FolderBox() }
+        val kit = spaced(checkouts(), spaces)
+        val port = java.net.ServerSocket(0).use { it.localPort }
+        val started = kit.use(START_APP, args("command" to "echo up; exec python3 -u -m http.server $port --bind 127.0.0.1", "port" to "$port"))
+        assertTrue(started.text, !started.failed && "http://localhost:$port" in started.text)
+        fun page() = java.net.URI("http://127.0.0.1:$port/src/a.txt").toURL().readText()
+        assertEquals("one\ntwo\nthree\n", page())
+        kit.use("edit_file", args("path" to "r/src/a.txt", "old_text" to "two", "new_text" to "2"))
+        kotlinx.coroutines.withTimeout(20_000) { while (page() != "one\n2\nthree\n") kotlinx.coroutines.delay(100) }
+        assertTrue("GET /src/a.txt" in kit.use(CHECK_APP, args()).text)
+        assertTrue("Stopped" in kit.use(CHECK_APP, args("stop" to "true")).text)
+        assertTrue("isn't running" in kit.use(CHECK_APP, args()).text)
+        assertTrue(kit.use(START_APP, args("command" to "echo oops; exit 2", "port" to "$port")).let { it.failed && "ended by itself" in it.text && "oops" in it.text })
+    }
 }

@@ -147,6 +147,10 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   undoes what later replies changed too. It works in linked folders, cloud drives and
   repository copies. A file that someone else changed since is left alone, and what
   commands changed in a folder on a PC can't be undone.
+- **The code beside the chat**: where a chat works on a repository or a folder on a PC,
+  a panel shows what changed. Press a line there to leave a comment on it, and send your
+  comments together for the model to work through. You can also open any file and change
+  it yourself, and use a terminal in the same place.
 - **Code review**: press **+** beside the message box, pick **Review code**, then paste a
   GitHub pull request's link, pick a folder on a PC, or paste code. Public pull
   requests need nothing set up. With GitHub added in Settings, private ones work
@@ -437,6 +441,11 @@ and asks before changing a file, unless it's [routine](#when-swarm-asks). Link a
 - Linking a folder lets your linked devices use it. They never get a way to
   reach anything outside it, except that commands, which run only on the PC doing
   the work and only in folders that aren't read only, can go anywhere you can.
+- If a folder on a PC is a Git repository, each thread has a working copy of its own,
+  on its own branch (`swarm/` and eight letters and digits), so threads don't change files under each
+  other. It starts from the last commit, and is kept in `.swarm/worktrees` in your home folder.
+  One that's fully merged and hasn't been used for two weeks is removed. To have threads work in the folder
+  itself, turn off **A working copy for each thread** under the folder.
 - If a file changed since the AI read it, it has to read it again first.
 
 **On your network** does the same for folders on a NAS or server:
@@ -472,9 +481,16 @@ someone else's as `owner/name`.
   it still asks about GitHub's workflows, for one.
 - If someone else pushed to that branch, their work stays. Where both changed the same
   file, nothing is pushed and the AI is told.
-- It can run builds and tests on its copy in the [code sandbox](#tools). That has Python,
-  Node, PowerShell and Terraform. There's no Java, Go or Android, and nothing installed
-  stays for the next run, so for those the checks on the pull request are the test.
+- It can run builds and tests on its copy in a workspace on your Honeycomb, which has Python,
+  Node, PowerShell and Terraform. What it installs stays until nothing has used the
+  workspace for an hour. The terminal beside the chat runs in the same one.
+- Under **Workspace** in the project's settings, say what else it needs: Java, Go or .NET, a
+  script that gets it ready, and the sites it may reach. Secrets you add there, like
+  a test API key, are given to what runs in it. They stay on your server and Swarm blanks them out of what the
+  model is shown, but a command could still write one in some other way, so only add ones
+  made for testing. There's no Android SDK, so there the checks on the pull request are the test.
+- It can start your app there and look at it in the browser on your Honeycomb. You see the
+  same page live beside the chat, and can click around in it yourself.
 - **It looks after the pull requests it opens**, and any you ask it to watch. Your server
   looks at each every few minutes. When checks fail, the main branch gets in the way, or
   someone who works on the repository comments, the chat reads the check's log, fixes the

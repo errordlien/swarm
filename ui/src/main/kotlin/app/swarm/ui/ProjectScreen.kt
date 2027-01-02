@@ -84,6 +84,7 @@ import app.swarm.core.Conversation
 import app.swarm.core.Project
 import app.swarm.core.SwarmController
 import app.swarm.core.SwarmState
+import app.swarm.core.TERMINAL
 import app.swarm.core.ThreadState
 import app.swarm.core.codes
 import app.swarm.core.documents
@@ -449,6 +450,10 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
     RulesSection(project, state, swarm, onSaid = onChat)
     Section("Repositories")
     Repositories(project, swarm)
+    if (project.onGitHub.isNotEmpty() && state.codes(TERMINAL)) {
+        Section("Workspace")
+        BuildSettings(project, swarm)
+    }
     Section("Memory")
     Panel { SwitchRow("Use memory in this project", project.memory, if (state.settings.memory) "Chats here know what Swarm remembers about you, and can add to it." else "Memory is off in Settings, so this makes no difference now.") { on -> swarm.change(project.id) { it.copy(memory = on) } } }
     Section("Models")
@@ -479,7 +484,7 @@ private fun SettingsTab(project: Project, state: SwarmState, swarm: SwarmControl
 
 /** Text that's saved a moment after the last key, or on the way out. A change from elsewhere shows up, unless they're typing. */
 @Composable
-private fun typed(saved: String, onSave: (String) -> Unit): MutableState<String> {
+internal fun typed(saved: String, onSave: (String) -> Unit): MutableState<String> {
     val text = remember { mutableStateOf(saved) }
     // What was here when it last matched what's saved.
     val settled = remember { mutableStateOf(saved) }

@@ -94,6 +94,7 @@ internal class Host(
             is Ask.Kit -> if (trusted(device)) lender.kit(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))
             is Ask.Look -> if (trusted(device)) lender.look(device, ask, wire) else wire.send(Told.No(NO_FOLDERS))
             is Ask.Use -> if (trusted(device)) lending(device) { lender.use(device, ask, wire) } else wire.send(Told.No(NO_FOLDERS))
+            is Ask.Shell -> if (trusted(device)) lending(device) { lender.shell(device, ask, wire) } else wire.send(Told.No(NO_FOLDERS))
             is Ask.Reach -> if (onNetwork(device)) lending(device) { Networks.serve(ask, wire) } else wire.send(Told.No("That device doesn't let this one on its network."))
             is Ask.Folder -> if (trusted(device)) folders.serve(ask, wire) else wire.send(Told.No(NO_FOLDERS))
         }
