@@ -544,6 +544,7 @@ exit ${'$'}CODE"""
     }
 }
 
+internal const val RUN_IN_REPOSITORY = "run_in_repository"
 internal const val PUSH_CHANGES = "push_changes"
 internal const val OPEN_PULL_REQUEST = "open_pull_request"
 private const val START_OVER = "start_over"
@@ -575,8 +576,8 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
     fun tools(box: (suspend (CodeJob) -> Ran)?, online: Boolean): List<Tool> {
         val where = Triple(if (copies.size == 1) "repository?" else "repository", "string", "Which one: ${copies.keys.joinToString()}")
         val spots = Spots(mounts, true)
-        fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean = false, doubt: (suspend (JsonObject, Boolean) -> Doubt?)? = null, known: (JsonObject) -> Boolean = { false }, covers: (JsonObject) -> String = { "" }, shown: (JsonObject) -> String? = { null }, run: suspend (JsonObject) -> ToolResult) =
-            Tool(name, title, about, schema, asks, extra = true, known = known, doubt = doubt, covers = covers, about = shown) { args -> try { run(args) } catch (e: ChatException) { ToolResult(e.message!!, failed = true) } }
+        fun tool(name: String, title: String, about: String, schema: JsonObject, asks: Boolean = false, doubt: (suspend (JsonObject, Boolean) -> Doubt?)? = null, known: (JsonObject) -> Boolean = { false }, covers: (JsonObject) -> String = { "" }, shown: (JsonObject) -> String? = { null }, publishes: suspend (JsonObject) -> String? = { null }, run: suspend (JsonObject) -> ToolResult) =
+            Tool(name, title, about, schema, asks, extra = true, known = known, doubt = doubt, covers = covers, about = shown, publishes = publishes) { args -> try { run(args) } catch (e: ChatException) { ToolResult(e.message!!, failed = true) } }
 
         val remove = tool("remove_repository_file", "Delete a file in a repository", "Deletes a file or folder from your copy of a repository.", schema(Triple("path", "string", "Its path, starting with the repository's name"))) { args ->
             val spot = spots.of(args.text("path").orEmpty())
@@ -586,7 +587,7 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
         val changes = tool("repository_changes", "See what changed in a repository", "Shows what you changed in your copy of a repository and haven't pushed. Read it through before you push.", schema(where)) { args -> ToolResult(of(args).changes()) }
         val run = box?.let {
             tool(
-                "run_in_repository", "Run a command in a repository",
+                RUN_IN_REPOSITORY, "Run a command in a repository",
                 "Runs a bash command in the top folder of your copy of a repository, in a sandbox, and keeps the files it changes, except ignored ones. For building, tests and formatting. There's Python, Node, PowerShell, Terraform, git and the usual Linux tools. Each run starts afresh, so install dependencies in the same command. " +
                     if (online) "Without sites there's no internet, and programs inside the folder only start through their interpreter, like \"bash build.sh\"." else "There's no internet, and programs inside the folder only start through their interpreter, like \"bash build.sh\".",
                 parse("""{"type":"object","properties":{${if (online) Sites.SCHEMA else ""}
@@ -614,6 +615,7 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
         return some + tool(
             PUSH_CHANGES, "Push to GitHub", "Commits everything you changed in your copy of a repository and pushes it to its own branch on GitHub, never the main one.",
             schema(where, Triple("message", "string", "The commit message: what this changes, and why if that isn't plain"), Triple("branch?", "string", "For the first push: a name for the new branch, like fix-login")),
+            publishes = { args -> orNull(args)?.let { copy -> GitHubCare.open(copy.repository) { gitHub.look(it, token) } } },
             asks = true, covers = { args -> orNull(args)?.let { copy -> "${copy.repository.lowercase()} ${try { copy.branch(copy.last, args.text("branch")) } catch (_: ChatException) { "" }}" }.orEmpty() },
             shown = { args -> orNull(args)?.let { copy -> "${copy.repository}: ${copy.last?.waiting?.keys.orEmpty().let { all -> all.take(12).joinToString { visible(it) } + if (all.size > 12) " and ${all.size - 12} more" else "" }}" } },
             doubt = { args, _ ->
@@ -626,6 +628,7 @@ internal class RepoTools(private val gitHub: GitHub, private val token: String?,
         ) { args -> ToolResult(of(args).push(args.text("message")?.trim()?.ifEmpty { null } ?: throw ChatException("Say in \"message\" what this changes."), args.text("branch"))) } + tool(
             OPEN_PULL_REQUEST, "Open a pull request", "Opens a pull request on GitHub for the branch you pushed, into the main one. Later pushes to the branch show up in it by themselves.",
             schema(where, Triple("title", "string", "What it changes, in one line"), Triple("body", "string", "What changes, why, and how it was tested, in Markdown"), Triple("draft?", "boolean", "true if it isn't finished or tested")),
+            publishes = { args -> orNull(args)?.let { copy -> GitHubCare.open(copy.repository) { gitHub.look(it, token) } } },
             asks = true, covers = { orNull(it)?.repository?.lowercase().orEmpty() },
             doubt = { args, _ -> orNull(args)?.let { if (gitHub.look(it.repository, token)?.pushes == true) null else Doubt("Swarm couldn't see that ${it.repository} is a repository you can push to.") } },
         ) { args -> ToolResult(of(args).openPull(args.text("title")?.trim()?.ifEmpty { null } ?: throw ChatException("Give it a title."), args.text("body").orEmpty(), args.text("draft") == "true")) }

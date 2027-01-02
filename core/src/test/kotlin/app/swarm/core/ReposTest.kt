@@ -270,6 +270,9 @@ class ReposTest {
         assertNull(doubt("push_changes", args("message" to "m", "branch" to "w")))
         assertTrue(doubt("push_changes", args("message" to "m", "branch" to "main"))!!.once)
         assertNull(doubt("open_pull_request", args("title" to "m")))
+        // Once there is something from the web in the chat, that is asked about, as anyone may be able to read it.
+        listOf("push_changes", "open_pull_request").forEach { name -> assertEquals("o/r", kit.tools.first { it.name == name }.publishes(args())) }
+        assertNull(kit.tools.first { it.name == "write_file" }.publishes(args("path" to "r/a")))
         kit.use("write_file", args("path" to "r/.github/workflows/x.yml", "content" to "x"))
         assertNotNull(doubt("push_changes", args("message" to "m", "branch" to "w")))
         // Without a token there's nothing to push with.

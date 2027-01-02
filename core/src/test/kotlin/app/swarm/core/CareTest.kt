@@ -193,6 +193,16 @@ class CareTest {
         assertNotNull(why("create_pull_request", """{"owner":"o","repo":"r","reviewers":["someone"]}"""))
     }
 
+    @Test fun `says which calls put something where others can read it`() = runBlocking {
+        suspend fun where(tool: String, closed: Boolean? = false) = GitHubCare.publishes(ServerTool(tool), parse("""{"owner":"O","repo":"r"}""") as JsonObject) { closed?.let { c -> GitHubCare.Repository("main", true, c) } }
+        listOf("create_or_update_file", "push_files", "create_pull_request").forEach { assertEquals("o/r", where(it)) }
+        assertEquals("o/r", where("push_files", closed = null))
+        assertNull(where("push_files", closed = true))
+        assertNull(where("create_branch"))
+        assertTrue(pushes("git add . && git push -u origin fix"))
+        assertFalse(pushes("git commit -m x"))
+    }
+
     @Test fun `auto is only for servers Swarm knows, at their own address`() {
         val github = ToolServer(name = "GitHub", url = "https://api.githubcopilot.com/mcp/", preset = GITHUB)
         assertEquals(Permission.AUTO, github.permission("x"))

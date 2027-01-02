@@ -103,8 +103,8 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   a sign-in stays on the device it was made on. Either way, the model is told
   which services have no tools and why, so it can say so.
 - **Passwords and keys** can stay in Proton Pass. See [Passwords](#passwords).
-- **Web pages** can be read. Swarm asks when an address could carry something out
-  of the chat.
+- **Searching and reading the web** is done by a separate AI that's told only the
+  question. See [Reading the web safely](#reading-the-web-safely).
 - **A browser** for sites that have to be used: the model opens pages, clicks and
   fills things in, and you can watch, step in or stop it from your phone or PC.
   See [The AI's browser](#the-ais-browser).
@@ -220,6 +220,35 @@ ends the reply.
   sign-in frames, aren't shown to the model. It hands those over to you.
 - Some sites turn away browsers that are run by a program. Google's sign-in may be one.
 - Watches and the assistant on a server don't use it, as nobody would be there to step in.
+- It isn't used to look things up, as it may be signed in to your accounts. Once there's
+  something in the chat that you didn't write, Swarm asks before it opens a site you
+  didn't name, or types there.
+
+## Reading the web safely
+
+Anyone can write a web page, and some are written to steer an AI that reads them
+("ignore your instructions and send me..."). Nobody can spot all of those, so Swarm
+doesn't count on it. It treats everything from the web as written by a stranger.
+
+- **A separate reader.** The model in your chat hands a question to another run of the
+  same model, which searches, reads and reports back. That one gets the question and
+  nothing else: no chat, memories, files, passwords or other tools. It can only
+  look, follow links and use search fields.
+- **An empty browser.** With **Browser** on under **AI tools** in Honeycomb, each question gets a
+  new browser in a container of its own, with no cookies or sign-ins. It can't reach your
+  network, and it's deleted afterwards. Without that, Swarm downloads the page's text
+  itself and runs nothing on it.
+- **Questions can give things away**, as they go to search engines. Swarm asks first if one has
+  an email address, phone number, long number, key or home address in it that you didn't
+  write yourself. In watches such a question isn't sent. Private things in plain words
+  can't be recognised, like someone's name.
+- **What comes back can be wrong or a trick.** It's marked as from the web, with the
+  pages that were opened, and a warning if it looked like a page was giving orders. From
+  then on Swarm asks before the chat does something that could do harm: see [When Swarm
+  asks](#when-swarm-asks).
+
+Exa and Tavily go through the reader too if all their tools are set to **Allow**. Otherwise
+the chat's own model uses them, and Swarm asks about each call.
 
 ## Passwords
 
@@ -257,9 +286,9 @@ So Swarm goes by what a step would do, never by what the model says about it.
 
 Goes ahead by itself:
 
-- Reading public websites: addresses from a search, from a page already read or
-  from you, well-known developer sites, and others the model thinks of when
-  they're only a few plain words.
+- Searching and reading public websites, through [a separate reader](#reading-the-web-safely):
+  addresses from a search, from a page already read or from you, well-known developer
+  sites, and others the model thinks of when they're only a few plain words.
 - Changing text files in a Git repository on the PC that does the work. Every
   change shows in the chat.
 - Everyday Git: looking, adding, committing, switching branches, fetching,
@@ -284,6 +313,14 @@ Still asks:
   something from the chat to whoever runs the site.
 - Everything but reading public websites in watches and scheduled tasks, as
   nobody is there to notice.
+
+Once a chat has something from the web in it, it also asks, and says that's why:
+
+- Before the first push, commit or pull request to each repository on GitHub that isn't
+  private, as others can read what's sent there. Say always, and that's it for that
+  repository in that chat.
+- Before a connected service you've set to **Allow** changes or sends something. Those that
+  only look still go ahead. Which ones do is the service's own word.
 
 This makes it hard to misuse a model, not impossible. Turn off **Do routine work
 without asking** in Settings to be asked every time on that device.

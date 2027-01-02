@@ -248,7 +248,7 @@ private fun ToolsPage(state: SwarmState, swarm: SwarmController, platform: Platf
     Panel {
         SwitchRow("Do routine work without asking", state.settings.routine, "Reading public websites, changing files in a Git repository, everyday Git commands, and pushing to a branch of its own. It still asks about the main branch, your home network, passwords and keys, and anything it can't be sure of. Turn this off to be asked every time on this device.", swarm::allowRoutine)
         HorizontalDivider(color = line)
-        SwitchRow("Read web pages", state.settings.webPages, if (state.settings.routine) "Asks first if an address could carry something out of the chat, or is on your own network." else "Asks first for each site, unless a search found it.", swarm::allowWebPages)
+        SwitchRow("Read web pages", state.settings.webPages, "A separate AI does this. It's told only the question, and has none of your chats, memories, files or sign-ins.${if (state.offers.searchBrowser && state.settings.serverTools) " Each question gets a new, empty browser on your Honeycomb." else ""} Asks first if the question could give something private away.", swarm::allowWebPages)
         if (offers.isNotEmpty()) {
             HorizontalDivider(color = line)
             SwitchRow(

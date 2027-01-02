@@ -223,6 +223,8 @@ data class SwarmState(
     /** Part of a project that still exists, as its coordinator or a thread. */
     fun onTeam(chat: Conversation): Boolean = (chat.isThread || chat.isCoordinator) && project(chat.projectId) != null
     fun coordinator(projectId: String): Conversation? = chats[coordinatorOf(projectId)]?.takeIf { it.projectId == projectId }
+    /** Whether a coordinator and its threads, which tell each other things, have anything from the web between them. */
+    internal fun webOnTeam(chat: Conversation): Boolean = onTeam(chat) && (threads(chat.projectId!!) + listOfNotNull(coordinator(chat.projectId))).any { it.messages.sawWeb() }
     /** What's waiting for a chat to be free, oldest first. */
     fun mailFor(chatId: String?): List<Mail> = settings.mail.filter { it.to == chatId }
     /** The coordinator has news from its threads, but the person stopped it, or it has had enough turns for now. */
@@ -1246,7 +1248,8 @@ class SwarmController(
         val mounts = folders.mounts(linked).let { all -> if (away == null) all else all + folders.picked(away.first, away.second, all).also { links.lentFolders[it.key] = away.first } }
         // Taken together with the address, in case Settings changes both while the reply is going.
         val work = Work(turn?.grants ?: started.id, folder, reply, provider!!, if (borrowed != null) null else keys[provider.id], model, emptyList(), "", if (turn?.alone != null) null else state.value.notesById(started.id), !project?.files.isNullOrEmpty() || turn?.outside == true, alone = turn?.alone, folders = mounts, repos = project?.onGitHub.orEmpty(), shelf = project?.files.orEmpty(), docs = shelves.map(::shelf), docsOnlyRead = turn?.alone != null, skills = skills,
-            far = borrowed?.second, lent = if (leads) { have -> links.lent(mounts, turn?.alone != null, have) } else null)
+            far = borrowed?.second, lent = if (leads) { have -> links.lent(mounts, turn?.alone != null, have) } else null,
+            web = state.value.webOnTeam(started))
         start(started.id, reply) {
             val (history, team) = past()
             prepare(history, team)?.let { engine.reply(work.copy(history = history, team = team, instructions = it), { save(started.id) }) { show(started.id, it) } }
@@ -2957,7 +2960,7 @@ class SwarmController(
     /** An older Swarm would take a watch for a coordinator, so [team] stays out of that. */
     private fun handover(chat: Conversation, model: ModelRef, instructions: String, reply: Message, history: List<Message>, team: Team?, alone: Boolean = false): Ask.Run {
         fun there(ref: ModelRef?) = ref?.let { if (it.device == model.device) it.copy(device = null) else it.copy(device = it.device ?: "elsewhere") }
-        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(chat.id), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team?.takeIf { !it.alone || it.behind == null }, state.value.project(chat.projectId)?.links.orEmpty(), repos = state.value.project(chat.projectId)?.onGitHub.orEmpty())
+        return Ask.Run(chat.id, chat.folder, there(model)!!, instructions, reply.copy(model = there(model)), history.map { it.copy(model = there(it.model)) }, if (alone) null else state.value.notesById(chat.id), alone || !state.value.project(chat.projectId)?.files.isNullOrEmpty(), team?.takeIf { !it.alone || it.behind == null }, state.value.project(chat.projectId)?.links.orEmpty(), repos = state.value.project(chat.projectId)?.onGitHub.orEmpty(), web = state.value.webOnTeam(chat))
     }
 
     /** Trying again won't help. */

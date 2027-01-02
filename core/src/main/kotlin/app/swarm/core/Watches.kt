@@ -175,7 +175,7 @@ internal class Watches(
         private const val PATIENCE = 12 * 3_600_000L
         private const val MAX_KEPT = 4_000
         /** Tools that only look. */
-        private val HARMLESS = setOf("read_web_page", ServerTools.SEARCH, "list_files", "read_file", "search_files")
+        private val HARMLESS = setOf(ASK_WEB, "read_web_page", ServerTools.SEARCH, "list_files", "read_file", "search_files")
 
         internal fun Settings.spentOn(day: String) = if (watchSpentOn == day) watchSpent else 0
     }

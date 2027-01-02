@@ -145,7 +145,7 @@ internal class Lender(
         var look = FarLook()
         alive(wire) {
             val tool = tool(device, ask.place, ask.tool)
-            val doubt = engine.doubt(tool, ask.arguments, ask.outside, ask.alone)
+            val doubt = engine.doubt(tool, ask.arguments, ask.outside, ask.alone, ask.web)
             look = FarLook(tool.about(ask.arguments), tool.covers(ask.arguments), tool.before(ask.arguments)?.let(engine::hide), fine = doubt == null, why = doubt?.why, once = doubt?.once == true, coversAll = doubt?.covers, always = doubt?.always, instead = doubt?.instead)
         }
         wire.send(Told.Look(look))
@@ -278,9 +278,9 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
             run = ::use,
         )
         val plain = tool(null)
-        return Tool(plain.name, plain.title, plain.description, plain.schema, extra = plain.extra, ready = { arguments, outside ->
+        return Tool(plain.name, plain.title, plain.description, plain.schema, extra = plain.extra, ready = { arguments, outside, web ->
             var look: FarLook? = null
-            talk(device, Ask.Look(place, far.name, if (vault == null) arguments else arguments.without("secrets"), outside, alone)) { wire -> look = (wire.next(device) as? Told.Look ?: throw odd()).look }
+            talk(device, Ask.Look(place, far.name, if (vault == null) arguments else arguments.without("secrets"), outside, alone, web)) { wire -> look = (wire.next(device) as? Told.Look ?: throw odd()).look }
             val doubt = vault?.doubt(arguments)
             tool(if (doubt != null) look!!.copy(fine = false) else look, doubt?.let { Doubt(listOfNotNull(look!!.why, it.why).joinToString(" "), look!!.once, covers = listOf("$device ${look!!.covers}\n${arguments.text("secrets")}"), always = it.always, instead = look!!.instead) })
         }, run = ::use)

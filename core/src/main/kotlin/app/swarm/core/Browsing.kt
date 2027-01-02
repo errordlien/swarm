@@ -92,7 +92,7 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
     private suspend fun empty(cdp: Cdp): String? = cdp.call("Target.getTargets").list("targetInfos").filterIsInstance<JsonObject>().firstOrNull { it.text("type") == "page" && it.text("url") == "about:blank" && it.text("openerId") == null && claimed.add(it.text("targetId").orEmpty()) }?.text("targetId")
     private val claimed = ConcurrentHashMap.newKeySet<String>()
 
-    private suspend fun attach(place: String, cdp: Cdp, target: String) = BrowserTab(cdp, scope, target, places.name(place), places.atHome(place), keepsFiles = place != BrowserPlace.HONEYCOMB).attach()
+    private suspend fun attach(place: String, cdp: Cdp, target: String) = BrowserTab(cdp, scope, target, places.name(place), places.atHome(place), keepsFiles = place != BrowserPlace.HONEYCOMB && place != EMPTY.id).attach()
 
     /** Has the chat's tab do something, once the person has let go of it. */
     private suspend fun with(chat: String, mine: Mine, work: suspend (BrowserTab) -> String): String = mine.turn.withLock {
@@ -170,7 +170,7 @@ internal class Browsing(private val scope: CoroutineScope, private val places: B
 }
 
 /** What models can do with a browser. [pages] are addresses the chat was given, and [sees] says whether the model takes pictures. */
-internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace, pages: FoundPages, sees: Boolean): List<Tool> {
+internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace, pages: FoundPages, sees: Boolean, /** Whether the person named this site themselves. */ named: (String) -> Boolean = { true }): List<Tool> {
     val asked = ConcurrentHashMap.newKeySet<HttpUrl>()
     fun address(args: JsonObject) = args.text("url")?.trim()?.let { if ("://" in it || it.isEmpty()) it else "https://$it" }?.toHttpUrlOrNull()
     fun isBack(args: JsonObject) = args.text("url")?.trim()?.lowercase() == "back"
@@ -188,9 +188,9 @@ internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace,
     return listOfNotNull(
         tool(
             OPEN, "Open in the browser",
-            "Opens a page in a real browser on ${place.name}, which the person can watch and take over. Use it when a site has to be used: clicking, filling in forms, or pages that need a sign-in. Just to read a public page, read_web_page is quicker. Returns the page as text, where things you can use have a number, like [3] button \"Save\".",
+            "Opens a page in a real browser on ${place.name}, which the person can watch and take over. Use it when a site has to be used: clicking, filling in forms, or pages that need a sign-in. To look something up or read public pages, use $ASK_WEB instead: this browser may be signed in to sites. Returns the page as text, where things you can use have a number, like [3] button \"Save\".",
             schema(Triple("url", "string", "Full address, or \"back\" for the page before")), asks = true,
-            doubt = { args, outside -> if (isBack(args)) null else address(args)?.let { url -> Pages.doubt(url, pages, outside).also { if (it != null) asked += url } } },
+            doubt = { args, outside -> if (isBack(args)) null else address(args)?.let { url -> Pages.doubt(url, pages, outside).also { if (it != null) asked += url } ?: if (outside && !named(url.host)) Doubt("You didn't name this site, and the browser may be signed in there.", covers = listOf(url.host), always = "Allow on ${visible(url.host)} in this chat") else null } },
             // Where it goes, and not the page it's on, or a yes to clicking there would do for any address.
             covers = { args -> "open ${address(args)?.host ?: "nothing"}" },
         ) { args ->
@@ -207,7 +207,7 @@ internal fun browserTools(browsing: Browsing, chat: String, place: BrowserPlace,
         tool(
             TYPE, "Type", "Fills in a field on the open page, replacing what's there, and returns what changed. For a dropdown, give one of its choices. For a date, write 2027-01-31. Passwords, codes and card details are for the person: use browser_hand_over.",
             schema(Triple("ref", "string", "The number in [ ] in front of the field"), Triple("text", "string", "What to put in"), Triple("enter?", "boolean", "Press Enter afterwards, as for a search")), asks = true,
-            doubt = { args, _ -> spot(args)?.let { (tab, spot) -> if (tab.isSecret(spot)) null else Clicks.typing(spot, args.text("text").orEmpty(), args.text("enter") == "true", ::onSite) } },
+            doubt = { args, outside -> spot(args)?.let { (tab, spot) -> if (tab.isSecret(spot)) null else Clicks.typing(spot, args.text("text").orEmpty(), args.text("enter") == "true", ::onSite) ?: if (outside && !named(site())) onSite("You didn't name this site, and what's typed there goes to whoever runs it.") else null } },
             about = { args -> spot(args)?.let { (_, spot) -> "Into \"${visible(spot.name.ifEmpty { "a field without a name" }).take(200)}\" on ${visible(site())}" } },
         ) { args -> told { browsing.on(chat) { tab -> tab.type(tab.spot(args.text("ref").orEmpty()), args.text("text").orEmpty(), args.text("enter") == "true") } } },
         tool(

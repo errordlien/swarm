@@ -132,14 +132,14 @@ class ServerToolsTest {
             assertTrue(swarm.send("What's new?", research = true))
             until { it.open != null && !it.replying }
             val sent = last().body!!.utf8()
-            assertTrue(sent, listOf("\"web_search\"", "\"run_code\"", "asked for research", "Today is 20").all { it in sent })
+            assertTrue(sent, listOf("\"ask_web\"", "\"run_code\"", "asked for research", "Today is 20").all { it in sent })
 
             swarm.useServerTools(false)
             assertFalse(swarm.state.value.searches)
             assertTrue(swarm.send("And now?"))
             until { it.open!!.path().size == 4 && !it.replying }
             val plain = last().body!!.utf8()
-            assertFalse(plain, listOf("\"web_search\"", "\"run_code\"", "asked for research").any { it in plain })
+            assertFalse(plain, listOf("Search the web", "has a separate reader search", "\"run_code\"", "asked for research").any { it in plain })
         } finally {
             scope.cancel()
         }

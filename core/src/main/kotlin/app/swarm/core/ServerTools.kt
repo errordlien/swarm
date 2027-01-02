@@ -40,6 +40,8 @@ data class Offers(
     val domain: Boolean = false,
     /** Whether each person can have a browser of their own there. */
     val browser: Boolean = false,
+    /** Whether looking something up gets an empty one, which is thrown away afterwards. */
+    val searchBrowser: Boolean = false,
 )
 
 /**
@@ -70,7 +72,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
         val offers = if (helper == null) Offers() else try {
             quick.fetch(Request.Builder().url("${helper.address}/info").build(), WHO) { response ->
                 val body = if (response.isSuccessful) parse(response.source(100_000).readUtf8()) as? JsonObject else null
-                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1", body.text("windows") == "1", body.text("windowsDomain") == "1", body.text("browser") == "1") else Offers()
+                if (body?.text("name") == "honeycomb") Offers(body.text("sandbox") == "1", body.text("search") == "1", body.text("office") == "1", body.text("powershell") == "1", body.text("internet") == "1", body.text("windows") == "1", body.text("windowsDomain") == "1", body.text("browser") == "1", body.text("searchBrowser") == "1") else Offers()
             }
         } catch (_: ChatException) {
             null
@@ -123,7 +125,7 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     /** Looks something up, and remembers in [found] which pages came back. */
     fun searchTool(found: FoundPages): Tool = Tool(
         SEARCH, "Search the web",
-        "Searches the web and returns titles, addresses and excerpts. Use it for anything recent, anything that may have changed, and facts you aren't sure of. Excerpts are often not enough: open the best pages with read_web_page. Link the pages you relied on in your answer, as Markdown links beside what they support.",
+        "Searches the web and returns titles, addresses and excerpts. Use it for anything recent, anything that may have changed, and facts you aren't sure of. Excerpts are often not enough: open the best pages.",
         parse(SEARCH_SCHEMA) as JsonObject, asks = false, extra = true,
     ) { args ->
         val query = args.text("query")?.trim()?.takeIf { it.isNotEmpty() }?.take(500) ?: return@Tool ToolResult("There was nothing to search for.", failed = true)
@@ -169,6 +171,12 @@ internal class ServerTools(http: OkHttpClient, private val helper: suspend () ->
     suspend fun browserLine(): BrowserLine {
         val helper = helper() ?: throw ChatException("Sign in with Matrix in Settings first, so Swarm can reach your Honeycomb.")
         return ServerLine(http, helper)
+    }
+
+    /** A line to a new, empty browser there, which is gone once the line ends. */
+    suspend fun emptyBrowserLine(): BrowserLine {
+        val helper = helper() ?: throw ChatException("Sign in with Matrix in Settings first, so Swarm can reach your Honeycomb.")
+        return ServerLine(http, helper, "search/browser")
     }
 
     /** Ends the browser there and deletes everything it kept. */
@@ -411,7 +419,7 @@ internal object PublicOnly : Dns {
 /** For a reply the person asked to be researched. */
 internal const val RESEARCH = """The person asked for research, so take your time and be thorough before you answer.
 1. Work out what has to be found out, and split it into questions. If the request is too vague to start on, ask first.
-2. Search from several angles and with different words. Open the pages that matter with read_web_page and read them, rather than going by excerpts. Prefer original sources: official documents, data, papers and first-hand reporting.
+2. Look each of them up, from several angles and with different words, with a question of its own for each. Prefer original sources: official documents, data, papers and first-hand reporting.
 3. Check anything important against a second, independent source. Look for what contradicts it too. Note how old things are.
-4. Then write a report: a short summary of the answer first, then sections with headings, and tables where things are compared. Put a Markdown link to the source right after each claim it supports, and only link pages you really opened or found. Say where sources disagree, what you couldn't find, and how sure you are. End with a list of the sources.
+4. Then write a report: a short summary of the answer first, then sections with headings, and tables where things are compared. Put a Markdown link to the source right after each claim it supports, and only link pages that were really opened or found. Say where sources disagree, what you couldn't find, and how sure you are. End with a list of the sources.
 Never make up a source, a quote or a number."""
