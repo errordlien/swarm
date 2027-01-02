@@ -3,6 +3,7 @@ package app.swarm.core
 import java.io.File
 import java.security.GeneralSecurityException
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -69,6 +70,11 @@ internal class DiskLock(private val keys: (String) -> SecretStore) {
 
     /** Whether [head], the start of a file, was locked with a key that isn't here now. */
     fun isShut(head: ByteArray): Boolean = isClosed(head) && keyOf(head) == null
+
+    /** What to call the file with [id] on the disk, the one for new files last. [id] comes from what's in it, so as a name it would tell whether someone has a certain file. */
+    fun names(id: String): List<String> = ring.map { key ->
+        Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key.bytes, "HmacSHA256")) }.doFinal("swarm file name\n$id".encodeToByteArray()).copyOf(20).joinToString("") { "%02x".format(it) }
+    }
 
     /** Null if its key isn't here, or it was changed. */
     fun open(name: String, closed: ByteArray): ByteArray? {

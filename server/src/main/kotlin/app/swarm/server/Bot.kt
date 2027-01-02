@@ -17,6 +17,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import java.io.File
 import java.io.IOException
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
 /** The assistants' side of Matrix: one account that everyone on the server has their own private chat with. */
@@ -69,10 +70,17 @@ class Bot(private val config: Config, val homeserver: Homeserver, private val sc
         return new
     }
 
-    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved, passwords = ProtonPass(File(config.data, "proton-pass")), helper = helper(userId)) }
+    private fun open(userId: String, dir: File) = Resident(userId, dir, config) { place, sealed, moved -> Assistant(place, sealed, userId, config.zone, this, "${config.page}return", scope, moved, passwords = ProtonPass(File(config.data, "proton-pass")), helper = helper(userId, sealed)) }
 
     /** Honeycomb next door runs code and searches for [userId], on this server's word that it's them. */
-    private fun helper(userId: String) = config.honeycomb?.let { Helper("${config.publicUrl.toString().trimEnd('/')}/_honeycomb/client/v1") { r -> r.header("Authorization", "Bearer ${config.adminToken}").header("X-Honeycomb-User", userId) } }
+    private fun helper(userId: String, sealed: Sealed) = config.honeycomb?.let {
+        // What their browser there keeps is encrypted with this. Honeycomb forgets it, and it's only saved here, with the rest that's theirs.
+        val browser by lazy { sealed.file("browser").run { read() ?: Base64.getEncoder().encodeToString(randomBytes(32)).also(::write) } }
+        Helper("${config.publicUrl.toString().trimEnd('/')}/_honeycomb/client/v1") { r ->
+            r.header("Authorization", "Bearer ${config.adminToken}").header("X-Honeycomb-User", userId)
+            if (r.build().url.encodedPath.endsWith("/browser")) r.header("X-Honeycomb-Key", browser)
+        }
+    }
 
     /** Opens someone's assistant with what their browser or recovery code has. */
     fun unlock(resident: Resident, id: String, secret: String): Boolean {

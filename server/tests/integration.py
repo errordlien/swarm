@@ -558,7 +558,7 @@ def main():
     errol.say(room, 'Still there?')
     errol.hear('You said: Still there?')
     # -s, because a file it's replacing meanwhile is gone by the time grep gets to it.
-    found = inside_data(f'grep -rslE "{phone["secret"]}|{code}|Still there" /data; ls /data/people | grep "[.]"; true')
+    found = inside_data(f'grep -rslE -e "{phone["secret"]}|{code}|Still there" /data; ls /data/people | grep "[.]"; true')
     assert not found, found
     restart()
     errol.hear("I've restarted and am still locked", 60)
@@ -591,7 +591,7 @@ def main():
     until('Honeycomb to have it', lambda: held['keys'] and state()['tpm'], 30)
     assert 'keeper' in [o['id'] for o in state()['openers']]
     key = next(iter(held['keys'].values()))
-    assert not inside_data(f'grep -rsl "{key}" /data; true')
+    assert not inside_data(f'grep -rslF -e "{key}" /data; true')
     restart()
     until('it to open by itself', lambda: not state().get('locked'))
     assert state()['tasks'][0]['title'] == 'Morning brief'

@@ -30,7 +30,7 @@ jobs:
       - name: Start file servers for the network folder tests
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq samba openssh-server
+          sudo apt-get install -yq samba openssh-server iproute2
           python3 -m venv /tmp/dav
           /tmp/dav/bin/pip install -q wsgidav==4.4.1 cheroot==11.1.2
           sudo WSGIDAV=/tmp/dav/bin/wsgidav sh scripts/test-folder-servers.sh /tmp/folders

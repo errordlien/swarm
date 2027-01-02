@@ -65,8 +65,10 @@ private fun replaceContents(file: File, bytes: ByteArray) {
  * Chats, settings and attached files, each a file in one folder. They're
  * encrypted if there's somewhere to keep the key, see [DiskLock]. Files from
  * before that are still read, and [lockOld] encrypts them.
+ * With [hidesNames] the names of attached files don't say which files they are
+ * either, for a disk that others can get at.
  */
-class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) {
+class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null, private val hidesNames: Boolean = false) {
     private val chats = File(dir, "chats").apply { mkdirs() }
     private val files = File(dir, "files").apply { mkdirs() }
     /** Texts of projects' documents, in `<project>/docs/<SHA-256>.md`. What they're called is in the settings, as a name here would be there for anyone to read. */
@@ -137,11 +139,16 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
         return id
     }
 
-    private fun docFile(projectId: String, id: String) = File(projects, "${plainId(projectId)}/docs/$id$DOC")
-    private fun placeFor(id: String) = docOf(id)?.let { docFile(it, id) } ?: File(files, id)
+    /** Every name the file with [id] can have, the one for a new file first. */
+    private fun names(id: String): List<String> = (if (hidesNames) lock?.names(id).orEmpty().asReversed() else emptyList()) + id
+    private fun docFile(projectId: String, id: String) = File(projects, "${plainId(projectId)}/docs/${names(id).first()}$DOC")
+    private fun placeFor(id: String) = docOf(id)?.let { docFile(it, id) } ?: File(files, names(id).first())
     private fun docFolders(): List<File> = projects.listFiles().orEmpty().map { File(it, "docs") }
     private fun docFiles(): List<File> = docFolders().flatMap { it.listFiles().orEmpty().toList() }
-    private fun fileFor(id: String): File? = if (!HASH.matches(id)) null else File(files, id).takeIf { it.isFile } ?: docFolders().map { File(it, id + DOC) }.firstOrNull { it.isFile }
+    private fun fileFor(id: String): File? = if (!HASH.matches(id)) null else {
+        val names = names(id)
+        names.map { File(files, it) }.firstOrNull { it.isFile } ?: docFolders().flatMap { folder -> names.map { File(folder, it + DOC) } }.firstOrNull { it.isFile }
+    }
     private fun inFiles(file: File) = file.parentFile == files || file.parentFile.name == "docs"
 
     @Synchronized
@@ -158,8 +165,9 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
 
     /** Deletes attached files that no chat uses any more, unless a chat that's been set aside might. */
     @Synchronized
-    fun pruneFiles(used: Set<String>) {
+    fun pruneFiles(chosen: Set<String>) {
         if (unreadable > 0 || (dir.listFiles().orEmpty().toList() + chats.listFiles().orEmpty()).any { ASIDE in it.name && it.name != "keys.bin$ASIDE" }) return
+        val used = if (hidesNames) chosen.flatMapTo(HashSet(), ::names) else chosen
         files.listFiles().orEmpty().filter { it.name !in used }.forEach { it.delete() }
         docFiles().filter { it.name.removeSuffix(DOC) !in used }.forEach { it.delete() }
         // Only goes if it's empty.
@@ -175,13 +183,29 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
             runCatching {
                 // Left by a crash halfway through saving. The file it was for is still there.
                 if (file.name.endsWith(".tmp")) { file.delete(); return@runCatching }
-                if (!file.isFile || DiskLock.isClosed(DiskLock.head(file))) return@runCatching
+                if (!file.isFile) return@runCatching
+                if (hidesNames && inFiles(file) && HASH.matches(file.name.removeSuffix(DOC))) return@runCatching hideName(file, lock)
+                if (DiskLock.isClosed(DiskLock.head(file))) return@runCatching
                 val plain = file.readBytes()
                 val closed = lock.close(label(file), plain)
                 if (lock.open(label(file), closed).contentEquals(plain)) replaceContents(file, closed)
             }
         }
     }
+
+    private fun hideName(file: File, lock: DiskLock) {
+        val plain = bytes(file) ?: return
+        val there = hidden(file, file, plain)
+        val closed = lock.close(label(there), plain)
+        if (!lock.open(label(there), closed).contentEquals(plain)) return
+        replaceContents(there, closed)
+        file.delete()
+    }
+
+    /** Where [file] of some store goes in this one, as [target] or beside it under a name that tells nothing. */
+    private fun hidden(file: File, target: File, plain: ByteArray?): File =
+        if (!hidesNames || plain == null || !inFiles(target)) target
+        else File(target.parentFile, names(hash(plain)).first() + if (file.name.endsWith(DOC)) DOC else "")
 
     /** What a file is called when it's encrypted. The same after it's been set aside. */
     private fun label(file: File) = file.parentFile.relativeTo(dir).invariantSeparatorsPath.let { if (it.isEmpty()) "" else "$it/" } + file.name.substringBefore(ASIDE)
@@ -238,17 +262,17 @@ class ChatStore(private val dir: File, keys: ((String) -> SecretStore)? = null) 
         private val HASH = Regex("[0-9a-f]{64}")
 
         /** Copies everything a store keeps in [from] to [to], where it's encrypted with new keys that [new] keeps. */
-        fun copy(from: File, to: File, old: (String) -> SecretStore, new: (String) -> SecretStore) {
+        fun copy(from: File, to: File, old: (String) -> SecretStore, new: (String) -> SecretStore, hidesNames: Boolean = false) {
             val here = ChatStore(from, old)
-            val there = ChatStore(to, new)
+            val there = ChatStore(to, new, hidesNames)
             check(there.lock?.works == true) { "There's nowhere to keep the new keys." }
             val top = from.listFiles().orEmpty().filter { it.name.startsWith(here.settingsFile.name) || it.name.startsWith(here.vaultFile.name) }
             for (file in top + here.chats.listFiles().orEmpty() + here.files.listFiles().orEmpty() + here.docFiles()) {
                 if (!file.isFile || file.name.endsWith(".tmp")) continue
-                val target = File(to, file.relativeTo(from).path)
-                target.parentFile.mkdirs()
                 // What can't be opened any more stays as it is.
                 val plain = here.bytes(file)
+                val target = there.hidden(file, File(to, file.relativeTo(from).path), plain)
+                target.parentFile.mkdirs()
                 replaceContents(target, if (plain == null) file.readBytes() else there.lock!!.close(there.label(target), plain))
             }
         }

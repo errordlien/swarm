@@ -246,7 +246,10 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
     )
 
     private fun HttpExchange.resident(): Resident = cookie?.let(sessions::who)?.let(bot::get) ?: throw Stop(401, "You're not signed in.")
-    private fun HttpExchange.assistant(): Assistant = resident().open.value ?: throw Stop(423, "Your assistant is locked. Unlock it first.")
+    private fun HttpExchange.assistant(): Assistant = (resident().open.value ?: throw Stop(423, "Your assistant is locked. Unlock it first.")).also {
+        // What's changed before it has read what's saved would be lost again.
+        if (!it.swarm.state.value.loaded) runBlocking { withTimeoutOrNull(LOADING_MS) { it.swarm.state.first { s -> s.loaded } } } ?: throw Stop(503, "Your assistant is still starting. Try again in a moment.")
+    }
 
     /** Only from this page itself: a form or script on another site can't send this. */
     private fun HttpExchange.mustBeOurs() {
@@ -340,11 +343,14 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
     /** Answers once there's something the page doesn't have, or after a while anyway. */
     private fun HttpExchange.state(resident: Resident) {
         val has = requestURI.query?.substringAfter("since=", "")
-        val until = System.nanoTime() + 25_000_000_000
+        val start = System.nanoTime()
+        val until = start + 25_000_000_000
         var seen: List<Any?>? = null
         while (true) {
             // Another one, or none, once it's locked or gets a new key.
             val assistant = resident.open.value
+            // It would look as if nothing was set up. If it can't be read at all, the page says why.
+            if (assistant != null && !assistant.swarm.state.value.loaded && System.nanoTime() - start < LOADING_MS * 1_000_000) { Thread.sleep(20); continue }
             val now = if (assistant == null) listOf(null, resident.changing, resident.openers) else listOf(resident.openers, resident.keptHere, bot.keeper.tpm, assistant.swarm.state.value, assistant.person.value, assistant.questions.value, assistant.problems.value)
             if (seen == null || now.size != seen!!.size || now.indices.any { now[it] !== seen!![it] }) {
                 seen = now
@@ -498,6 +504,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
 
     private companion object {
         const val COOKIE = "swarm"
+        /** How long reading what's saved may take before the page is told. */
+        const val LOADING_MS = 15_000L
         /** In front of the cookie of someone who has gone to the homeserver to sign in. */
         const val TRYING = "try_"
         val FILES = mapOf(

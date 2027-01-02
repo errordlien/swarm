@@ -112,9 +112,9 @@ and Swarm asks you about the rest. See [When Swarm asks](#when-swarm-asks).
   check sources against each other and write a report with links.
 - **Code** in Python, JavaScript, PowerShell or shell (with Terraform) runs in a sandbox on your Honeycomb,
   from your phone too. It can use files in the chat, and charts and files it
-  makes land in the chat. Code and those files go to that server unencrypted and
-  are deleted after the run, or two hours after the last one when it keeps a
-  folder for the chat. A switch in Settings turns this and search off.
+  makes land in the chat. Your server sees the code and those files, in memory. They're
+  gone after the run, or two hours after the last one when it keeps a folder for
+  the chat, which is encrypted. A switch in Settings turns this and search off.
   On Windows you can also turn on **Run code in Docker on this PC**, which needs
   Docker Desktop. That's the same sandbox, for when Honeycomb can't be reached or
   you don't have one, and your linked devices use it too while Swarm is open there.
@@ -196,7 +196,9 @@ that work at that moment are offered:
   that PC lets this device use it (in its **Settings > Devices**).
 - **Your Honeycomb**, once its admin turns the browser on under **AI tools**. Everyone gets
   a separate one that starts when it's needed. Swarm never picks this by itself:
-  your sign-ins are kept there, where whoever runs the server could get at them.
+  it's on a server, where whoever controls it while it runs could get at your
+  sign-ins. On the disk they're encrypted with a key that only your own Swarm on
+  that server has. Without one, they go when Honeycomb restarts.
 
 **Watch** beside the last step in a chat shows the browser as it happens, on your
 phone or PC. **Step in** makes the model wait while you use it, and **Stop the AI**
@@ -222,12 +224,14 @@ ends the reply.
 Swarm can use what's in [Proton Pass](https://proton.me/pass) without showing it to the AI
 model. You need a paid Proton plan. In Proton Pass on the web, make an
 [access token](https://proton.me/support/pass-access-tokens) for an AI agent, give it a
-vault with only what Swarm needs, and paste it under **Settings > Tools > Passwords** on
-your PC, or under **Connections** on your server's Swarm page. Use one token for each. You can end a
+vault with only what Swarm needs, and paste it under **Settings > Tools > Passwords**. With
+[your server doing the work](#your-server-does-the-work) it's connected there, from any app
+or the server's Swarm page, and every chat can use it. Without one, connect it on your PC. You can end a
 token in Proton Pass at any time, and its log there shows what Swarm opened and why.
 
 - **Commands** on your PC can be handed a key as an environment variable. Swarm asks
-  first, and shows the command and what it's handed.
+  first, and shows the command and what it's handed. Only those keys go to the PC.
+- **Routers and other things at home** can be [signed in to](#your-network-through-a-device).
 - **Services** (MCP) can use a key that stays in Proton Pass: write
   `pass://Vault/Item/password` where the key goes.
 - **Websites** in Swarm's browser can be signed in to. Swarm fills in the login itself, only on
@@ -241,8 +245,8 @@ what you allow.
 
 The token is encrypted like your other keys and isn't synced. Swarm downloads Proton's
 own command-line tool from proton.me for this and checks it against the fingerprint Proton
-publishes. That tool doesn't run on a phone, but chats that run on your PC can use it from there,
-if you let your phone work in that PC's folders.
+publishes. That tool doesn't run on a phone. Without a server, chats that run on your PC can use it
+from there, if you let your phone work in that PC's folders.
 
 ### When Swarm asks
 
@@ -513,8 +517,18 @@ closed.
 - Say something, stop it or answer its questions from any device.
 - The server gets what it needs from your devices while Swarm is open there: models
   that run on them, folders you let the AI work in, commands, the tool servers on their
-  home network, and the browser on a PC. Folders, commands and the browser also need
-  "Can use this PC's folders and the AI's browser", under Devices, and ask first like always.
+  home network, the browser on a PC, and [the network](#your-network-through-a-device) they're
+  on. Folders, commands, the network and the browser also need "Can use this PC's folders,
+  network and the AI's browser", under Devices, and ask first like always.
+- Everything else lives on the server: chats, settings, keys, sign-ins and the
+  [password manager](#passwords). One that was connected on a device moves there.
+- **Sign in** with your Matrix account when Swarm opens. That's how it finds your server, and
+  what opens your chats and settings there. Nobody else's account does, and a copy of the
+  server's drive doesn't either. After an update or a restart the server opens them again by
+  itself: see [Honeycomb](https://github.com/errordlien/honeycomb#swarm). If it can't, the next
+  of your apps that comes by does it, without asking you anything.
+- The server has what it's working on in its memory, and the AI provider sees what the model
+  is sent. Encryption on the drive can't change that.
 - The first time, what an app is still writing is finished there. Its waiting threads and its
   watches then move to the server.
 - If the server isn't answering, Swarm says so and doesn't quietly do the work itself.
@@ -522,6 +536,25 @@ closed.
   and each device does its own work again.
 
 Without such a server, the rest of this page applies as it is: chats run on your devices.
+
+### Your network, through a device
+
+Ask for something like "update my router over SSH", and the server does it through a phone or PC
+that's on your network with Swarm open. It picks the device by its network, and you can name one
+("through my PC"). The server signs in by itself, with a login from your
+[password manager](#passwords). The device only passes the encrypted connection on and never has
+the password.
+
+- **SSH**, also for old routers and for devices that only take commands typed at a prompt. The
+  first time, you see the fingerprint of the device's key. If that key ever changes, nothing is
+  sent, and Swarm asks you again with a warning.
+- **Pages and APIs** of devices at home. If nobody vouches for a page's certificate, which is
+  usual there, you're asked about that one certificate.
+- **Looking around**: which addresses in a range of up to 256 answer, and on which ports.
+
+Swarm asks before each of these. Only private addresses can be reached this way, never programs
+that are only for the device itself. Your phone is on its own network when it's out, so at home it
+takes a device that's there.
 
 ## Linking devices
 

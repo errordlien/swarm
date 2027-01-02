@@ -250,7 +250,34 @@ class ProjectDocsTest {
         ChatStore.copy(dir, to, old, new)
         assertEquals("The secret plan", ChatStore(to, new).readFile(id)!!.decodeToString())
         assertTrue(File(to, "projects/p/docs/$id.md").isFile)
+
+        // Where others can get at the disk, the names don't say which files they are.
+        val picture = store.addFile("a.png", "image/png", "A picture".encodeToByteArray(), AttachmentKind.IMAGE).id
+        fun names(top: File) = top.walk().filter { it.isFile && (it.parentFile.name == "files" || it.parentFile.name == "docs") }.map { it.name }.toList()
+        ChatStore(dir, old, hidesNames = true).run {
+            assertEquals("The secret plan", readFile(id)!!.decodeToString())
+            lockOld()
+            assertEquals(2, names(dir).size)
+            assertTrue(names(dir).none { id in it || picture in it })
+            assertEquals("The secret plan", readFile(id)!!.decodeToString())
+            assertTrue(putFile(picture, "A picture".encodeToByteArray()))
+            addDoc("p", "The secret plan".encodeToByteArray())
+            assertEquals(2, names(dir).size)
+            pruneFiles(setOf(id, picture))
+            assertEquals("A picture", readFile(picture)!!.decodeToString())
+        }
+        val newer = keys()
+        val last = folder.newFolder()
+        ChatStore.copy(dir, last, old, newer, hidesNames = true)
+        assertTrue(names(last).size == 2 && names(last).none { it in names(dir) || id in it || picture in it })
+        ChatStore(last, newer, hidesNames = true).run {
+            assertEquals("The secret plan", readFile(id)!!.decodeToString())
+            pruneFiles(setOf(picture))
+            assertEquals(1, names(last).size)
+            assertEquals("A picture", readFile(picture)!!.decodeToString())
+        }
         store.pruneFiles(emptySet())
+        ChatStore(dir, old, hidesNames = true).pruneFiles(emptySet())
         assertFalse(File(dir, "projects/p").exists())
     }
 }

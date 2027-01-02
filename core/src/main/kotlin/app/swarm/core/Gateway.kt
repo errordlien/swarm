@@ -2,8 +2,11 @@ package app.swarm.core
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
@@ -25,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** A tool on another device, as the model and the person get to see it. */
 @Serializable
-internal data class FarTool(val name: String, val title: String, val description: String, val schema: JsonObject, val asks: Boolean, val extra: Boolean = false, /** The tool server it's from, if any. */ val server: String? = null)
+internal data class FarTool(val name: String, val title: String, val description: String, val schema: JsonObject, val asks: Boolean, val extra: Boolean = false, /** It can be handed secrets. */ val takes: Boolean = false, /** The tool server it's from, if any. */ val server: String? = null)
 
 /** What the lending device makes of one call, before it's made. */
 @Serializable
@@ -66,6 +69,8 @@ internal class Lender(
     private val key: (String) -> String?,
     /** The folder on this device that goes by this, if commands may run there for the one who asks. */
     private val folder: (device: String, id: String) -> Mount?,
+    /** The networks here, if the one who asks may use them. */
+    private val networks: (device: String) -> List<String>?,
     private val onBusy: () -> Unit,
 ) {
     private val count = AtomicInteger()
@@ -123,18 +128,18 @@ internal class Lender(
         wire.send(Told.Room(room))
     }
 
-    private suspend fun tools(device: String, place: FarPlace): List<Pair<Tool, String?>> =
-        engine.lent(place.folders.mapNotNull { (name, id) -> folder(device, id)?.let { Mount(visible(name).take(80), it.where, id, readOnly = false, it.files, it.folder) } }, place.servers)
+    private suspend fun tools(device: String, place: FarPlace, secrets: Map<String, String> = emptyMap()): List<Pair<Tool, String?>> =
+        engine.lent(place.folders.mapNotNull { (name, id) -> folder(device, id)?.let { Mount(visible(name).take(80), it.where, id, readOnly = false, it.files, it.folder) } }, place.servers, secrets)
 
     suspend fun kit(device: String, ask: Ask.Kit, wire: Wire) {
         var tools = emptyList<Pair<Tool, String?>>()
         // A tool server may take its time.
         alive(wire) { tools = tools(device, ask.place) }
-        wire.send(Told.Kit(tools.map { (tool, server) -> FarTool(tool.name, tool.title, tool.description, tool.schema, tool.asks, tool.extra, server) }))
+        wire.send(Told.Kit(tools.map { (tool, server) -> FarTool(tool.name, tool.title, tool.description, tool.schema, tool.asks, tool.extra, takes = server == null && tool.name == "run_command", server) }, networks(device)))
     }
 
-    private suspend fun tool(device: String, place: FarPlace, name: String) =
-        tools(device, place).firstOrNull { it.first.name == name }?.first ?: throw ChatException("That tool isn't there any more, or this device doesn't allow it.")
+    private suspend fun tool(device: String, place: FarPlace, name: String, secrets: Map<String, String> = emptyMap()) =
+        tools(device, place, secrets).firstOrNull { it.first.name == name }?.first ?: throw ChatException("That tool isn't there any more, or this device doesn't allow it.")
 
     suspend fun look(device: String, ask: Ask.Look, wire: Wire) {
         var look = FarLook()
@@ -147,7 +152,7 @@ internal class Lender(
     }
 
     suspend fun use(device: String, ask: Ask.Use, wire: Wire) = working {
-        val tool = tool(device, ask.place, ask.tool)
+        val tool = tool(device, ask.place, ask.tool, ask.secrets)
         var result: ToolResult? = null
         alive(wire) {
             result = try { tool.run(ask.arguments) } catch (e: ChatException) { ToolResult(e.message!!, failed = true) }
@@ -187,7 +192,7 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
     fun model(device: String, providerId: String, model: String) = object : FarModel {
         override fun chat(messages: List<JsonObject>, tools: List<JsonObject>, withLooks: Boolean): Flow<ChatEvent> = flow {
             var failed: ChatException? = null
-            val events = kotlinx.coroutines.channels.Channel<ChatEvent>(kotlinx.coroutines.channels.Channel.BUFFERED)
+            val events = Channel<ChatEvent>(Channel.BUFFERED)
             coroutineScope {
                 launch {
                     try {
@@ -225,18 +230,32 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
         Trouble.OTHER -> ChatException(message)
     }
 
-    /** What [device] lends for [place]. [without] are tool servers that aren't needed from there. Throws a [ChatException] if it can't be asked. */
-    suspend fun tools(device: String, place: FarPlace, alone: Boolean, without: Set<String>): List<Tool> {
-        var kit = emptyList<FarTool>()
-        talk(device, Ask.Kit(place)) { wire -> kit = (wire.next(device) as? Told.Kit ?: throw odd()).tools }
-        return kit.filter { it.server !in without }.take(MOST_TOOLS).map { far(device, place, it, alone) }
+    /** Opens a connection to something on the network of [device], for as long as [with] takes. */
+    suspend fun reach(device: String, host: String, port: Int, waitMs: Int, with: suspend (Tunnel) -> Unit) = talk(device, Ask.Reach(host, port, waitMs)) { wire ->
+        if (wire.next(device) != Told.Ran) throw odd()
+        val tunnel = Tunnel(Channel(16), Channel(16))
+        coroutineScope {
+            val both = listOf(
+                launch { try { while (true) { val bytes = wire.read(Networks.MOST); if (bytes.isEmpty()) break; tunnel.coming.send(bytes) } } catch (e: Exception) { currentCoroutineContext().ensureActive() } finally { tunnel.coming.close() } },
+                launch { try { for (bytes in tunnel.going) wire.send(bytes); wire.send(ByteArray(0)) } catch (e: Exception) { currentCoroutineContext().ensureActive() } finally { tunnel.going.cancel() } },
+            )
+            try { with(tunnel) } finally { tunnel.end(); both.forEach { it.cancel() } }
+        }
     }
 
-    private fun far(device: String, place: FarPlace, far: FarTool, alone: Boolean): Tool {
+    /** What [device] lends for [place], and which networks it lets this one on. [vault] is what its commands can be handed secrets from. [without] are tool servers that aren't needed from there. Throws a [ChatException] if it can't be asked. */
+    suspend fun tools(device: String, place: FarPlace, alone: Boolean, without: Set<String>, vault: Vault?): Pair<List<Tool>, List<String>?> {
+        var kit = Told.Kit(emptyList())
+        talk(device, Ask.Kit(place)) { wire -> kit = wire.next(device) as? Told.Kit ?: throw odd() }
+        return kit.tools.filter { it.server !in without }.take(MOST_TOOLS).map { far(device, place, it, alone, vault?.takeIf { v -> it.takes && v.on && it.schema.obj("properties")?.containsKey("secrets") != true }) } to kit.networks?.take(20)
+    }
+
+    private fun far(device: String, place: FarPlace, far: FarTool, alone: Boolean, vault: Vault?): Tool {
         val title = visible(far.title).take(120)
         suspend fun use(arguments: JsonObject): ToolResult {
             var result: ToolResult? = null
-            talk(device, Ask.Use(place, far.name, arguments)) { wire ->
+            val handed = if (vault == null) emptyMap() else secretsIn(arguments, vault)
+            talk(device, Ask.Use(place, far.name, if (vault == null) arguments else arguments.without("secrets"), handed)) { wire ->
                 val used = wire.next(device) as? Told.Used ?: throw odd()
                 if (used.files.size > MOST_FILES) throw odd()
                 val came = used.files.map { it to wire.read(SwarmController.MAX_FILE.toInt()) }
@@ -244,24 +263,26 @@ internal class Borrower(private val call: suspend (device: String, talk: suspend
             }
             return result!!
         }
-        fun tool(look: FarLook?) = Tool(
-            far.name, title, far.description, far.schema,
+        val schema = if (vault == null) far.schema else far.schema.with(vault.parameter())
+        fun tool(look: FarLook?, secrets: Doubt? = null) = Tool(
+            far.name, title, far.description, schema,
             // What it's allowed there by itself has been looked at there, so what comes back from that counts.
             asks = look == null || !look.fine,
             extra = far.extra,
             covers = { "$device ${look?.covers.orEmpty()}" },
             about = { listOfNotNull(look?.about, "On ${nameOf(device)}").joinToString("\n") },
             before = { look?.before },
-            doubt = { _, _ -> if (look?.fine == true) null else Doubt(look?.why, look?.once == true, look?.coversAll?.map { "$device $it" }, look?.always, look?.instead) },
-            looks = look?.fine == true,
+            doubt = { _, _ -> if (secrets != null) secrets else if (look?.fine == true) null else Doubt(look?.why, look?.once == true, look?.coversAll?.map { "$device $it" }, look?.always, look?.instead) },
+            looks = look?.fine == true && secrets == null,
             ready = null,
             run = ::use,
         )
         val plain = tool(null)
         return Tool(plain.name, plain.title, plain.description, plain.schema, extra = plain.extra, ready = { arguments, outside ->
             var look: FarLook? = null
-            talk(device, Ask.Look(place, far.name, arguments, outside, alone)) { wire -> look = (wire.next(device) as? Told.Look ?: throw odd()).look }
-            tool(look)
+            talk(device, Ask.Look(place, far.name, if (vault == null) arguments else arguments.without("secrets"), outside, alone)) { wire -> look = (wire.next(device) as? Told.Look ?: throw odd()).look }
+            val doubt = vault?.doubt(arguments)
+            tool(if (doubt != null) look!!.copy(fine = false) else look, doubt?.let { Doubt(listOfNotNull(look!!.why, it.why).joinToString(" "), look!!.once, covers = listOf("$device ${look!!.covers}\n${arguments.text("secrets")}"), always = it.always, instead = look!!.instead) })
         }, run = ::use)
     }
 

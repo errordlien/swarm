@@ -122,7 +122,9 @@ internal sealed interface Ask {
     /** What to ask the person about a call of one of those, if anything. */
     @Serializable data class Look(val place: FarPlace, val tool: String, val arguments: JsonObject, val outside: Boolean, val alone: Boolean) : Ask
     /** Use it. The person has been asked, if they had to be. */
-    @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject) : Ask
+    @Serializable data class Use(val place: FarPlace, val tool: String, val arguments: JsonObject, /** For a command, by the names it knows them by. */ val secrets: Map<String, String> = emptyMap()) : Ask
+    /** A connection to something on the network there. After [Told.Ran], both sides send what's said, and an empty frame when they're done. */
+    @Serializable data class Reach(val host: String, val port: Int, val waitMs: Int = 10_000) : Ask
     /**
      * The person said something, and the server is to answer it. [chat] is how it looks here, with what they [said]
      * and the blank [reply], and the rest of its messages only after a [Told.Behind]. [next]: it goes at the end of
@@ -135,6 +137,8 @@ internal sealed interface Ask {
     @Serializable data class Settings(val settings: HandedSettings) : Ask
     /** Sign-ins to services move to the server, as two that share one would undo each other's. [fresh]: the person just made them. Answered with a [Told.Taken]. */
     @Serializable data class SignIns(val tokens: Map<String, Tokens>, val fresh: Boolean) : Ask
+    /** Connects the person's password manager on the server, or with null disconnects it. [moving]: it was connected on a device before, so one that's there already stays. */
+    @Serializable data class Vault(val token: String?, val moving: Boolean = false) : Ask
     /** Say how the chats are now, and keep saying it. [prints] are of those that are here already. [mail] and [awaited] are left from when this device did the work. */
     @Serializable data class Live(val prints: Map<String, String>, val mail: List<Mail> = emptyList(), val awaited: Map<String, String> = emptyMap()) : Ask
     /** Whether an [Code] would get anywhere now. */
@@ -175,7 +179,7 @@ internal sealed interface Told {
     @Serializable data class End(val reason: String?) : Told
     @Serializable data class Failed(val trouble: Trouble, val message: String, val certain: Boolean = false, val limit: Int? = null) : Told
     @Serializable data class Room(val tokens: Int?) : Told
-    @Serializable data class Kit(val tools: List<FarTool>) : Told
+    @Serializable data class Kit(val tools: List<FarTool>, /** The networks it lets this one on, or null if it doesn't. */ val networks: List<String>? = null) : Told
     @Serializable data class Look(val look: FarLook) : Told
     /** What came of an [Ask.Use]. Its [files] come next, one frame each. */
     @Serializable data class Used(val text: String, val failed: Boolean, val files: List<FarFile> = emptyList()) : Told
@@ -192,7 +196,7 @@ internal sealed interface Told {
     @Serializable data class Settings(val sections: Map<String, JsonObject>) : Told
     @Serializable data class Taken(val ids: List<String>) : Told
     /** The tools of each tool server that the server can use, and which it's signed in to. */
-    @Serializable data class Services(val tools: Map<String, List<ServerTool>>, val signedIn: Set<String>) : Told
+    @Serializable data class Services(val tools: Map<String, List<ServerTool>>, val signedIn: Set<String>, val vault: HomeVault? = null) : Told
     /** That's everything there was. From here on, it's news. */
     @Serializable data object Caught : Told
     @Serializable data object Ok : Told

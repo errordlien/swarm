@@ -10,7 +10,7 @@ Swarm without a screen: an always-on assistant for each person on a Matrix serve
 - **Tasks.** "Every weekday at 7, tell me what's on" becomes a task. When it runs, the model gets only the task's own instructions and what it sent last time. The answer is sent as a message, so it notifies like any other. A task can also be told to stay quiet unless something is worth saying.
 - **Asking first.** Before a tool is used, the person gets a message showing exactly what would be sent. They answer yes, no or always, with a reply or an emoji. "Always" counts for that one tool, in the chat or in that one task, and can be taken back. Tasks ask even for tools that may run freely in the chat. No answer in 12 hours means no. Under Connections, **Tools** shows what each tool server has, and sets each tool, or all of them, to run without asking in the chat, ask, or be off.
 - **The page.** Models, tool servers, tasks and settings are at `/_honeycomb/swarm/` on the homeserver's address. The way in is a one-time link from the chat (say "settings") or from Honeycomb.
-- **Keys from Proton Pass.** Under Connections, a person can connect their own Proton Pass with an access token. A service's key can then stay there, as `pass://Vault/Item/password`. Each person has a sign-in of their own, in memory and a temporary folder that only opens with a key in memory. Proton's tool is downloaded from proton.me to `/data/proton-pass` when the first one connects, so the server has to reach proton.me.
+- **Keys from Proton Pass.** Under Connections, or in the Swarm app, a person can connect their own Proton Pass with an access token. A service's key can then stay there, as `pass://Vault/Item/password`. Each person has a sign-in of their own, in memory and a temporary folder that only opens with a key in memory. Proton's tool is downloaded from proton.me to `/data/proton-pass` when the first one connects, so the server has to reach proton.me.
 - **Watches.** A watch in a channel or project of the Swarm app can be given to this server ("Runs on"), when it's linked and shares chats. It then runs without a phone or PC. Its reports go in its channel and in the Matrix chat, and its questions in the Matrix chat. While the assistant is locked it waits. Afterwards it runs once if it was due in the last 12 hours, however many times it missed.
 - **The Swarm app.** Linked by itself once both are verified in the person's Matrix account, or with a code, like any two devices with Swarm. Either side can hide the other. The chat then shows up there, and chats there can use what's connected here.
 
@@ -26,14 +26,21 @@ Swarm without a screen: an always-on assistant for each person on a Matrix serve
 
 The chat with the assistant is end-to-end encrypted, files too, so Synapse only has scrambled messages. Reactions and who writes when aren't hidden, as in any Matrix chat. The assistant opens the messages to answer them, so while it runs it has the keys in memory. They're never saved: at each start it's a new Matrix device, and `/data/identity` vouches for that. A message sent while it's restarting can't be opened, and it asks for that one again.
 
-What it keeps is encrypted on the disk with a key for each person. Each person picks on the page where theirs is:
+What it keeps is encrypted on the disk (AES-256-GCM) with a random key for each person. That key is only in memory. `door.json` in their folder has copies of it, each locked with something the disk doesn't have:
 
-- **On their devices.** The key is a random one that's only in memory. `door.json` in their folder has copies of it, each locked with a secret that only one of their browsers has, or with their recovery code. After a restart their assistant is locked until one of those opens it. It says so in the chat, holds on to what they write (up to 50 messages, still encrypted, in memory), and their tasks wait. Neither the disk, nor a backup, nor `SWARM_KEY` opens anything. Losing every browser and the code loses what it kept.
-- **On the server.** The key is made from `SWARM_KEY`, or locked with it, so their assistant starts by itself. `SWARM_KEY` has to be kept somewhere else than `/data`. That protects a copied disk or backup, but not from someone who has both. This is also how it is until they pick.
+- **Their Matrix account.** A secret made from the account's settings key, which only their signed-in and verified apps have. An app hands it over at `/internal/link`, by way of Honeycomb, whenever it finds the assistant locked.
+- **Honeycomb.** A random secret that Honeycomb holds in memory, and on its own disk behind the machine's TPM if it has one (`SWARM_HONEYCOMB_URL`). It's what opens the assistant after a restart without anyone doing anything. A person can turn it off on the page, and then only their own apps do that.
+- **Their browsers and their recovery code**, if they made one on the page.
 
-Moving the key to their devices encrypts everything again with a new one. Backups from before that still open with the old one. Nothing here protects from someone who has full control of the server while an assistant is unlocked, or who changes the page.
+Until an app or a browser of theirs has signed in once, the key is made from `SWARM_KEY`, or locked with it. After that, `SWARM_KEY` opens nothing of theirs, and everything has been encrypted again. Backups from before still open with the old key.
 
-Signing in with Matrix on the page is optional. It brings the settings and keys from the Swarm app, and once the person compares emoji, this server can open them.
+While an assistant is locked it says so in the chat if that lasts more than five minutes, holds on to what they write (up to 50 messages, still encrypted, in memory), and their tasks wait. Losing every signed-in app, the account's recovery key, the browsers and the code loses what it kept.
+
+Files are also stored under names that don't say which files they are, and what the browser on Honeycomb keeps is encrypted with a key that's in here with the rest. What can still be read on the disk is people's Matrix names, how many chats and files they have, how big those are and when they changed.
+
+All of this is symmetric encryption with 256-bit keys, which a quantum computer doesn't break. Nothing here protects from someone who has full control of the server while an assistant is unlocked, or who changes the page.
+
+The page asks for a Matrix sign-in, or takes a one-time link from the chat or from Honeycomb.
 
 ## Settings
 
@@ -41,10 +48,10 @@ Signing in with Matrix on the page is optional. It brings the settings and keys 
 | --- | --- |
 | `SWARM_SERVER_NAME` | The part of a Matrix ID after the colon |
 | `SWARM_PUBLIC_URL` | The homeserver's public address |
-| `SWARM_SYNAPSE_URL`, `SWARM_MAS_URL`, `SWARM_HONEYCOMB_URL` | Where those are from inside. The last two are optional |
+| `SWARM_SYNAPSE_URL`, `SWARM_MAS_URL`, `SWARM_HONEYCOMB_URL` | Where those are from inside. The last two are optional. Honeycomb holds what opens assistants after a restart, and without it their apps do that |
 | `SWARM_AS_TOKEN`, `SWARM_HS_TOKEN` | As in the registration given to Synapse. Its `sender_localpart` has to be another name than `SWARM_BOT`, since Synapse gives that account no encryption keys |
-| `SWARM_ADMIN_TOKEN` | For `POST /internal/ticket`, `/internal/signout` (ends their page sessions) and `/internal/end` (also stops their tasks), which take `{"user": "@you:example.org"}` |
-| `SWARM_KEY` | Opens what's saved, except for people whose key is only on their devices. Losing it loses the rest |
+| `SWARM_ADMIN_TOKEN` | For `POST /internal/link` (an app wants to link), `/internal/ticket`, `/internal/signout` (ends their page sessions) and `/internal/end` (also stops their tasks), which take `{"user": "@you:example.org"}` |
+| `SWARM_KEY` | Opens what's saved for people who haven't signed in from an app or browser yet. Losing it loses that |
 | `SWARM_BOT` | The account's name, `swarm` if left out |
 | `SWARM_HOME_NETWORK` | `1` lets assistants reach the home network |
 | `SWARM_MEMORY` | `512m` if left out |
