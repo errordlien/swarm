@@ -19,6 +19,7 @@
   --on-accent: light-dark(#fff, #2b1a00);
   --soft: light-dark(#ffe6bf, #3d2c10);
   --on-soft: light-dark(#3a2000, #ffe0a6);
+  --good: light-dark(#1f7a35, #6fcf83);
   --bad: light-dark(#b3261e, #ffb4a9);
   --bad-soft: light-dark(#ffe5e1, #4a1a1a);
   --on-bad-soft: light-dark(#410002, #ffdad5);
@@ -128,7 +129,7 @@ button.main, .button.main { background: var(--accent); color: var(--on-accent); 
 button.text { background: none; color: var(--accent); padding: .5rem .6rem; }
 button.danger { background: none; color: var(--bad); padding: .5rem .6rem; }
 button.solid { background: var(--bad-soft); color: var(--on-bad-soft); padding: .5rem 1rem; }
-button.press { background: none; color: var(--quiet); padding: 0; width: 36px; height: 36px; display: inline-grid; place-items: center; flex: none; border-radius: 10px; }
+button.press, a.press { background: none; color: var(--quiet); padding: 0; width: 36px; height: 36px; display: inline-grid; place-items: center; flex: none; border-radius: 10px; }
 button.plain { background: none; padding: 0; }
 button.round { background: var(--raised); color: var(--text); border-radius: 50%; width: 40px; height: 40px; }
 button.honey { background: var(--honey); color: #2b1a00; border-radius: 50%; }
@@ -312,12 +313,12 @@ pre code { font: inherit; }
 }
 @media (max-width: 599.9px), (max-height: 559.9px) { .foot { display: flex; flex-direction: column; } .starters { order: -1; padding: 0 0 .6rem; } .pick-place { order: -1; } }
 .watch-foot { padding: .5rem; }
-#made { flex: 1.1; min-width: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); min-height: 0; }
+#made, #code { flex: 1.1; min-width: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); min-height: 0; }
 .head { padding: .4rem .4rem 0 1rem; gap: .3rem; flex-wrap: nowrap; } .head:nth-child(2) { padding-bottom: .5rem; border-bottom: 1px solid var(--line); min-height: 2.2rem; }
 .head h2 { margin: 0; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .head .small { color: var(--quiet); }
 #made > pre, #made > .rich { flex: 1; overflow: auto; } #made iframe { flex: 1; border: 0; background: #fff; }
 .paper { padding: 1.25rem; }
-@container chat (max-width: 800px) { #made { position: absolute; inset: 0; z-index: 3; border: 0; } }
+@container chat (max-width: 800px) { #made, #code { position: absolute; inset: 0; z-index: 3; border: 0; } }
 #stage { position: relative; }
 
 /* Other pages */
@@ -415,6 +416,13 @@ dialog form.browser-asks { margin: .6rem 1rem 0; padding: .9rem; border-radius: 
 .checkline { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 36px; padding: 0 .6rem; border: 0; background: none; color: inherit; text-align: left; font-size: .9rem; }
 .checkline .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .checkline svg:first-child, .checks .done svg, .checks .doing svg { color: var(--accent); }
+.pull b { font-weight: 500; } .pull .dim { color: var(--quiet); }
+.mark-bad { color: var(--bad); } .mark-good { color: var(--good); } .mark-waits { color: var(--quiet); } .checkline.pull svg:first-child { color: inherit; } .pull > span:first-child { display: flex; }
+.head.one { padding-bottom: .4rem; border-bottom: 1px solid var(--line); }
+.code-body { flex: 1; overflow: auto; padding: 1rem; display: flex; flex-direction: column; gap: .9rem; } .code-body > * { flex: none; }
+.pull-card { gap: .7rem; } .pull-card > button.text { align-self: flex-start; } .pull-card .top { align-items: flex-start; } .about-pull { white-space: pre-line; margin: .15rem 0 0; color: var(--quiet); } .pull-card p:empty { display: none; }
+.status { gap: .5rem; } .status b { color: var(--text); font-weight: 500; }
+.pull-checks { list-style: none; margin: 0; padding: 0; } .pull-checks li { display: flex; align-items: center; gap: .5rem; min-height: 32px; font-size: .93rem; } .pull-checks li > span:first-child { display: flex; } .pull-checks .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; } .pull-checks .small { color: var(--quiet); }
 .edits { border: 1px solid var(--line); border-radius: 12px; margin: .5rem 0; }
 .edits > .row { gap: .4rem; padding-right: .8rem; } .edits .checkline { flex: 1; min-width: 0; min-height: 42px; } .edits .checkline .grow { flex: 0 1 auto; }
 .edits button.plain { color: var(--accent); } dialog .edited { padding: .6rem 0 0; }

@@ -51,6 +51,7 @@ import app.swarm.core.Conversation
 import app.swarm.core.PanelAsk
 import app.swarm.core.Pull
 import app.swarm.core.pullsShown
+import app.swarm.core.pullsSorted
 import app.swarm.core.PullAct
 import app.swarm.core.PullCheck
 import app.swarm.core.PullState
@@ -105,7 +106,7 @@ private fun PullList(chat: Conversation, swarm: SwarmController, platform: Platf
     Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
 ) {
     if (chat.pulls.isEmpty()) Text("This chat looks after no pull requests. Once it opens one, or you ask it to watch one, its checks show here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    chat.pulls.asReversed().forEach { PullCard(chat, it, swarm, platform) }
+    chat.pullsSorted.forEach { PullCard(chat, it, swarm, platform) }
 }
 
 @Composable
