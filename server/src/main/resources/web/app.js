@@ -15,6 +15,36 @@ async function connect(what, body) {
   return true
 }
 
+// News, in a notification while the person looks at something else
+
+/** Browsers on phones only let a page do this that's installed like an app. */
+const CAN_TELL = 'Notification' in window && !/Android|iPhone|iPad/.test(navigator.userAgent)
+const tells = () => { try { return CAN_TELL && Notification.permission === 'granted' && localStorage.getItem('swarm tell') === '1' } catch { return false } }
+
+async function tellHere(on) {
+  if (on && await Notification.requestPermission() !== 'granted') { drawnPage = null; draw(); throw new Error('This browser doesn\'t let this page notify you. Allow it beside the address, then try again.') }
+  try { localStorage.setItem('swarm tell', on ? '1' : '0') } catch { throw new Error("This browser doesn't keep anything for this page. Is it a private window?") }
+}
+
+/** Up to where this tab knows the news. The first time, all of it is old. */
+let toldTo = null
+
+function tellNews() {
+  const all = Object.keys(state.news || {}).map(Number).sort((a, b) => a - b)
+  const from = toldTo
+  toldTo = Math.max(toldTo || 0, ...all)
+  if (from === null || !tells()) return
+  for (const id of all.filter(id => id > from)) {
+    const n = state.news[id]
+    if (document.hasFocus() && (!n.chat || n.chat === state.place.open)) continue
+    try {
+      // The same one in another tab takes its place, rather than being shown twice.
+      const shown = new Notification(n.title, { body: n.text, icon: 'swarm.png', tag: `swarm ${id}`, requireInteraction: true })
+      shown.onclick = () => { window.focus(); n.chat ? goChat(n.chat) : go('activity'); shown.close() }
+    } catch { /* Not in this browser after all. */ }
+  }
+}
+
 // Questions
 
 function questionCard(q) {
@@ -88,12 +118,14 @@ const sameModel = (a, b) => a && b && a.provider === b.provider && a.model === b
 
 const tasksView = () => [
   pageHead('Activity'),
+  h('.card', {}, switchRow('Pause all background work', "Watches, tasks, threads and reading for memory wait until you turn this off. What you ask me yourself still gets an answer.", state.resting, on => send('resting', { on }))),
   activityParts(),
   h('h2.part', {}, 'Tasks'),
   h('.row', {}, h('p.quiet.grow', {}, "Things I do by myself, then message you about. I ask before I use a tool, unless you've said always. You can also just tell me in our chat."), h('button.main', { onclick: () => editTask() }, 'New task')),
   !state.room && h('.card', {}, h('p', {}, "We don't have a Matrix chat, so I've nowhere to send results and tasks are waiting."), h('.row', {}, h('button.main', { onclick: act('room') }, 'Start a chat with me'))),
   state.tasks.map(taskCard),
   state.tasks.length === 0 && [h('h2', {}, 'Ideas'), IDEAS.map(i => h('.card', {}, h('.row', {}, h('h3.grow', {}, i.title), h('button', { onclick: () => editTask({ ...i, start: nextTime(i.at) }) }, 'Set up')), h('p.quiet', {}, i.instructions)))],
+  CAN_TELL && [h('h2.part', {}, 'Notifications'), h('.card', {}, switchRow('Tell me in this browser', 'While this page is open in a tab. Your phone and PC tell you by themselves in the Swarm app.', tells(), tellHere))],
   h('h2.part', {}, 'Limits'), quietCard(),
   h('p.quiet', {}, `Tasks and watches have used ${state.spent.toLocaleString()} of today's ${state.limit.toLocaleString()} tokens. `, h('button.text', { onclick: limit }, 'Change limit')),
 ]
@@ -465,6 +497,7 @@ function draw() {
   wear(state.theme)
   document.title = section() === 'chat' && state.place.open ? `${state.chats[state.place.open]?.title} - Swarm` : `${PLACES[section()][0]} - Swarm`
   drawSide()
+  tellNews()
   const tab = section(), chatting = tab === 'chat' && (state.place.open || state.place.meeting)
   // Out of the way of a chat.
   $('tabs').hidden = !!chatting
@@ -472,6 +505,7 @@ function draw() {
   const waiting = state.questions.filter(q => q.task)
   $('notices').replaceChildren(...tidy([
     state.problem && h('.notice', {}, h('p', {}, state.problem), h('button.text', { onclick: act('dismiss') }, 'OK')),
+    state.resting && h('.notice', {}, h('p', {}, 'Background work is paused.'), h('button.text', { onclick: act('resting', { on: false }) }, 'Carry on')),
     state.signingIn && h('.notice', {}, h('p', {}, 'Waiting for you to finish signing in.'), h('button.text', { onclick: act('connect/cancel') }, 'Cancel')),
     waiting.length > 0 && tab !== 'activity' && h('.notice', {}, h('p', {}, `${waiting.length === 1 ? 'A task is' : `${waiting.length} tasks are`} waiting for your answer.`), h('button.text', { onclick: () => go('activity') }, 'See')),
   ]))

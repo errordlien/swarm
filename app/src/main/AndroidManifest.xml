@@ -64,6 +64,35 @@
         <receiver
             android:name=".android.WatchAlarm"
             android:exported="false" />
+        <!-- Asks the server what's news once something woke this phone (Pushes), and passes on answers to questions. -->
+        <service
+            android:name=".android.NewsJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".android.NewsAnswer"
+            android:exported="false" />
+        <service
+            android:name=".android.GooglePushes"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <!-- Google hears of this phone only once it's to wake it. -->
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false" />
+        <service
+            android:name=".android.OtherPushes"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
         <!-- Shows a file a tool made to the app the person opens it in. -->
         <provider
             android:name="androidx.core.content.FileProvider"

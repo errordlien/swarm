@@ -30,8 +30,12 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
         var settings: Map<String, JsonObject>? = null
         var services: Told.Services? = null
         var first = true
+        var newsTo = ask.news
+        var open: Set<Long>? = null
         state.takeWhile { shared() }.collect { s ->
             turn.withLock {
+                // Before the chats, so the app knows that it needn't look for news in those.
+                newsTo?.let { since -> s.told(since).let { if (it.news.isNotEmpty() || it.open != open) { wire.send(it); newsTo = maxOf(since, it.upTo); open = it.open } } }
                 val gone = sent.keys - s.chats.keys
                 if (gone.isNotEmpty()) { sent -= gone; gone.filter(::isWatchChat).ifEmpty { null }?.let { wire.send(Told.Gone(it)) } }
                 for ((id, chat) in s.chats) {
@@ -73,7 +77,7 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
      * The app's end. Returns once the server has nothing more to say, or throws
      * when it can't be heard any more. [onChat] gets the id of each chat that's different.
      */
-    suspend fun hear(me: String, ask: Ask.Live, wire: Wire, onChat: suspend (String) -> Unit, onSettings: suspend (Map<String, JsonObject>) -> Unit, onCaught: suspend () -> Unit) {
+    suspend fun hear(me: String, ask: Ask.Live, wire: Wire, onChat: suspend (String) -> Unit, onSettings: suspend (Map<String, JsonObject>) -> Unit, onNews: suspend (Told.News) -> Unit = {}, onCaught: suspend () -> Unit) {
         wire.send(ask)
         going = emptySet()
         val heard = HashSet<String>()
@@ -88,6 +92,7 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
             is Told.Grew -> { grow(told); onChat(told.chatId) }
             is Told.Waiting -> state.update { it.copy(settings = it.settings.copy(mail = told.mail, awaited = told.awaited)) }
             is Told.Settings -> onSettings(told.sections)
+            is Told.News -> onNews(told)
             // Those at home are this device's own to ask.
             is Told.Services -> state.update { s -> s.copy(homeKeys = told.signedIn, homeVault = told.vault, settings = s.settings.copy(servers = s.settings.servers.map { if (it.public) it.copy(tools = told.tools[it.id] ?: it.tools) else it })) }
             Told.Caught -> { forget(state.value.chats.keys.filter { isWatchChat(it) && it !in heard }, onChat); onCaught() }
@@ -108,10 +113,11 @@ internal class Live(private val state: MutableStateFlow<SwarmState>, private val
         s.copy(chats = s.chats + (chat.id to chat.replace(reply.copy(text = reply.text + more.text, reasoning = reply.reasoning + more.reasoning))))
     }
 
-    private companion object {
-        const val PACE_MS = 80L
-        const val BEAT_MS = 15_000L
+    companion object {
+        fun SwarmState.told(since: Long) = Told.News(news.filter { it.id > since }, news.filter { it.question != null }.mapTo(HashSet()) { it.id }, maxOf(since, news.lastOrNull()?.id ?: 0))
+        private const val PACE_MS = 80L
+        private const val BEAT_MS = 15_000L
         /** A few beats, as a phone may have slept through one. */
-        const val SILENT_MS = 50_000L
+        private const val SILENT_MS = 50_000L
     }
 }

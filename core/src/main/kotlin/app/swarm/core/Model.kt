@@ -593,6 +593,15 @@ data class Settings(
     val quietHours: QuietHours? = QuietHours(),
     /** Tell the person about things while they aren't looking. */
     val notify: Boolean = true,
+    /** The person has paused everything that goes on by itself: watches, scheduled tasks, threads and reading for memory. */
+    val resting: Boolean = false,
+    /** Where this phone can be woken, and whether the person picked UnifiedPush over Google. Only for this device. */
+    val push: Push? = null,
+    val unifiedPush: Boolean = false,
+    /** Up to when this device knows the server's news. */
+    val noticed: Long = 0,
+    /** On a server: the phones to wake, by device. */
+    val phones: Map<String, Push> = emptyMap(),
     /** When the person last looked at each channel, or project's coordinator, on this device. */
     val seen: Map<String, Long> = emptyMap(),
     /** "light" or "dark", or null to go by the device. */
