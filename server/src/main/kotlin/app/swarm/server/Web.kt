@@ -1,19 +1,25 @@
 package app.swarm.server
 
-import app.swarm.core.Repeat
-import app.swarm.core.Plan
 import app.swarm.core.Answer
 import app.swarm.core.ChatException
+import app.swarm.core.MAX_NOTE
+import app.swarm.core.MAX_NOTES
+import app.swarm.core.MEMORY_PROMPT
 import app.swarm.core.ModelRef
 import app.swarm.core.NoModelListException
 import app.swarm.core.Permission
+import app.swarm.core.Plan
 import app.swarm.core.Provider
+import app.swarm.core.Repeat
 import app.swarm.core.SwarmController
 import app.swarm.core.ToolServer
 import app.swarm.core.isExposed
+import app.swarm.core.memoriesIn
+import app.swarm.core.memoriesInFile
 import app.swarm.core.newId
 import app.swarm.core.normaliseBaseUrl
 import app.swarm.core.normaliseServerUrl
+import app.swarm.core.visible
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
@@ -252,9 +258,10 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
     }
 
     /** Only from this page itself: a form or script on another site can't send this. */
-    private fun HttpExchange.mustBeOurs() {
+    private fun HttpExchange.mustBeOurs(type: String = "application/json") {
         if (requestMethod != "POST") throw Stop(405, "Use POST.")
-        if (requestHeaders.getFirst("Content-Type")?.substringBefore(';')?.trim() != "application/json") throw Stop(415, "Send JSON.")
+        // Neither type is one that a form can send.
+        if (requestHeaders.getFirst("Content-Type")?.substringBefore(';')?.trim() != type) throw Stop(415, "Send $type.")
         val origin = requestHeaders.getFirst("Origin")
         val ours = config.publicUrl.newBuilder().encodedPath("/").build().toString().trimEnd('/')
         if (origin != null && origin != ours) throw Stop(403, "This page has to be opened at $ours.")
@@ -331,10 +338,22 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
                 if (!assistant.doors.back(url)) assistant.problems.value = "That sign-in took too long, or was finished already. Try it again."
                 move("${Config.PATH}/#connections")
             }
+            name == "api/memories/find" -> {
+                mustBeOurs("application/octet-stream")
+                val assistant = assistant()
+                val bytes = requestBody.readNBytes(MAX_UPLOAD + 1)
+                if (bytes.size > MAX_UPLOAD) throw Stop(413, "That's over 20 MB. If it's a zip file, unzip it and choose memories.json.")
+                // Without a name it's what they pasted.
+                val from = config.publicUrl.newBuilder().encodedQuery(requestURI.rawQuery).build().queryParameter("name")
+                val raw = if (from == null) memoriesIn(bytes.decodeToString()) else memoriesInFile(visible(from).take(200), bytes)
+                if (from == null && bytes.decodeToString().trim() == MEMORY_PROMPT) throw ChatException("That's the prompt. Send it to your other AI, then paste its answer here.")
+                answer(200, foundView(raw, assistant.swarm.state.value.notes))
+            }
             name.startsWith("api/") -> {
                 mustBeOurs()
                 val assistant = assistant()
-                answer(200, runBlocking { act(resident(), assistant, name.removePrefix("api/"), body(200_000)) } ?: JsonObject(emptyMap()))
+                val what = name.removePrefix("api/")
+                answer(200, runBlocking { act(resident(), assistant, what, body(if (what == "memories/add") 4_000_000 else 200_000)) } ?: JsonObject(emptyMap()))
             }
             else -> throw Stop(404, "There's nothing here.")
         }
@@ -383,6 +402,7 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         val swarm = a.swarm
         fun need(name: String) = b.text(name)?.trim()?.ifEmpty { null } ?: throw ChatException("Something's missing: $name.")
         fun on() = b.flag("on") == true
+        fun texts(name: String) = b.list(name).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         fun safely(url: String) { if (isExposed(url)) throw ChatException("That address isn't encrypted, so your key and chats could be read on the way. Use https.") }
         when (what) {
             "chat" -> a.type(need("text").take(50_000))
@@ -439,6 +459,8 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             "settings" -> {
                 b.text("instructions")?.let { swarm.setInstructions(it.take(20_000)) }
                 b.flag("memory")?.let(swarm::useMemory)
+                b.flag("learn")?.let(swarm::learn)
+                b.number("learnLimit")?.let(swarm::setLearnLimit)
                 b.flag("routine")?.let(swarm::allowRoutine)
                 b.flag("webPages")?.let(swarm::allowWebPages)
                 b.number("limit")?.let { limit -> a.change { it.copy(limit = limit.coerceIn(0, 1_000_000_000)) } }
@@ -450,8 +472,22 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
             }
             "watch/pause" -> swarm.pauseWatch(need("id"), on())
             "watch/run" -> swarm.runWatch(need("id"))
-            "note" -> swarm.saveNote(need("text"), b.text("id"))
-            "note/remove" -> swarm.deleteNotes(listOf(need("id")))
+            "memories" -> return memoriesView(swarm.state.value)
+            "memory" -> {
+                val text = need("text")
+                if (text.length > MAX_NOTE) throw ChatException("That's too long. Keep it under $MAX_NOTE characters.")
+                val now = swarm.state.value.notes
+                if (now.size >= MAX_NOTES && now.none { it.id == b.text("id") }) throw ChatException("Memory is full. Delete something first.")
+                swarm.saveNote(text, b.text("id"), b.flag("core"))
+            }
+            "memories/add" -> {
+                val all = texts("texts")
+                val room = (MAX_NOTES - swarm.state.value.notes.size).coerceAtLeast(0)
+                if (all.size > room) throw ChatException("There's only room for $room more.")
+                swarm.addNotes(all)
+            }
+            "memories/always" -> swarm.useNotesAlways(texts("ids").toSet(), on())
+            "memories/remove" -> swarm.deleteNotes(texts("ids"))
             "grant/remove" -> b.list("grant")?.map { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }?.let { grant -> a.change { it.copy(allowed = it.allowed - setOf(grant)) }; swarm.revoke(grant) }
 
             "matrix" -> {
@@ -506,10 +542,12 @@ class Web(private val config: Config, private val bot: Bot, private val tickets:
         const val COOKIE = "swarm"
         /** How long reading what's saved may take before the page is told. */
         const val LOADING_MS = 15_000L
+        /** As much as a picked file may be, the same as in the apps. */
+        const val MAX_UPLOAD = 20 * 1024 * 1024
         /** In front of the cookie of someone who has gone to the homeserver to sign in. */
         const val TRYING = "try_"
         val FILES = mapOf(
-            "" to "text/html; charset=utf-8", "app.js" to "text/javascript; charset=utf-8", "app.css" to "text/css; charset=utf-8", "swarm.png" to "image/png",
+            "" to "text/html; charset=utf-8", "app.js" to "text/javascript; charset=utf-8", "memories.js" to "text/javascript; charset=utf-8", "app.css" to "text/css; charset=utf-8", "swarm.png" to "image/png",
         )
     }
 }

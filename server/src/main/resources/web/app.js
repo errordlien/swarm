@@ -7,6 +7,8 @@ const $ = id => document.getElementById(id)
 const dialog = $('dialog')
 const TABS = { chat: 'Chat', tasks: 'Tasks', connections: 'Connections', settings: 'Settings' }
 let tab = 'chat'
+/** The tab, or a page within it, like settings/memories. */
+let page = 'chat'
 
 /** Makes an element. Text is always put in as text. */
 function h(tag, props, ...children) {
@@ -64,7 +66,7 @@ function ask({ title, body = [], yes = 'Save', danger, work }) {
     },
   }, h('h2', {}, title), body, problem, h('.end', {}, h('button.text', { type: 'button', onclick: () => dialog.close() }, 'Cancel'), go))
   dialog.replaceChildren(form)
-  dialog.showModal()
+  if (!dialog.open) dialog.showModal()
   return form
 }
 
@@ -400,8 +402,8 @@ const settingsView = () => [
   h('.card', {}, h('h3', {}, 'About you'), h('p', {}, state.instructions || h('span.quiet', {}, 'Nothing yet. Tell me what to know or how to answer, like "Answer in Australian English".')),
     h('.row', {}, h('button', { onclick: () => ask({ title: 'About you', body: field('What should I know, and how should I answer?', 'instructions', { rows: 8, value: state.instructions }), async work(f) { await send('settings', { instructions: f.get('instructions') }) } }) }, 'Change'))),
   h('.card', {}, h('h3', {}, 'Time zone'), h('p', {}, state.zone), h('.row', {}, h('button', { onclick: () => ask({ title: 'Time zone', body: h('label', {}, 'Where you are', h('select', { name: 'zone' }, Intl.supportedValuesOf('timeZone').map(z => h('option', { selected: z === state.zone }, z)))), async work(f) { await send('settings', { zone: f.get('zone') }) } }) }, 'Change'))),
-  h('.card', {}, toggle('Let me do routine work without asking, like reading public websites and working on a branch of your repositories', state.routine, routine => send('settings', { routine })), toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages })), toggle('Remember things about you between chats', state.memory, memory => send('settings', { memory }))),
-  state.notes.length > 0 && h('.card', {}, h('h3', {}, 'What I remember'), state.notes.map(n => h('.row', {}, h('p.grow', {}, n.text), h('button.danger', { onclick: act('note/remove', { id: n.id }) }, 'Forget')))),
+  h('.card', {}, toggle('Let me do routine work without asking, like reading public websites and working on a branch of your repositories', state.routine, routine => send('settings', { routine })), toggle('Let me read web pages you or a task point me to', state.webPages, webPages => send('settings', { webPages }))),
+  memoryCard(),
   h('.card', {}, h('h3', {}, 'What I may do without asking'), state.grants.length ? state.grants.map(g => h('.row', {}, h('p.grow', {}, g.title, h('br'), h('span.quiet', {}, [g.where, g.what].filter(Boolean).join(' · '))), h('button.danger', { onclick: act('grant/remove', { grant: g.grant }) }, 'Ask again'))) : h('p.quiet', {}, 'Nothing. When I ask to use a tool and you say always, it\'s listed here.')),
   lockCard(),
   h('.card', {}, h('h3', {}, 'Who can see this'), h('p.quiet', {}, `Your chat with ${state.bot} is end-to-end encrypted, so the Matrix server only has scrambled messages. I run on this server and have to open them, though. They, your keys and your tasks are encrypted on its disk, but while I'm running and unlocked, whoever has full control of the server could get at them. The AI provider you pick sees what I send it.`)),
@@ -521,17 +523,20 @@ function lockCard() {
 // Drawing
 
 const VIEWS = { tasks: tasksView, connections: connectionsView, settings: settingsView }
+/** Those that keep what's typed in them while they're redrawn. Each gives its parts, and what draws them again. */
+const PAGES = { chat: chatView, 'settings/memories': memoriesPage }
 let update = null
 /** What's shown instead of the tabs, if anything. */
 let gate = null
 
 function show(name) {
-  tab = name in TABS ? name : 'chat'
-  history.replaceState(null, '', `#${tab}`)
+  page = name in PAGES || name in VIEWS ? name : 'chat'
+  tab = page.split('/')[0]
+  history.replaceState(null, '', `#${page}`)
   if (state.locked) return draw()
   const main = $('main')
-  if (tab === 'chat') {
-    const [parts, draw] = chatView()
+  if (page in PAGES) {
+    const [parts, draw] = PAGES[page]()
     main.replaceChildren(...parts)
     update = draw
   } else {
@@ -539,12 +544,12 @@ function show(name) {
       // Drawing over an open list would close it.
       if (main.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return
       const at = scrollY
-      main.replaceChildren(...VIEWS[tab]().flat(9).filter(Boolean))
+      main.replaceChildren(...VIEWS[page]().flat(9).filter(Boolean))
       scrollTo(0, at)
     }
   }
   draw()
-  if (tab === 'chat') scrollTo(0, document.body.scrollHeight); else scrollTo(0, 0)
+  if (page === 'chat') scrollTo(0, document.body.scrollHeight); else scrollTo(0, 0)
 }
 
 function draw() {
@@ -561,7 +566,7 @@ function draw() {
   }
   if (gate) {
     gate = null
-    show(tab)
+    show(page)
     if (tellLater) tell(tellLater)
     tellLater = null
     return
@@ -612,7 +617,7 @@ async function follow() {
         state = await answer.json()
         version = state.version
         if (state.zoneGuessed && !state.locked) send('settings', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, guess: true }).catch(() => {})
-        update ? draw() : show(tab)
+        update ? draw() : show(page)
       } else if (answer.status !== 204) throw new Error()
       wait = 1000
     } catch {
@@ -631,7 +636,7 @@ async function start() {
       const known = await fetch('api/state?since=').catch(() => null)
       if (!known?.ok) return signedOut(e.message)
     }
-  } else if (at in TABS) tab = at
+  } else if (at) page = at
   follow()
 }
 addEventListener('hashchange', () => { if (location.hash.startsWith('#t=')) location.reload(); else if (state) show(location.hash.slice(1)) })
